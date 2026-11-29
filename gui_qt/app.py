@@ -569,6 +569,9 @@ _SHELL_ROUTE_ICONS: dict[str, str] = {
     f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.CONTEXT.value}": "library",
     _SHELL_ROUTE_SETTINGS: "settings",
 }
+_SIDEBAR_EXPANDED_WIDTH = 224
+_SIDEBAR_COMPACT_WIDTH = 56
+_SIDEBAR_AUTO_COMPACT_BREAKPOINT = 1008
 
 
 
@@ -802,6 +805,8 @@ class MainWindow(QMainWindow):
         self._shell_nav_rows: dict[str, int] = {}
         self._shell_section_items: list[QListWidgetItem] = []
         self._shell_nav_dispatching = False
+        self._sidebar_compact = False
+        self._sidebar_user_override: bool | None = None
         self._shell_special_route: str | None = None
         self._shell_task_status_index: int | None = None
         self._last_main_tab_index = 0
@@ -961,6 +966,9 @@ class MainWindow(QMainWindow):
         self._diagnostics_nav_shortcut.activated.connect(
             lambda: self._activate_shell_route(_SHELL_ROUTE_DIAGNOSTICS)
         )
+
+        self._toggle_sidebar_shortcut = QShortcut(QKeySequence("Ctrl+B"), self)
+        self._toggle_sidebar_shortcut.activated.connect(self._toggle_sidebar_compact)
 
         # Button tooltips with shortcut hints
         if hasattr(self, "doctor_btn"):
@@ -1142,6 +1150,14 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event: QEvent) -> None:
         super().resizeEvent(event)
+        if (
+            getattr(self, "_sidebar_user_override", None) is None
+            and hasattr(self, "app_sidebar")
+            and self.width() > 0
+        ):
+            should_compact = self.width() < _SIDEBAR_AUTO_COMPACT_BREAKPOINT
+            if should_compact != self._sidebar_compact:
+                self._set_sidebar_compact(should_compact, user_initiated=False)
         self._layout_sync_timer.start()
 
     def _sync_layout_sizes(self) -> None:
@@ -1213,17 +1229,27 @@ class MainWindow(QMainWindow):
         """Build the persistent product and primary-navigation rail."""
         sidebar = QFrame()
         sidebar.setObjectName("app_sidebar")
-        sidebar.setFixedWidth(224)
+        sidebar.setFixedWidth(_SIDEBAR_EXPANDED_WIDTH)
         self.app_sidebar = sidebar
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(14, 16, 14, 12)
+        layout.setContentsMargins(14, 14, 14, 12)
         layout.setSpacing(12)
+        self._app_sidebar_layout = layout
+
+        self.sidebar_collapse_btn = QPushButton("")
+        self.sidebar_collapse_btn.setObjectName("sidebar_collapse_btn")
+        self.sidebar_collapse_btn.setFixedSize(40, 32)
+        self.sidebar_collapse_btn.clicked.connect(self._toggle_sidebar_compact)
+        self.sidebar_collapse_btn.installEventFilter(self)
+        self._enter_activate_buttons.add(self.sidebar_collapse_btn)
+        layout.addWidget(self.sidebar_collapse_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
         brand = QWidget()
         brand_copy_layout = QVBoxLayout(brand)
         brand_copy_layout.setContentsMargins(0, 0, 0, 0)
         brand_copy_layout.setSpacing(0)
+        self._sidebar_brand_layout = brand_copy_layout
         self.sidebar_brand_icon = QLabel()
         self.sidebar_brand_icon.setObjectName("sidebar_brand_icon")
         self.sidebar_brand_icon.setFixedSize(40, 40)
@@ -1252,7 +1278,8 @@ class MainWindow(QMainWindow):
         self.shell_nav.setSpacing(1)
         self.shell_nav.setIconSize(QSize(20, 20))
         self.shell_nav.setMouseTracking(True)
-        self.shell_nav.setItemDelegate(ShellNavItemDelegate(self.shell_nav))
+        self._shell_nav_delegate = ShellNavItemDelegate(self.shell_nav)
+        self.shell_nav.setItemDelegate(self._shell_nav_delegate)
         self.shell_nav.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
@@ -1262,7 +1289,74 @@ class MainWindow(QMainWindow):
         self.shell_nav.currentRowChanged.connect(self._on_shell_nav_row_changed)
         layout.addWidget(self.shell_nav, 1)
 
+        self._set_sidebar_compact(False, user_initiated=False, force=True)
         return sidebar
+
+    def _set_sidebar_compact(
+        self,
+        compact: bool,
+        *,
+        user_initiated: bool = False,
+        force: bool = False,
+    ) -> None:
+        """Toggle between the 224px expanded rail and 56px compact icon rail."""
+        if user_initiated:
+            self._sidebar_user_override = compact
+        if not force and self._sidebar_compact == compact:
+            return
+        self._sidebar_compact = compact
+
+        sidebar = getattr(self, "app_sidebar", None)
+        if sidebar is not None:
+            sidebar.setFixedWidth(_SIDEBAR_COMPACT_WIDTH if compact else _SIDEBAR_EXPANDED_WIDTH)
+        sidebar_layout = getattr(self, "_app_sidebar_layout", None)
+        if sidebar_layout is not None:
+            if compact:
+                sidebar_layout.setContentsMargins(8, 12, 8, 12)
+            else:
+                sidebar_layout.setContentsMargins(14, 14, 14, 12)
+
+        if hasattr(self, "sidebar_brand_title"):
+            self.sidebar_brand_title.setVisible(not compact)
+        if hasattr(self, "sidebar_brand_subtitle"):
+            self.sidebar_brand_subtitle.setVisible(not compact)
+        brand_icon = getattr(self, "sidebar_brand_icon", None)
+        if brand_icon is not None:
+            icon_dim = 32 if compact else 40
+            brand_icon.setFixedSize(icon_dim, icon_dim)
+            brand_icon.setPixmap(
+                self.windowIcon().pixmap(QSize(icon_dim, icon_dim), self.devicePixelRatioF())
+            )
+            brand_layout = getattr(self, "_sidebar_brand_layout", None)
+            if brand_layout is not None:
+                brand_layout.setAlignment(
+                    brand_icon,
+                    Qt.AlignmentFlag.AlignHCenter if compact else Qt.AlignmentFlag.AlignLeft,
+                )
+
+        delegate = getattr(self, "_shell_nav_delegate", None)
+        if delegate is not None:
+            delegate.set_compact(compact)
+        nav = getattr(self, "shell_nav", None)
+        if nav is not None:
+            nav.doItemsLayout()
+            nav.viewport().update()
+
+        collapse_btn = getattr(self, "sidebar_collapse_btn", None)
+        if collapse_btn is not None:
+            collapse_btn.setToolTip(
+                "展开侧边栏 (Ctrl+B)" if compact else "收起侧边栏 (Ctrl+B)"
+            )
+            collapse_btn.setAccessibleName(
+                "展开侧边栏" if compact else "收起侧边栏"
+            )
+
+        sync_timer = getattr(self, "_layout_sync_timer", None)
+        if sync_timer is not None:
+            sync_timer.start()
+
+    def _toggle_sidebar_compact(self) -> None:
+        self._set_sidebar_compact(not self._sidebar_compact, user_initiated=True)
 
     def _build_page_header(self) -> QFrame:
         """Build the shared page-level header used by every shell destination."""
@@ -5673,6 +5767,17 @@ class MainWindow(QMainWindow):
                         )
                     )
             nav.viewport().update()
+
+        collapse_btn = getattr(self, "sidebar_collapse_btn", None)
+        if isinstance(collapse_btn, QPushButton):
+            set_fluent_button_icon(
+                collapse_btn,
+                resources_dir,
+                "navigation",
+                dark=dark,
+                role="default",
+                size=20,
+            )
 
     def _refresh_split_status_table_after_theme_change(self) -> None:
         self._configure_split_status_table_hover_palette()

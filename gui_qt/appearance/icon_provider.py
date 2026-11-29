@@ -27,6 +27,7 @@ _FLUENT_ICON_FILES: dict[str, str] = {
     "tag": "tag_20_regular",
     "edit": "document_edit_20_regular",
     "library": "library_20_regular",
+    "navigation": "navigation_20_regular",
     "settings": "settings_20_regular",
 }
 FLUENT_ICON_NAMES: tuple[str, ...] = tuple(_FLUENT_ICON_FILES)

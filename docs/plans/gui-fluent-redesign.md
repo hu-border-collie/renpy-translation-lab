@@ -171,7 +171,7 @@ flowchart LR
   - 入库时把 `fill="#212121"` 统一预处理成 `currentColor`，这样 [icon_provider.py](../../gui_qt/appearance/icon_provider.py) 的着色逻辑无需改动；
   - 保持逻辑名不变（例如 `player-play` 在内部映射到 `play_20_regular`），调用方零改动。
 - **页头 `page_header`**：标题 20px Semibold；面包屑 12px `fg_secondary`；任务状态胶囊和“运行日志”按钮改用 Fluent subtle 按钮样式。
-- **可选**：窗口较窄时侧栏收为 48px 纯图标栏，复用现有 [responsive_layout.py](../../gui_qt/widgets/responsive_layout.py)。
+- **侧栏折叠（P2 补充）**：侧栏顶部设置 Fluent `Navigation` 切换按钮（`Ctrl+B`），支持 `224px` 展开 ↔ `56px` 紧凑图标栏（保留 20px 图标、`3×16px` 指示条与 Tooltip，分组标题收为细分割线）；窗口 `< 1008px` 自动收起，手动切换后以用户选择为准。
 
 ## 6. P3：反馈组件
 

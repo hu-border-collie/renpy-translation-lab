@@ -82,7 +82,8 @@ class GuiShellNavigationTests(unittest.TestCase):
             self.window.sidebar_brand_icon.accessibleName(),
             "Ren'Py Translation Lab 应用图标",
         )
-        self.assertFalse(hasattr(self.window, "sidebar_collapse_btn"))
+        self.assertFalse(self.window.sidebar_collapse_btn.icon().isNull())
+        self.assertIn("Ctrl+B", self.window.sidebar_collapse_btn.toolTip())
         self.assertFalse(self.window.global_project_bar.isHidden())
         self.assertEqual(self.window.global_project_bar_label.text(), "当前项目")
         self.assertEqual(self.window.shell_nav.iconSize(), QSize(20, 20))
@@ -503,6 +504,78 @@ class GuiShellNavigationTests(unittest.TestCase):
         )
         self.window._activate_shell_route(batch_route)
         self.assertEqual(self.window.workbench_status_tabs.currentIndex(), 1)
+
+    def test_sidebar_collapse_toggle_and_ctrl_b_shortcut(self) -> None:
+        self.window.show()
+        self._app.processEvents()
+
+        self.assertFalse(self.window._sidebar_compact)
+        self.assertFalse(self.window._shell_nav_delegate.is_compact())
+        self.assertEqual(self.window.app_sidebar.width(), 224)
+        self.assertFalse(self.window.sidebar_brand_title.isHidden())
+        self.assertFalse(self.window.sidebar_brand_subtitle.isHidden())
+        self.assertEqual(self.window.sidebar_collapse_btn.toolTip(), "收起侧边栏 (Ctrl+B)")
+
+        self.window.sidebar_collapse_btn.click()
+        self._app.processEvents()
+
+        self.assertTrue(self.window._sidebar_compact)
+        self.assertTrue(self.window._shell_nav_delegate.is_compact())
+        self.assertEqual(self.window.app_sidebar.width(), 56)
+        self.assertTrue(self.window.sidebar_brand_title.isHidden())
+        self.assertTrue(self.window.sidebar_brand_subtitle.isHidden())
+        self.assertEqual(self.window.sidebar_collapse_btn.toolTip(), "展开侧边栏 (Ctrl+B)")
+
+        # Compact icon rail still switches routes cleanly and keeps tooltips.
+        settings_item = self._route_item("settings")
+        self.assertTrue(settings_item.toolTip())
+        self.assertFalse(settings_item.icon().isNull())
+        self.window.shell_nav.setCurrentRow(self.window._shell_nav_rows["settings"])
+        self.assertEqual(self.window._current_shell_route(), "settings")
+
+        # Ctrl+B restores expanded state.
+        self.window._toggle_sidebar_shortcut.activated.emit()
+        self._app.processEvents()
+        self.assertFalse(self.window._sidebar_compact)
+        self.assertEqual(self.window.app_sidebar.width(), 224)
+        self.assertFalse(self.window.sidebar_brand_title.isHidden())
+
+    def test_sidebar_auto_compact_under_breakpoint_and_manual_override_wins(self) -> None:
+        self.window.show()
+        self.window.resize(1280, 800)
+        self._app.processEvents()
+        self.assertFalse(self.window._sidebar_compact)
+        self.assertEqual(self.window.app_sidebar.width(), 224)
+
+        # Narrow viewport (< 1008px) auto-collapses to 56px icon rail.
+        self.window.resize(960, 640)
+        self._app.processEvents()
+        self.assertTrue(self.window._sidebar_compact)
+        self.assertEqual(self.window.app_sidebar.width(), 56)
+
+        # Widening back (>= 1008px) auto-expands when no manual override exists.
+        self.window.resize(1280, 800)
+        self._app.processEvents()
+        self.assertFalse(self.window._sidebar_compact)
+        self.assertEqual(self.window.app_sidebar.width(), 224)
+
+        # Manual collapse persists across subsequent window resizes.
+        self.window.sidebar_collapse_btn.click()
+        self._app.processEvents()
+        self.assertTrue(self.window._sidebar_compact)
+        self.window.resize(1400, 900)
+        self._app.processEvents()
+        self.assertTrue(self.window._sidebar_compact)
+        self.assertEqual(self.window.app_sidebar.width(), 56)
+
+        # Manual expand also persists across narrow resizes.
+        self.window.sidebar_collapse_btn.click()
+        self._app.processEvents()
+        self.assertFalse(self.window._sidebar_compact)
+        self.window.resize(980, 640)
+        self._app.processEvents()
+        self.assertFalse(self.window._sidebar_compact)
+        self.assertEqual(self.window.app_sidebar.width(), 224)
 
 
 if __name__ == "__main__":

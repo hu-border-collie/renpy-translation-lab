@@ -42,6 +42,29 @@ QFrame#app_sidebar {
     border-right: 1px solid ${border_light};
 }
 
+QPushButton#sidebar_collapse_btn {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+}
+
+QPushButton#sidebar_collapse_btn:hover {
+    background-color: ${bg_subtle_hover};
+    border-color: ${border_light};
+}
+
+QPushButton#sidebar_collapse_btn:pressed {
+    background-color: ${bg_subtle_pressed};
+    border-color: ${border_light};
+}
+
+QPushButton#sidebar_collapse_btn:focus {
+    border: 2px solid ${focus_stroke_outer};
+}
+
 QLabel#sidebar_brand_title {
     color: ${fg_primary};
     font-size: 13px;

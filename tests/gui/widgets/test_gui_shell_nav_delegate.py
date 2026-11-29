@@ -168,6 +168,94 @@ class GuiShellNavDelegateTests(unittest.TestCase):
                 sidebar.deleteLater()
                 self._app.processEvents()
 
+    def test_compact_mode_size_hints_and_pixel_rendering(self) -> None:
+        for theme_name, tokens in (("light", LIGHT_TOKENS), ("dark", DARK_TOKENS)):
+            with self.subTest(theme=theme_name):
+                apply_theme(self._app, _RESOURCES_DIR, theme_name)
+                dark = theme_name == "dark"
+
+                sidebar = QFrame()
+                sidebar.setObjectName("app_sidebar")
+                sidebar.setFixedSize(56, 300)
+
+                nav = QListWidget(sidebar)
+                nav.setObjectName("shell_nav")
+                nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                nav.setFrameShape(QFrame.Shape.NoFrame)
+                nav.setSpacing(1)
+                nav.setIconSize(QSize(20, 20))
+                delegate = ShellNavItemDelegate(nav)
+                delegate.set_compact(True)
+                self.assertTrue(delegate.is_compact())
+                nav.setItemDelegate(delegate)
+                nav.setGeometry(8, 12, 40, 260)
+
+                section_1 = QListWidgetItem("WORKFLOW")
+                section_1.setFlags(Qt.ItemFlag.NoItemFlags)
+                selected_item = QListWidgetItem("Translate")
+                selected_item.setData(Qt.ItemDataRole.UserRole, "workbench:translation")
+                selected_item.setIcon(
+                    fluent_icon(_RESOURCES_DIR, "language", dark=dark, role="nav", size=20)
+                )
+                section_2 = QListWidgetItem("SYSTEM")
+                section_2.setFlags(Qt.ItemFlag.NoItemFlags)
+                idle_item = QListWidgetItem("Settings")
+                idle_item.setData(Qt.ItemDataRole.UserRole, "settings")
+                idle_item.setIcon(
+                    fluent_icon(_RESOURCES_DIR, "settings", dark=dark, role="nav", size=20)
+                )
+
+                for item in (section_1, selected_item, section_2, idle_item):
+                    nav.addItem(item)
+                nav.setCurrentItem(selected_item)
+
+                option = QStyleOptionViewItem()
+                self.assertEqual(
+                    delegate.sizeHint(option, nav.indexFromItem(section_1)).height(),
+                    ShellNavItemDelegate.COMPACT_FIRST_SECTION_HEIGHT,
+                )
+                self.assertEqual(
+                    delegate.sizeHint(option, nav.indexFromItem(section_2)).height(),
+                    ShellNavItemDelegate.COMPACT_SECTION_HEIGHT,
+                )
+                self.assertEqual(
+                    delegate.sizeHint(option, nav.indexFromItem(selected_item)),
+                    QSize(0, ShellNavItemDelegate.ROUTE_ITEM_HEIGHT),
+                )
+
+                sidebar.show()
+                self._app.processEvents()
+
+                indicator_color = QColor(tokens["nav_indicator"]).name()
+                divider_color = QColor(tokens["border_light"]).name()
+
+                selected_rect = nav.visualItemRect(selected_item)
+                selected_box = ShellNavItemDelegate.indicator_rect(
+                    selected_rect
+                ).toAlignedRect()
+                self.assertIn(
+                    indicator_color,
+                    _colors_in_image(nav.viewport().grab(selected_box).toImage()),
+                )
+
+                idle_rect = nav.visualItemRect(idle_item)
+                idle_box = ShellNavItemDelegate.indicator_rect(idle_rect).toAlignedRect()
+                self.assertNotIn(
+                    indicator_color,
+                    _colors_in_image(nav.viewport().grab(idle_box).toImage()),
+                )
+
+                divider_rect = nav.visualItemRect(section_2)
+                divider_colors = _colors_in_image(
+                    nav.viewport().grab(divider_rect).toImage()
+                )
+                self.assertIn(divider_color, divider_colors)
+                self.assertNotIn(indicator_color, divider_colors)
+
+                sidebar.close()
+                sidebar.deleteLater()
+                self._app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
