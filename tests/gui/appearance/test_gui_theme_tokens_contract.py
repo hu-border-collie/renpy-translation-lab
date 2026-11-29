@@ -224,6 +224,9 @@ class GuiThemeTokensContractTests(unittest.TestCase):
             "bg_subtle_pressed",
             "nav_indicator",
             "focus_stroke_outer",
+            "fg_progress",
+            "bg_progress",
+            "gradient_progress_start",
         )
         for theme_name, tokens in (("light", LIGHT_TOKENS), ("dark", DARK_TOKENS)):
             for key in opaque_keys:
@@ -249,6 +252,8 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                 ("fg_on_accent/primary_pressed", tokens["fg_on_accent"], tokens["gradient_primary_pressed_start"], None),
                 ("fg_on_semantic/danger", tokens["fg_on_semantic"], tokens["gradient_danger_start"], None),
                 ("fg_on_semantic/success", tokens["fg_on_semantic"], tokens["gradient_success_start"], None),
+                ("fg_progress/bg_progress", tokens["fg_progress"], tokens["bg_progress"], None),
+                ("fg_progress/gradient_progress_start", tokens["fg_progress"], tokens["gradient_progress_start"], None),
                 ("fg_table_selected_solid/bg_table_selected_solid", tokens["fg_table_selected_solid"], tokens["bg_table_selected_solid"], None),
                 ("badge_neutral", tokens["badge_neutral_fg"], tokens["badge_neutral_bg"], tokens["bg_surface"]),
                 ("badge_success", tokens["badge_success_fg"], tokens["badge_success_bg"], tokens["bg_surface"]),
@@ -263,6 +268,12 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                         _contrast_ratio(fg, bg, surface_hex=surface),
                         4.5,
                     )
+
+            with self.subTest(theme=theme_name, pair="gradient_progress_start/bg_progress"):
+                self.assertGreaterEqual(
+                    _contrast_ratio(tokens["gradient_progress_start"], tokens["bg_progress"]),
+                    3.0,
+                )
 
 
 @gui_test_support.skip_unless_gui(MainWindow is None, IMPORT_ERROR)

@@ -204,8 +204,8 @@ LIGHT_TOKENS: dict[str, str] = {
     "border_progress": "#E5E5E5",
     "bg_progress": "#F3F3F3",
     "fg_progress": "#1A1A1A",
-    "gradient_progress_start": "#005FB8",
-    "gradient_progress_end": "#005FB8",
+    "gradient_progress_start": "#2B8AE8",
+    "gradient_progress_end": "#2B8AE8",
 
     # -- Table -----------------------------------------------------------------
     "border_table": "#E5E5E5",
@@ -459,8 +459,8 @@ DARK_TOKENS: dict[str, str] = {
     "border_progress": "#3A3A3A",
     "bg_progress": "#202020",
     "fg_progress": "#FFFFFF",
-    "gradient_progress_start": "#60CDFF",
-    "gradient_progress_end": "#60CDFF",
+    "gradient_progress_start": "#0F6CBD",
+    "gradient_progress_end": "#0F6CBD",
 
     # -- Table -----------------------------------------------------------------
     "border_table": "#333333",
