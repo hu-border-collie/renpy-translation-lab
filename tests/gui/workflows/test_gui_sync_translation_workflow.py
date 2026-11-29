@@ -414,6 +414,16 @@ class DurableSyncRecoveryTests(unittest.TestCase):
         self.assertFalse(update.should_continue)
         self.assertIsNone(workflow.current_step())
 
+    def test_saved_invalid_query_response_stops_without_retry_confirmation(self) -> None:
+        workflow = SyncTranslationWorkflow.start_new()
+        update = workflow.complete_current_step(
+            1, error_output("sync-start", "SYNC_PLAN_QUERY_INVALID_RESPONSE"),
+        )
+        self.assertEqual(update.status, "failed")
+        self.assertIn("检索响应已保存", update.message)
+        self.assertFalse(workflow.query_confirmation_token)
+        self.assertIsNone(workflow.current_step())
+
     def test_interruption_after_known_run_keeps_terminal_message(self) -> None:
         workflow = SyncTranslationWorkflow.resume_run(RUN_ID)
 

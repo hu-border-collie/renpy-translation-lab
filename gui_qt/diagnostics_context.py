@@ -466,6 +466,12 @@ def build_cli_commands(
                 python_exe, batch_script_path, ['sync-start', '--retry-unknown-embedding', '<CONFIRMATION_TOKEN>'],
             ),
         ))
+        commands.append(DiagnosticsCommand(
+            label=DURABLE_SYNC_RUN_COPY['query_fresh_start_command'],
+            command=format_cli_command(
+                python_exe, batch_script_path, ['sync-start', '--client-token', '<NEW_TOKEN>'],
+            ),
+        ))
     commands.extend(
         [
         DiagnosticsCommand(

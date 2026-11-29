@@ -338,6 +338,9 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
             'sync-start --retry-unknown-embedding <CONFIRMATION_TOKEN>' in item.command
             for item in commands
         ))
+        self.assertTrue(any(
+            'sync-start --client-token <NEW_TOKEN>' in item.command for item in commands
+        ))
         self.assertIn(
             '耐久同步翻译·从已保存的计划继续',
             [item.label for item in commands if 'sync-resume <RUN>' in item.command],
