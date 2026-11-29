@@ -517,6 +517,7 @@ class DurableSyncRecoveryTests(unittest.TestCase):
         self.assertEqual(update.status, "warning")
         self.assertIn("译文已写回", update.heading)
         self.assertIn("历史库更新待恢复", update.heading)
+        self.assertIn("批次响应", update.message)
         self.assertIn("16 条历史向量", " ".join(update.facts))
 
     def test_derive_completed_run_chains_check(self) -> None:

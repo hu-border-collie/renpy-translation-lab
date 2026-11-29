@@ -23459,7 +23459,7 @@ def build_arg_parser():
         help='Apply downloaded results back into tl files, export changed files only, '
              'or write back and export the same rendered result.',
         description='Apply a checked translation preview. Repeating apply for a Durable Sync run '
-                    'can resume pending Ren\'Py history updates.',
+                    'can resume pending Ren\'Py history updates and replay saved embedding responses locally.',
     )
     add_machine_output_argument(apply_parser)
     apply_parser.add_argument(
