@@ -6,43 +6,12 @@ and JSON keys.  Supports both the light and dark GUI themes.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Sequence
+from dataclasses import dataclass
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 
-
-# ---------------------------------------------------------------------------
-# Theme colour palettes
-# ---------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class _ThemeColors:
-    """Hex colour strings for one theme variant."""
-
-    red: str
-    amber: str
-    green: str
-    blue: str
-    cyan: str
-
-
-_LIGHT_COLORS = _ThemeColors(
-    red="#dc2626",
-    amber="#d97706",
-    green="#059669",
-    blue="#2563eb",
-    cyan="#0891b2",
-)
-
-_DARK_COLORS = _ThemeColors(
-    red="#f87171",
-    amber="#fbbf24",
-    green="#34d399",
-    blue="#60a5fa",
-    cyan="#22d3ee",
-)
+from gui_qt.appearance.theme_helpers import THEME_DARK, THEME_LIGHT
+from gui_qt.appearance.theme_tokens import tokens_for_theme
 
 
 # ---------------------------------------------------------------------------
@@ -152,15 +121,15 @@ class LogHighlighter(QSyntaxHighlighter):
 
     def _build_formats(self, dark: bool) -> None:
         """Populate ``_formats`` from the chosen colour palette."""
-        colors = _DARK_COLORS if dark else _LIGHT_COLORS
+        tokens = tokens_for_theme(THEME_DARK if dark else THEME_LIGHT)
 
         self._formats = {
-            "error": self._make_format(colors.red),
-            "warning": self._make_format(colors.amber),
-            "success": self._make_format(colors.green),
-            "separator": self._make_format(colors.blue, bold=True),
+            "error": self._make_format(tokens["log_error"]),
+            "warning": self._make_format(tokens["log_warning"]),
+            "success": self._make_format(tokens["log_success"]),
+            "separator": self._make_format(tokens["log_info"], bold=True),
             "path": self._make_format(underline=True),
-            "json_key": self._make_format(colors.cyan),
+            "json_key": self._make_format(tokens["log_json_key"]),
         }
 
     @staticmethod

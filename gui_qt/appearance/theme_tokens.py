@@ -13,6 +13,10 @@ Token naming convention
 * ``accent_*`` – accent / brand colours
 * ``badge_*`` – status badge colours
 * ``gradient_*`` – semantic fill colours (solid modern tokens)
+* ``log_*``      – log syntax highlighter colours
+* ``diff_*``     – unified diff highlighter colours
+* ``timeline_*`` – wizard step timeline colours
+* ``toast_*``    – floating toast notification colours
 * ``scrollbar_*`` – scrollbar colours
 """
 from __future__ import annotations
@@ -226,6 +230,42 @@ LIGHT_TOKENS: dict[str, str] = {
     # -- Scrollbar -------------------------------------------------------------
     "scrollbar_handle": "rgba(100, 116, 139, 0.2)",
     "scrollbar_handle_hover": "rgba(100, 116, 139, 0.4)",
+
+    # -- Log syntax highlighter ------------------------------------------------
+    "log_error": "#dc2626",
+    "log_warning": "#d97706",
+    "log_success": "#059669",
+    "log_info": "#2563eb",
+    "log_json_key": "#0891b2",
+
+    # -- Diff highlighter ------------------------------------------------------
+    "diff_add_fg": "#18794e",
+    "diff_add_bg": "#e7f6ec",
+    "diff_del_fg": "#b42318",
+    "diff_del_bg": "#fdecec",
+    "diff_hunk_fg": "#175cd3",
+
+    # -- Wizard timeline -------------------------------------------------------
+    "timeline_pending_bg": "#f1f5f9",
+    "timeline_pending_border": "#cbd5e1",
+    "timeline_pending_fg": "#94a3b8",
+    "timeline_active": "#2563eb",
+    "timeline_active_fg": "#1d4ed8",
+    "timeline_success": "#059669",
+    "timeline_success_fg": "#047857",
+    "timeline_failed": "#dc2626",
+    "timeline_failed_fg": "#b91c1c",
+    "timeline_waiting": "#d97706",
+    "timeline_waiting_fg": "#b45309",
+
+    # -- Toast notification ----------------------------------------------------
+    "toast_success_bg": "#059669",
+    "toast_warning_bg": "#b45309",
+    "toast_error_bg": "#dc2626",
+
+    # -- Split status active row -----------------------------------------------
+    "bg_split_row_current": "#e4e4e7",
+    "fg_split_row_current": "#0f172a",
 }
 
 
@@ -438,6 +478,42 @@ DARK_TOKENS: dict[str, str] = {
     # -- Scrollbar -------------------------------------------------------------
     "scrollbar_handle": "rgba(156, 163, 175, 0.25)",
     "scrollbar_handle_hover": "rgba(156, 163, 175, 0.45)",
+
+    # -- Log syntax highlighter ------------------------------------------------
+    "log_error": "#f87171",
+    "log_warning": "#fbbf24",
+    "log_success": "#34d399",
+    "log_info": "#60a5fa",
+    "log_json_key": "#22d3ee",
+
+    # -- Diff highlighter ------------------------------------------------------
+    "diff_add_fg": "#34d399",
+    "diff_add_bg": "#112b22",
+    "diff_del_fg": "#f87171",
+    "diff_del_bg": "#2e1619",
+    "diff_hunk_fg": "#60a5fa",
+
+    # -- Wizard timeline -------------------------------------------------------
+    "timeline_pending_bg": "#1e293b",
+    "timeline_pending_border": "#475569",
+    "timeline_pending_fg": "#64748b",
+    "timeline_active": "#3b82f6",
+    "timeline_active_fg": "#60a5fa",
+    "timeline_success": "#10b981",
+    "timeline_success_fg": "#34d399",
+    "timeline_failed": "#ef4444",
+    "timeline_failed_fg": "#f87171",
+    "timeline_waiting": "#f59e0b",
+    "timeline_waiting_fg": "#fbbf24",
+
+    # -- Toast notification ----------------------------------------------------
+    "toast_success_bg": "#10b981",
+    "toast_warning_bg": "#d97706",
+    "toast_error_bg": "#ef4444",
+
+    # -- Split status active row -----------------------------------------------
+    "bg_split_row_current": "#27272a",
+    "fg_split_row_current": "#ffffff",
 }
 
 

@@ -13,6 +13,9 @@ from PySide6.QtCore import Qt, QTimer, QPoint, QRect
 from PySide6.QtGui import QHideEvent, QPainter, QColor, QPen, QBrush, QFont, QShowEvent
 from PySide6.QtWidgets import QWidget
 
+from gui_qt.appearance.theme import current_effective_theme, current_theme_tokens
+from gui_qt.appearance.theme_helpers import THEME_DARK
+
 
 def resolve_timeline_step_state(
     step_index: int,
@@ -92,9 +95,8 @@ class WizardTimeline(QWidget):
         self.update()
 
     def is_dark_mode(self) -> bool:
-        """Detect if the widget is rendered on a dark background."""
-        bg = self.palette().window().color()
-        return bg.lightness() < 128
+        """Return whether the widget currently resolves to the dark theme."""
+        return current_effective_theme(self) == THEME_DARK
 
     def paintEvent(self, event) -> None:
         if not self.steps:
@@ -120,47 +122,31 @@ class WizardTimeline(QWidget):
                     current_idx = idx
                     break
 
-        # Theme-based color palettes
+        # Theme-based color palettes from design tokens
         is_dark = self.is_dark_mode()
+        tokens = current_theme_tokens(self)
+        glow_alpha = 75 if is_dark else 60
 
-        if is_dark:
-            # Dark theme colors
-            color_pending_bg = QColor("#1e293b")
-            color_pending_border = QColor("#475569")
-            color_pending_text = QColor("#64748b")
+        color_pending_bg = QColor(tokens["timeline_pending_bg"])
+        color_pending_border = QColor(tokens["timeline_pending_border"])
+        color_pending_text = QColor(tokens["timeline_pending_fg"])
 
-            color_active = QColor("#3b82f6")  # Blue-500
-            color_active_glow = QColor(59, 130, 246, 75)
-            color_active_text = QColor("#60a5fa")
+        color_active = QColor(tokens["timeline_active"])
+        color_active_glow = QColor(tokens["timeline_active"])
+        color_active_glow.setAlpha(glow_alpha)
+        color_active_text = QColor(tokens["timeline_active_fg"])
 
-            color_success = QColor("#10b981")  # Emerald-500
-            color_success_text = QColor("#34d399")
+        color_success = QColor(tokens["timeline_success"])
+        color_success_text = QColor(tokens["timeline_success_fg"])
 
-            color_failed = QColor("#ef4444")  # Red-500
-            color_failed_text = QColor("#f87171")
+        color_failed = QColor(tokens["timeline_failed"])
+        color_failed_text = QColor(tokens["timeline_failed_fg"])
 
-            color_waiting = QColor("#f59e0b")  # Amber-500
-            color_waiting_glow = QColor(245, 158, 11, 75)
-            color_waiting_text = QColor("#fbbf24")
-        else:
-            # Light theme colors
-            color_pending_bg = QColor("#f1f5f9")
-            color_pending_border = QColor("#cbd5e1")
-            color_pending_text = QColor("#94a3b8")
-
-            color_active = QColor("#2563eb")  # Blue-600
-            color_active_glow = QColor(37, 99, 235, 60)
-            color_active_text = QColor("#1d4ed8")
-
-            color_success = QColor("#059669")  # Emerald-600
-            color_success_text = QColor("#047857")
-
-            color_failed = QColor("#dc2626")  # Red-600
-            color_failed_text = QColor("#b91c1c")
-
-            color_waiting = QColor("#d97706")  # Amber-600
-            color_waiting_glow = QColor(217, 119, 6, 60)
-            color_waiting_text = QColor("#b45309")
+        color_waiting = QColor(tokens["timeline_waiting"])
+        color_waiting_glow = QColor(tokens["timeline_waiting"])
+        color_waiting_glow.setAlpha(glow_alpha)
+        color_waiting_text = QColor(tokens["timeline_waiting_fg"])
+        color_on_node = QColor(tokens["fg_on_accent"])
 
         def get_step_state(idx: int) -> str:
             return resolve_timeline_step_state(idx, current_idx, self.status)
@@ -218,22 +204,22 @@ class WizardTimeline(QWidget):
                 bg_color = color_success
                 border_color = color_success
                 text_color = color_success_text
-                num_color = QColor(Qt.GlobalColor.white)
+                num_color = color_on_node
             elif state == "running":
                 bg_color = color_active
                 border_color = color_active
                 text_color = color_active_text
-                num_color = QColor(Qt.GlobalColor.white)
+                num_color = color_on_node
             elif state in {"waiting", "warning"}:
                 bg_color = color_waiting
                 border_color = color_waiting
                 text_color = color_waiting_text
-                num_color = QColor(Qt.GlobalColor.white)
+                num_color = color_on_node
             elif state == "failed":
                 bg_color = color_failed
                 border_color = color_failed
                 text_color = color_failed_text
-                num_color = QColor(Qt.GlobalColor.white)
+                num_color = color_on_node
             else:
                 bg_color = color_pending_bg
                 border_color = color_pending_border

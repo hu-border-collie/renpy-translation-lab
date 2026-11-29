@@ -4,7 +4,6 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont, QResizeEvent
 from PySide6.QtWidgets import (
-    QApplication,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -13,30 +12,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui_qt.appearance.theme import system_prefers_dark
-from gui_qt.appearance.theme_helpers import DEFAULT_THEME_PREFERENCE, THEME_DARK, THEME_LIGHT, resolve_effective_theme
-from gui_qt.appearance.theme_tokens import tokens_for_theme
-
 _DESC_MAX_WIDTH = 360
-
-
-def _effective_theme_name(widget: QWidget) -> str:
-    """Resolve the app's effective theme instead of inferring from QPalette."""
-    current: QWidget | None = widget
-    while current is not None:
-        is_dark = getattr(current, "_effective_theme_is_dark", None)
-        if callable(is_dark):
-            return THEME_DARK if is_dark() else THEME_LIGHT
-        preference = getattr(current, "_theme_preference", None)
-        if preference is not None:
-            qt_app = getattr(current, "_qt_app", None)
-            system_is_dark = system_prefers_dark(qt_app) if qt_app is not None else None
-            return resolve_effective_theme(preference, system_is_dark=system_is_dark)
-        current = current.parentWidget()
-
-    app = QApplication.instance()
-    system_is_dark = system_prefers_dark(app) if app is not None else None
-    return resolve_effective_theme(DEFAULT_THEME_PREFERENCE, system_is_dark=system_is_dark)
 
 
 class EmptyStateWidget(QWidget):
@@ -100,6 +76,7 @@ class EmptyStateWidget(QWidget):
 
         # ---- icon --------------------------------------------------------
         self._icon_label = QLabel(icon)
+        self._icon_label.setObjectName("empty_state_icon")
         icon_font = QFont()
         icon_font.setPixelSize(32)
         self._icon_label.setFont(icon_font)
@@ -112,6 +89,7 @@ class EmptyStateWidget(QWidget):
 
         # ---- title -------------------------------------------------------
         self._title_label = QLabel(title)
+        self._title_label.setObjectName("empty_state_title")
         title_font = QFont()
         title_font.setPixelSize(15)
         title_font.setWeight(QFont.Weight.DemiBold)
@@ -126,6 +104,7 @@ class EmptyStateWidget(QWidget):
 
         # ---- description -------------------------------------------------
         self._desc_label = QLabel(description)
+        self._desc_label.setObjectName("empty_state_desc")
         desc_font = QFont()
         desc_font.setPixelSize(12)
         self._desc_label.setFont(desc_font)
@@ -219,31 +198,27 @@ class EmptyStateWidget(QWidget):
     # Theme-aware colours
     # ------------------------------------------------------------------
 
+    def refresh_theme(self) -> None:
+        """Refresh widget polish after an application theme change."""
+        self._apply_theme_colors()
+
     def _apply_theme_colors(self) -> None:
-        """Set foreground colours from the app's effective theme tokens."""
+        """Keep backgrounds transparent and re-polish QSS-styled labels."""
         if getattr(self, "_applying_theme_colors", False):
             return
         self._applying_theme_colors = True
         try:
-            tokens = tokens_for_theme(_effective_theme_name(self))
-            icon_color = tokens["fg_muted"]
-            title_color = tokens["fg_secondary"]
-            desc_color = tokens["fg_muted"]
-
             # Stay transparent so parent rounded cards (e.g. workbench status)
             # keep visible corner radius. Stacked pages already isolate siblings.
             for widget in (self, self._content):
                 widget.setAutoFillBackground(False)
 
-            self._icon_label.setStyleSheet(
-                f"color: {icon_color}; background: transparent;"
-            )
-            self._title_label.setStyleSheet(
-                f"color: {title_color}; background: transparent;"
-            )
-            self._desc_label.setStyleSheet(
-                f"color: {desc_color}; background: transparent;"
-            )
+            for label in (self._icon_label, self._title_label, self._desc_label):
+                style = label.style()
+                if style is not None:
+                    style.unpolish(label)
+                    style.polish(label)
+                label.update()
         finally:
             self._applying_theme_colors = False
 

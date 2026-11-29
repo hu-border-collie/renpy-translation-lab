@@ -31,6 +31,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.theme import current_theme_tokens
+
 # Prefer giving the overview table real height inside the settings viewport.
 _REGISTRY_TABLE_MIN_HEIGHT = 280
 _REGISTRY_DETAIL_DEFAULT_HEIGHT = 260
@@ -1149,7 +1151,8 @@ class GamesRegistryPanel(QWidget):
                             unique.append(part)
                     item.setToolTip("\n".join(unique))
                 if not row.in_renpy_pipeline:
-                    item.setForeground(QBrush(QColor("#64748b")))
+                    muted = current_theme_tokens(self)["fg_muted"]
+                    item.setForeground(QBrush(QColor(muted)))
                 self._table.setItem(row_index, column_index, item)
 
             if preserved_id and row.project_id == preserved_id:

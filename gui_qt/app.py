@@ -330,18 +330,20 @@ from gui_qt.runtime.optional_feature_install import (
     build_relation_analyzer_controller,
 )
 from .project_state import ProjectState
-from gui_qt.appearance.theme import apply_theme, system_prefers_dark
+from gui_qt.appearance.theme import apply_theme, qcolor_from_token, system_prefers_dark
 from gui_qt.appearance.app_identity import application_icon, set_windows_app_id
 from gui_qt.appearance.icon_provider import set_tabler_button_icon
 from gui_qt.appearance.theme_helpers import (
     DEFAULT_THEME_PREFERENCE,
     THEME_DARK,
+    THEME_LIGHT,
     THEME_SYSTEM,
     normalize_theme_preference,
     read_gui_theme_from_config,
     resolve_effective_theme,
     write_gui_theme_to_config,
 )
+from gui_qt.appearance.theme_tokens import tokens_for_theme
 from gui_qt.settings.settings_schema import (
     ADVANCED_SETTING_FIELD_BY_KEY,
     ADVANCED_SETTING_FIELDS,
@@ -5652,20 +5654,14 @@ class MainWindow(QMainWindow):
     def _configure_split_status_table_hover_palette(self) -> None:
         if not hasattr(self, "split_status_table"):
             return
-        dark = self._effective_theme_is_dark()
+        theme = THEME_DARK if self._effective_theme_is_dark() else THEME_LIGHT
+        tokens = tokens_for_theme(theme)
         table_palette = self.split_status_table.palette()
-        if dark:
-            table_palette.setColor(
-                QPalette.ColorGroup.All,
-                QPalette.ColorRole.Highlight,
-                QColor(148, 163, 184, 31),
-            )
-        else:
-            table_palette.setColor(
-                QPalette.ColorGroup.All,
-                QPalette.ColorRole.Highlight,
-                QColor(148, 163, 184, 26),
-            )
+        table_palette.setColor(
+            QPalette.ColorGroup.All,
+            QPalette.ColorRole.Highlight,
+            qcolor_from_token(tokens["bg_table_hover"]),
+        )
         self.split_status_table.setPalette(table_palette)
 
     def _split_status_table_profile(self) -> dict[str, int]:
@@ -5954,13 +5950,14 @@ class MainWindow(QMainWindow):
         base_column: int = 0,
         is_current: bool,
     ) -> None:
-        dark = self._effective_theme_is_dark()
+        theme = THEME_DARK if self._effective_theme_is_dark() else THEME_LIGHT
+        tokens = tokens_for_theme(theme)
         bg_color, text_color, status_color = self._split_status_row_colors(entry.status_kind)
 
         # Highlight the currently active/selected split manifest row with neutral colors.
         if is_current:
-            bg_color = "#27272a" if dark else "#e4e4e7"
-            text_color = "#ffffff" if dark else "#0f172a"
+            bg_color = tokens["bg_split_row_current"]
+            text_color = tokens["fg_split_row_current"]
 
         background = QBrush(QColor(bg_color)) if bg_color != "transparent" else None
         foreground = QBrush(QColor(text_color))
@@ -5980,34 +5977,23 @@ class MainWindow(QMainWindow):
             item.setFont(font)
 
     def _split_status_row_colors(self, status_kind: str) -> tuple[str, str, str]:
-        dark = self._effective_theme_is_dark()
-        if dark:
-            colors = {
-                "applied": ("transparent", "#cbd5e1", "#34d399"),
-                "checked_safe": ("transparent", "#cbd5e1", "#4ade80"),
-                "checked_warn": ("transparent", "#cbd5e1", "#fbbf24"),
-                "checked_block": ("transparent", "#cbd5e1", "#f87171"),
-                "failed": ("transparent", "#cbd5e1", "#f87171"),
-                "downloaded": ("transparent", "#cbd5e1", "#60a5fa"),
-                "running": ("transparent", "#cbd5e1", "#fbbf24"),
-                "submitted": ("transparent", "#cbd5e1", "#93c5fd"),
-                "succeeded": ("transparent", "#cbd5e1", "#60a5fa"),
-                "unsubmitted": ("transparent", "#94a3b8", "#94a3b8"),
-            }
-            return colors.get(status_kind, ("transparent", "#cbd5e1", "#cbd5e1"))
+        theme = THEME_DARK if self._effective_theme_is_dark() else THEME_LIGHT
+        tokens = tokens_for_theme(theme)
+        text_color = tokens["fg_table"]
+        muted_color = tokens["fg_muted"]
         colors = {
-            "applied": ("transparent", "#334155", "#059669"),
-            "checked_safe": ("transparent", "#334155", "#15803d"),
-            "checked_warn": ("transparent", "#334155", "#b45309"),
-            "checked_block": ("transparent", "#334155", "#dc2626"),
-            "failed": ("transparent", "#334155", "#dc2626"),
-            "downloaded": ("transparent", "#334155", "#2563eb"),
-            "running": ("transparent", "#334155", "#d97706"),
-            "submitted": ("transparent", "#334155", "#2563eb"),
-            "succeeded": ("transparent", "#334155", "#0284c7"),
-            "unsubmitted": ("transparent", "#64748b", "#64748b"),
+            "applied": ("transparent", text_color, tokens["badge_success_fg"]),
+            "checked_safe": ("transparent", text_color, tokens["badge_success_fg"]),
+            "checked_warn": ("transparent", text_color, tokens["badge_warning_fg"]),
+            "checked_block": ("transparent", text_color, tokens["badge_danger_fg"]),
+            "failed": ("transparent", text_color, tokens["badge_danger_fg"]),
+            "downloaded": ("transparent", text_color, tokens["badge_info_fg"]),
+            "running": ("transparent", text_color, tokens["badge_warning_fg"]),
+            "submitted": ("transparent", text_color, tokens["badge_info_fg"]),
+            "succeeded": ("transparent", text_color, tokens["badge_info_fg"]),
+            "unsubmitted": ("transparent", muted_color, muted_color),
         }
-        return colors.get(status_kind, ("transparent", "#334155", "#334155"))
+        return colors.get(status_kind, ("transparent", text_color, text_color))
 
     def _short_job_name(self, job_name: str) -> str:
         if not job_name:
@@ -15600,6 +15586,12 @@ class MainWindow(QMainWindow):
             self._refresh_action_icons()
             if hasattr(self, "_log_highlighter"):
                 self._log_highlighter.update_theme(self._effective_theme_is_dark())
+            for timeline in self.findChildren(WizardTimeline):
+                timeline.update()
+            for empty_state in self.findChildren(EmptyStateWidget):
+                empty_state.refresh_theme()
+            for toast in self.findChildren(ToastNotification):
+                toast.refresh_theme()
             QTimer.singleShot(0, self._refresh_split_status_table_after_theme_change)
         except OSError as exc:
             self.statusBar().showMessage("主题样式加载失败，已保留当前样式。", 6000)

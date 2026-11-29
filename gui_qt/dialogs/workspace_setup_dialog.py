@@ -216,7 +216,6 @@ class WorkspaceSetupDialog(QDialog):
         self._error_label.setObjectName("workspace_setup_error_label")
         self._error_label.setWordWrap(True)
         self._error_label.setTextFormat(Qt.TextFormat.PlainText)
-        self._error_label.setStyleSheet("color: #b91c1c;")
         layout.addWidget(self._error_label)
         layout.addStretch(1)
 
@@ -438,7 +437,12 @@ class WorkspaceSetupDialog(QDialog):
 
     def _set_sdk_status(self, text: str, *, error: bool = False) -> None:
         """Update SDK status text; clear red error style unless *error* is set."""
-        self._sdk_status.setStyleSheet("color: #b91c1c;" if error else "")
+        self._sdk_status.setProperty("tone", "danger" if error else "")
+        style = self._sdk_status.style()
+        if style is not None:
+            style.unpolish(self._sdk_status)
+            style.polish(self._sdk_status)
+        self._sdk_status.update()
         self._sdk_status.setText(text)
 
     def _find_sdk(self) -> None:

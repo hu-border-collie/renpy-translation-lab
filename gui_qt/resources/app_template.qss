@@ -1,4 +1,4 @@
-/* Slate Design System for the GUI Workbench — Token-based Template
+/* GUI Workbench Stylesheet — Token-based Template
  *
  * This file is a template processed by theme_helpers.load_theme_stylesheet().
  * Colour placeholders use Python string.Template syntax (e.g. bg_window).
@@ -1620,4 +1620,44 @@ QScrollArea#engine_snapshot_reuse_scroll {
 QTabWidget#engine_snapshot_tabs::pane {
     background-color: ${bg_surface};
     border: 1px solid ${border_default};
+}
+
+/* Dialog validation and status labels */
+QLabel#workspace_setup_error_label,
+QLabel#game_ingest_error_label,
+QLabel#workspace_setup_sdk_status[tone="danger"] {
+    color: ${badge_danger_fg};
+}
+
+/* Empty-state placeholder labels */
+QLabel#empty_state_icon {
+    color: ${fg_muted};
+    background: transparent;
+}
+
+QLabel#empty_state_title {
+    color: ${fg_secondary};
+    background: transparent;
+}
+
+QLabel#empty_state_desc {
+    color: ${fg_muted};
+    background: transparent;
+}
+
+/* Floating toast notification labels */
+QLabel#toast_icon {
+    font-size: 14px;
+    font-weight: 700;
+    color: ${fg_on_accent};
+    background: transparent;
+    border: none;
+}
+
+QLabel#toast_message {
+    font-size: 13px;
+    font-weight: 600;
+    color: ${fg_on_accent};
+    background: transparent;
+    border: none;
 }
