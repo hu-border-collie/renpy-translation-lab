@@ -39,6 +39,7 @@ from quality_review.project_analysis import (
     normalize_lineage,
     resolve_project_analysis_store,
 )
+from gui_qt.appearance.theme import current_theme_tokens
 from gui_qt.widgets.widget_helpers import message_box_information, message_box_question, message_box_warning
 from gui_qt.user_copy import (
     PROJECT_ANALYSIS_COPY,
@@ -50,16 +51,21 @@ from gui_qt.user_copy import (
 class UnifiedDiffHighlighter(QSyntaxHighlighter):
     """Use restrained semantic colors to make a full unified diff scannable."""
 
+    def __init__(self, parent, *, theme_widget: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._theme_widget = theme_widget
+
     def highlightBlock(self, text: str) -> None:
+        tokens = current_theme_tokens(self._theme_widget)
         style = QTextCharFormat()
         if text.startswith("+") and not text.startswith("+++"):
-            style.setForeground(QColor("#18794e"))
-            style.setBackground(QColor("#e7f6ec"))
+            style.setForeground(QColor(tokens["diff_add_fg"]))
+            style.setBackground(QColor(tokens["diff_add_bg"]))
         elif text.startswith("-") and not text.startswith("---"):
-            style.setForeground(QColor("#b42318"))
-            style.setBackground(QColor("#fdecec"))
+            style.setForeground(QColor(tokens["diff_del_fg"]))
+            style.setBackground(QColor(tokens["diff_del_bg"]))
         elif text.startswith("@@"):
-            style.setForeground(QColor("#175cd3"))
+            style.setForeground(QColor(tokens["diff_hunk_fg"]))
         else:
             return
         self.setFormat(0, len(text), style)
@@ -218,7 +224,10 @@ class ProjectAnalysisReviewDialog(QDialog):
         note.setWordWrap(True)
         layout.addWidget(note)
         diff_view = self._readonly(self.data["diff"])
-        self._diff_highlighter = UnifiedDiffHighlighter(diff_view.document())
+        self._diff_highlighter = UnifiedDiffHighlighter(
+            diff_view.document(),
+            theme_widget=self,
+        )
         layout.addWidget(diff_view, 1)
         return page
 

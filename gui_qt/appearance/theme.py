@@ -2,24 +2,36 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QApplication, QWidget
 
 from gui_qt.appearance.font_helpers import GuiFontFamilies, build_font_stylesheet, load_gui_fonts
 from gui_qt.appearance.theme_helpers import (
+    DEFAULT_THEME_PREFERENCE,
+    THEME_DARK,
+    THEME_LIGHT,
     clear_stylesheet_cache,
     load_theme_stylesheet,
     resolve_effective_theme,
 )
+from gui_qt.appearance.theme_tokens import tokens_for_theme
 
 _FONT_CACHE: dict[str, GuiFontFamilies] = {}
+_CURRENT_EFFECTIVE_THEME: str | None = None
+_RGB_FUNC_RE = re.compile(
+    r"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$"
+)
 
 
 def clear_theme_caches() -> None:
     """Reset module-level caches; primarily intended for test isolation."""
+    global _CURRENT_EFFECTIVE_THEME
     clear_stylesheet_cache()
     _FONT_CACHE.clear()
+    _CURRENT_EFFECTIVE_THEME = None
 
 
 def system_prefers_dark(app: QApplication) -> bool | None:
@@ -41,11 +53,68 @@ def cached_gui_fonts(resources_dir: Path) -> GuiFontFamilies:
     return fonts
 
 
+def current_effective_theme(widget: QWidget | None = None) -> str:
+    """Return the active effective theme name (``'light'`` or ``'dark'``)."""
+    current = widget
+    while current is not None:
+        is_dark = getattr(current, "_effective_theme_is_dark", None)
+        if callable(is_dark):
+            return THEME_DARK if is_dark() else THEME_LIGHT
+        preference = getattr(current, "_theme_preference", None)
+        if preference is not None:
+            qt_app = getattr(current, "_qt_app", None)
+            if qt_app is None:
+                app_inst = QApplication.instance()
+                qt_app = app_inst if isinstance(app_inst, QApplication) else None
+            system_is_dark = system_prefers_dark(qt_app) if qt_app is not None else None
+            return resolve_effective_theme(preference, system_is_dark=system_is_dark)
+        current = current.parentWidget()
+
+    if _CURRENT_EFFECTIVE_THEME is not None:
+        return _CURRENT_EFFECTIVE_THEME
+
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        return resolve_effective_theme(
+            DEFAULT_THEME_PREFERENCE,
+            system_is_dark=system_prefers_dark(app),
+        )
+    return THEME_LIGHT
+
+
+def current_theme_tokens(
+    widget: QWidget | None = None,
+    *,
+    effective_theme: str | None = None,
+) -> dict[str, str]:
+    """Return the token dict for *effective_theme* or *widget*'s active theme."""
+    resolved = effective_theme or current_effective_theme(widget)
+    return tokens_for_theme(resolved)
+
+
+def qcolor_from_token(value: str) -> QColor:
+    """Parse a hex or ``rgb(...)`` / ``rgba(...)`` token string into a ``QColor``."""
+    cleaned = str(value or "").strip()
+    match = _RGB_FUNC_RE.fullmatch(cleaned)
+    if match is not None:
+        red = max(0, min(255, int(match.group(1))))
+        green = max(0, min(255, int(match.group(2))))
+        blue = max(0, min(255, int(match.group(3))))
+        alpha_raw = match.group(4)
+        if alpha_raw is None:
+            return QColor(red, green, blue)
+        alpha_float = max(0.0, min(1.0, float(alpha_raw)))
+        return QColor(red, green, blue, round(alpha_float * 255))
+    return QColor(cleaned)
+
+
 def apply_theme(app: QApplication, resources_dir: Path, preference: str) -> str:
+    global _CURRENT_EFFECTIVE_THEME
     effective = resolve_effective_theme(
         preference,
         system_is_dark=system_prefers_dark(app),
     )
+    _CURRENT_EFFECTIVE_THEME = effective
     stylesheet = load_theme_stylesheet(resources_dir, effective)
     font_stylesheet = build_font_stylesheet(cached_gui_fonts(resources_dir))
     if font_stylesheet:

@@ -135,7 +135,6 @@ class GameIngestDialog(QDialog):
         self._error_label.setAlignment(
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
-        self._error_label.setStyleSheet("color: #b91c1c;")
         layout.addWidget(self._error_label)
 
         self._buttons = QDialogButtonBox(

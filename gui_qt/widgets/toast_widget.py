@@ -26,6 +26,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.theme import current_effective_theme, current_theme_tokens
+from gui_qt.appearance.theme_helpers import THEME_DARK
+
 
 class ToastStyle(Enum):
     """提示通知的样式类型。"""
@@ -39,11 +42,10 @@ class ToastStyle(Enum):
 # 样式常量
 # ---------------------------------------------------------------------------
 
-# (dark_rgba, light_rgba) — solid colours for painted rounded pill
-_BACKGROUND_COLORS: dict[ToastStyle, tuple[str, str]] = {
-    ToastStyle.SUCCESS: ("#10b981", "#059669"),
-    ToastStyle.WARNING: ("#d97706", "#b45309"),
-    ToastStyle.ERROR: ("#ef4444", "#dc2626"),
+_BACKGROUND_TOKEN_KEYS: dict[ToastStyle, str] = {
+    ToastStyle.SUCCESS: "toast_success_bg",
+    ToastStyle.WARNING: "toast_warning_bg",
+    ToastStyle.ERROR: "toast_error_bg",
 }
 
 _ICON_TEXT: dict[ToastStyle, str] = {
@@ -111,10 +113,9 @@ class ToastNotification(QWidget):
         super().__init__(parent)
         self._style = style
         self._duration_ms = duration_ms
-        self._is_dark = self._detect_dark_mode()
-        self._bg_color = QColor(
-            _BACKGROUND_COLORS[style][0 if self._is_dark else 1]
-        )
+        self._is_dark = False
+        self._bg_color = QColor()
+        self.refresh_theme()
 
         # Frameless floating tip; translucent so rounded corners are not a hard box.
         self.setWindowFlags(
@@ -147,29 +148,11 @@ class ToastNotification(QWidget):
 
         icon_label = QLabel(_ICON_TEXT[self._style])
         icon_label.setObjectName("toast_icon")
-        icon_label.setStyleSheet(
-            "QLabel#toast_icon {"
-            "  font-size: 14px;"
-            "  font-weight: 700;"
-            "  color: white;"
-            "  background: transparent;"
-            "  border: none;"
-            "}"
-        )
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(icon_label)
 
         msg_label = QLabel(self._normalize_message(message))
         msg_label.setObjectName("toast_message")
-        msg_label.setStyleSheet(
-            "QLabel#toast_message {"
-            "  font-size: 13px;"
-            "  font-weight: 600;"
-            "  color: white;"
-            "  background: transparent;"
-            "  border: none;"
-            "}"
-        )
         msg_label.setWordWrap(True)
         msg_label.setMaximumWidth(340)
         msg_label.setSizePolicy(
@@ -199,21 +182,15 @@ class ToastNotification(QWidget):
         painter.end()
 
     # ------------------------------------------------------------------
-    # 暗色模式检测
+    # 主题刷新
     # ------------------------------------------------------------------
 
-    def _detect_dark_mode(self) -> bool:
-        """通过父组件的调色板判断当前是否为暗色模式。
-
-        使用窗口背景色的亮度 (lightness) 来判断。
-        """
-        parent = self.parentWidget()
-        if parent is None:
-            return True
-        palette = parent.palette()
-        bg_color = palette.color(palette.ColorRole.Window)
-        # HSL lightness: 0.0 (黑) ~ 1.0 (白)
-        return bg_color.lightnessF() < 0.5
+    def refresh_theme(self) -> None:
+        """Refresh the toast background colour from the active theme tokens."""
+        self._is_dark = current_effective_theme(self) == THEME_DARK
+        tokens = current_theme_tokens(self)
+        self._bg_color = QColor(tokens[_BACKGROUND_TOKEN_KEYS[self._style]])
+        self.update()
 
     # ------------------------------------------------------------------
     # 定位

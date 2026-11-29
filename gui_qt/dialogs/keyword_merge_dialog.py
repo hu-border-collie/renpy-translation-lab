@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.reports.keyword_merge_report import format_merge_preview_text
+from gui_qt.appearance.theme import current_theme_tokens
 from gui_qt.appearance.theme_tokens import tokens_for_theme
 from gui_qt.user_copy import (
     KEYWORD_CANDIDATE_COPY,
@@ -149,7 +150,7 @@ class KeywordMergeDialog(QDialog):
     def _populate_table(self) -> None:
         self.table.blockSignals(True)
         self.table.setRowCount(len(self._rows))
-        warn_color = QBrush(QColor("#b45309"))
+        warn_color = QBrush(QColor(current_theme_tokens(self)["badge_warning_fg"]))
         for table_row, row in enumerate(self._rows):
             check_item = QTableWidgetItem()
             check_item.setFlags(

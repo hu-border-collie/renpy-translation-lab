@@ -29,6 +29,7 @@ from quality_review.quality_report_export import (
     export_quality_report,
 )
 
+from gui_qt.appearance.theme import current_theme_tokens
 from gui_qt.reports.quality_findings_report import (
     QualityFindingsReport,
     _format_item_line,
@@ -272,7 +273,7 @@ class QualityFindingsDialog(QDialog):
             )
             list_item.setData(Qt.ItemDataRole.UserRole, item.finding_id)
             if acknowledged:
-                list_item.setForeground(QBrush(QColor("gray")))
+                list_item.setForeground(QBrush(QColor(current_theme_tokens(self)["fg_muted"])))
             self.list_widget.addItem(list_item)
             if item.finding_id in current_selected:
                 list_item.setSelected(True)
