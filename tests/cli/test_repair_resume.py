@@ -190,6 +190,40 @@ with (repair_runtime(root), mock.patch.object(batch, 'run_sync_request', side_ef
         self.assertEqual([path.read_bytes() for path in self.sources], self.original)
         self.assertFalse((run_dir / '.repair_writeback_transaction.json').exists())
 
+    def test_cli_rolls_back_before_loading_invalid_model_routing(self):
+        run_dir = self._interrupt_publication()
+        (self.root / 'translator_config.json').write_text(json.dumps({
+            'game_root': str(self.root),
+            'tl_subdir': 'tl',
+            'model_routing': 'invalid-test-value',
+        }), encoding='utf-8')
+        child = subprocess.run(
+            [sys.executable, '-B', '-c', """
+from pathlib import Path
+import sys
+from unittest import mock
+from tests.cli.test_repair_resume import batch, repair_runtime
+
+root = Path(sys.argv[1])
+with (
+    repair_runtime(root),
+    mock.patch.object(batch.legacy, 'CONFIG_FILE', str(root / 'isolated_keys.json')),
+    mock.patch.object(batch, 'run_sync_request', side_effect=AssertionError('unexpected provider call')),
+):
+    try:
+        batch.main(['repair', str(root / 'remaining.jsonl'), '--resume', sys.argv[2]])
+    except batch.cli_contract.MachineContractError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(2)
+""", str(self.root), str(run_dir)],
+            cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=35,
+        )
+        self.assertEqual(child.returncode, 2, child.stderr.decode(errors='replace'))
+        self.assertIn(b'Model routing configuration is invalid', child.stderr)
+        self.assertEqual([path.read_bytes() for path in self.sources], self.original)
+        self.assertFalse((run_dir / '.repair_writeback_transaction.json').exists())
+        self.assertIn(b'Recovered repair writeback transaction', child.stdout)
+
     def test_invalid_response_saved_before_validation_replays_without_confirmation(self):
         run_dir = self._interrupt("""
 def dispatch(request, *args, **kwargs):

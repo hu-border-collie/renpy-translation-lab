@@ -1950,6 +1950,43 @@ def _reset_project_settings_to_defaults():
     _SYNC_STORY_GRAPH_PATH = ""
 
 
+def resolve_configured_game_roots(config, engine, config_file):
+    """Resolve configured and effective roots without loading model settings."""
+    game_root = config.get("game_root")
+    if isinstance(game_root, str) and game_root.strip():
+        configured_root = game_root.strip()
+    else:
+        configured_root = os.environ.get("GAME_ROOT") or os.environ.get("SA_GAME_ROOT")
+    if not configured_root:
+        return "", "", ""
+    root_path = Path(configured_root)
+    if engine == "rpgmaker_mv" and not root_path.is_absolute():
+        root_path = Path(config_file).resolve().parent / root_path
+    original_root = _canonical_abs_path(root_path)
+    effective_root = original_root if engine == "rpgmaker_mv" else resolve_effective_game_root(original_root)
+    return configured_root, original_root, effective_root
+
+
+def resolve_configured_tl_dir(config, engine, base_dir):
+    """Return the translation subdirectory and its canonical, project-bound path."""
+    tl_subdir = None if engine == "rpgmaker_mv" else config.get("tl_subdir")
+    try:
+        subdir = normalize_tl_subdir(
+            tl_subdir if isinstance(tl_subdir, str) and tl_subdir.strip() else DEFAULT_TL_SUBDIR
+        )
+        directory = ""
+        if base_dir:
+            directory = _canonical_abs_path(os.path.join(base_dir, subdir))
+            ensure_tl_dir_within_base(base_dir, directory, tl_subdir=subdir)
+        return ("", base_dir) if engine == "rpgmaker_mv" else (subdir, directory)
+    except InvalidTlSubdirError as exc:
+        raise SystemExit(
+            "ERROR: Invalid tl_subdir configuration. "
+            "tl_subdir must be a relative path under game_root with no '..' segments "
+            f"(example: 'game/tl/schinese'). Details: {exc}"
+        ) from exc
+
+
 def load_translator_settings(
     *,
     persist_corrected_game_root: bool = True,
@@ -1993,19 +2030,10 @@ def load_translator_settings(
                 raise model_profile.routing_resolution_error(exc) from exc
 
     game_root = config.get("game_root")
-    if isinstance(game_root, str) and game_root.strip():
-        ENV_GAME_ROOT = game_root.strip()
-    else:
-        ENV_GAME_ROOT = os.environ.get("GAME_ROOT") or os.environ.get("SA_GAME_ROOT")
-
+    ENV_GAME_ROOT, original_root, resolved_root = resolve_configured_game_roots(
+        config, engine, TRANSLATOR_CONFIG,
+    )
     if ENV_GAME_ROOT:
-        original_root = _canonical_abs_path(ENV_GAME_ROOT)
-        if engine == 'rpgmaker_mv':
-            configured_root = Path(ENV_GAME_ROOT)
-            if not configured_root.is_absolute():
-                configured_root = Path(TRANSLATOR_CONFIG).resolve().parent / configured_root
-            original_root = _canonical_abs_path(configured_root)
-        resolved_root = original_root if engine == 'rpgmaker_mv' else resolve_effective_game_root(original_root)
         if os.path.normcase(resolved_root) != os.path.normcase(original_root):
             ENV_GAME_ROOT = resolved_root
             should_persist = (
@@ -2046,38 +2074,7 @@ def load_translator_settings(
     )
     GLOSSARY_FILE = resolved_glossary or DEFAULT_GLOSSARY_FILE
 
-    tl_subdir = config.get("tl_subdir")
-    if engine == 'rpgmaker_mv':
-        tl_subdir = None
-    try:
-        # Always start from DEFAULT_TL_SUBDIR (not the previous load's value).
-        candidate_subdir = DEFAULT_TL_SUBDIR
-        if isinstance(tl_subdir, str) and tl_subdir.strip():
-            candidate_subdir = normalize_tl_subdir(tl_subdir)
-        else:
-            candidate_subdir = normalize_tl_subdir(candidate_subdir)
-        if BASE_DIR:
-            candidate_tl_dir = _canonical_abs_path(
-                os.path.join(BASE_DIR, candidate_subdir)
-            )
-            ensure_tl_dir_within_base(
-                BASE_DIR,
-                candidate_tl_dir,
-                tl_subdir=candidate_subdir,
-            )
-        else:
-            candidate_tl_dir = ""
-    except InvalidTlSubdirError as exc:
-        raise SystemExit(
-            "ERROR: Invalid tl_subdir configuration. "
-            "tl_subdir must be a relative path under game_root with no '..' segments "
-            f"(example: 'game/tl/schinese'). Details: {exc}"
-        ) from exc
-
-    TL_SUBDIR = candidate_subdir
-    TL_DIR = candidate_tl_dir
-    if engine == 'rpgmaker_mv':
-        TL_SUBDIR, TL_DIR = '', BASE_DIR
+    TL_SUBDIR, TL_DIR = resolve_configured_tl_dir(config, engine, BASE_DIR)
     WORK_GAME_DIR = (
         _canonical_abs_path(os.path.join(BASE_DIR, WORK_GAME_SUBDIR)) if BASE_DIR else ""
     )

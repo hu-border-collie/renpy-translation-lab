@@ -19145,6 +19145,40 @@ def _validate_repair_key_index(adapter, api_key_index):
         raise SystemExit(f'Invalid API key index: {api_key_index}')
 
 
+def _repair_project_identity(base_dir, tl_dir):
+    if not base_dir or not tl_dir:
+        raise SyncResponseCheckpointError('Select the repair project and translation directory first.')
+    return {
+        'project': os.path.normcase(os.path.realpath(base_dir)),
+        'tl_dir': os.path.normcase(os.path.realpath(tl_dir)),
+    }
+
+
+def _open_repair_resume(resume, root, project, locks):
+    directory = Path(resume).resolve()
+    if directory.parent != root or not directory.is_dir():
+        raise SyncResponseCheckpointError('Choose an existing repair run under this project\'s repair logs.')
+    locks.enter_context(atomic_io.exclusive_file_lock(directory / '.repair.lock', timeout=0.1))
+    run = RepairRun(directory)
+    if run.recover(project):
+        print(f'Recovered repair writeback transaction: {run.directory}', flush=True)
+    return run
+
+
+def _recover_repair_before_loading_models(resume):
+    """Recover interrupted publication using the same paths as the settings loader."""
+    from engine_adapters.project_config import project_engine, read_project_configuration, require_engine_operation
+
+    config_path = legacy.TRANSLATOR_CONFIG
+    config = read_project_configuration(config_path)
+    engine = project_engine(config, config_file=config_path)
+    _, _, base_dir = legacy.resolve_configured_game_roots(config, engine, config_path)
+    require_engine_operation(config, 'repair', config_file=config_path, game_root=base_dir)
+    _, tl_dir = legacy.resolve_configured_tl_dir(config, engine, base_dir)
+    with contextlib.ExitStack() as locks:
+        _open_repair_resume(resume, Path(REPAIR_RUNS_DIR).resolve(), _repair_project_identity(base_dir, tl_dir), locks)
+
+
 def repair_remaining_items(
     report_path, limit=0, offset=0, batch_size=2, context_before=2, context_after=2,
     api_key_index=None, *, resume='', retry_unknown=False,
@@ -19156,20 +19190,11 @@ def repair_remaining_items(
         raise SyncResponseCheckpointError('--retry-unknown requires --resume <RUN_DIR>.')
     require_engine_operation(read_project_configuration(legacy.TRANSLATOR_CONFIG), 'repair',
                              config_file=legacy.TRANSLATOR_CONFIG, game_root=legacy.BASE_DIR)
-    project = {
-        'project': os.path.normcase(os.path.realpath(legacy.BASE_DIR)),
-        'tl_dir': os.path.normcase(os.path.realpath(legacy.TL_DIR)),
-    }
+    project = _repair_project_identity(legacy.BASE_DIR, legacy.TL_DIR)
     root = Path(REPAIR_RUNS_DIR).resolve()
     with contextlib.ExitStack() as repair_lock:
         if resume:
-            directory = Path(resume).resolve()
-            if directory.parent != root or not directory.is_dir():
-                raise SyncResponseCheckpointError('Choose an existing repair run under this project\'s repair logs.')
-            repair_lock.enter_context(atomic_io.exclusive_file_lock(directory / '.repair.lock', timeout=0.1))
-            run = RepairRun(directory)
-            if run.recover(project):
-                print(f'Recovered repair writeback transaction: {run.directory}', flush=True)
+            run = _open_repair_resume(resume, root, project, repair_lock)
 
         stages = {model_profile.STAGE_TRANSLATION}
         routing_plan = freeze_runtime_routing_plan(
@@ -25745,6 +25770,11 @@ def dispatch_command(parser, args):
         require_api_key = False
     if command == 'repair' and args.resume:
         require_api_key = False
+        try:
+            _recover_repair_before_loading_models(args.resume)
+        except (SyncResponseCheckpointError, atomic_io.AtomicWriteTransactionError,
+                atomic_io.AtomicFileLockTimeoutError) as exc:
+            raise SystemExit(f'Repair recovery stopped: {exc}') from exc
     if command == 'submit' and getattr(args, 'target', ''):
         # External work packages never reach Provider submission; refuse before
         # key loading so the diagnostic is about the contract, not credentials.
