@@ -11,24 +11,37 @@ from foundation import atomic_io
 class RepairRun:
     """Bind one locked repair directory to its report, requests and target bytes."""
 
-    def __init__(self, directory, identity, files, *, resume):
+    def __init__(self, directory):
         self.directory = Path(directory).resolve()
         self._header = self.directory / 'repair_run.json'
         self._journal = self.directory / '.repair_writeback_transaction.json'
         self.results = self.directory / 'repair_results.jsonl'
         self.failures = self.directory / 'repair_failures.jsonl'
         self.summary = self.directory / 'repair_summary.json'
-        self._identity = identity
-        self._resume = resume
+        self._resume = False
+
+    def recover(self, project):
+        """Recover an existing transaction using only the current project and frozen paths."""
+        self._record = read_record(self._header)
+        identity = self._record.get('identity')
+        sources = self._record.get('sources')
+        tl_dir = Path(project['tl_dir'])
+        if (self._record.get('version') != 1 or not isinstance(identity, dict)
+                or any(identity.get(key) != value for key, value in project.items())
+                or not isinstance(sources, dict)
+                or any(not Path(path).is_relative_to(tl_dir) or Path(path) == tl_dir
+                       for path in sources)):
+            raise SyncResponseCheckpointError('Repair run does not belong to the current project and target directory.')
+        self.sources = sources
+        self._resume = True
+        return self._recover_publication()
+
+    def bind_inputs(self, identity, files):
+        """Check generation inputs separately from any interrupted publication."""
         paths = sorted(set(files))
-        if resume:
-            self._record = read_record(self._header)
-            sources = self._record.get('sources')
-            if (self._record.get('version') != 1 or self._record.get('identity') != identity
-                    or not isinstance(sources, dict) or sorted(sources) != paths):
+        if self._resume:
+            if self._record['identity'] != identity or sorted(self.sources) != paths:
                 raise SyncResponseCheckpointError('Repair report, options or project changed since this run started.')
-            self.sources = sources
-            self._recover_publication()
         else:
             self.sources = {path: atomic_io.file_sha256(path) for path in paths}
             self._record = {
@@ -40,7 +53,7 @@ class RepairRun:
             self._journal, expected_transaction_kind='repair',
         )
         if journal is None:
-            return
+            return False
         artifacts = {str(self.results), str(self.failures), str(self.summary)}
         entries = journal['entries']
         targets = {entry['target'] for entry in entries}
@@ -50,7 +63,7 @@ class RepairRun:
                 or not artifacts <= targets or not targets <= artifacts | self.sources.keys()
                 or any(not self._matches_publication_entry(entry) for entry in entries)):
             raise SyncResponseCheckpointError('Repair writeback journal does not match this run.')
-        atomic_io.recover_atomic_write_transaction(
+        return atomic_io.recover_atomic_write_transaction(
             self._journal, expected_transaction_kind='repair', verify_targets=True,
         )
 

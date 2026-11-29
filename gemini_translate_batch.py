@@ -19136,6 +19136,15 @@ def _repair_protection_trace(job, response_text, result_items):
     }}
 
 
+def _validate_repair_key_index(adapter, api_key_index):
+    if api_key_index is None:
+        return
+    if adapter != model_profile.ADAPTER_GEMINI:
+        raise SystemExit('--api-key-index is only supported by the Gemini sync backend.')
+    if normalize_api_key_index(api_key_index) is None:
+        raise SystemExit(f'Invalid API key index: {api_key_index}')
+
+
 def repair_remaining_items(
     report_path, limit=0, offset=0, batch_size=2, context_before=2, context_after=2,
     api_key_index=None, *, resume='', retry_unknown=False,
@@ -19147,54 +19156,66 @@ def repair_remaining_items(
         raise SyncResponseCheckpointError('--retry-unknown requires --resume <RUN_DIR>.')
     require_engine_operation(read_project_configuration(legacy.TRANSLATOR_CONFIG), 'repair',
                              config_file=legacy.TRANSLATOR_CONFIG, game_root=legacy.BASE_DIR)
-    stages = {model_profile.STAGE_TRANSLATION}
-    routing_plan = freeze_runtime_routing_plan(
-        execution=model_profile.ExecutionStrategy.SYNC,
-        required_stages=None if resume else stages,
-    )
-    if not report_path or not os.path.isfile(report_path):
-        raise SystemExit(f'Repair report not found: {report_path}')
-    report_path = str(Path(report_path).resolve())
-    report_digest = file_sha256(report_path)
-    report_items = select_chunk_window(load_repair_report_items(report_path), limit=limit, offset=offset)
-    if file_sha256(report_path) != report_digest:
-        raise SyncResponseCheckpointError('Repair report changed while preparing this run.')
-    if not report_items:
-        raise SystemExit('No repair items available for the requested range.')
-
-    route = routing_plan.routes[model_profile.STAGE_TRANSLATION]
-    profile = model_profile.profile_for_route(routing_plan, route)
-    custom_provider = (_runtime_custom_providers() or {}).get(profile.provider)
-    identity = {
+    project = {
         'project': os.path.normcase(os.path.realpath(legacy.BASE_DIR)),
         'tl_dir': os.path.normcase(os.path.realpath(legacy.TL_DIR)),
-        'report': os.path.normcase(report_path),
-        'report_sha256': report_digest,
-        'scope': [max(0, offset), max(0, limit or 0), batch_size, context_before, context_after],
-        'routing_digest': digest_json({
-            'route': route.to_manifest_dict(),
-            'profile': profile.to_manifest_dict(),
-            'custom_provider': asdict(custom_provider) if custom_provider else None,
-        }),
-        'timeout_seconds': SYNC_TIMEOUT_SECONDS,
-        'api_key_index': api_key_index,
-        'normalization': dict(legacy.NORMALIZE_TRANSLATION_MAP) if legacy.USE_TRANSLATION_MEMORY else None,
     }
     root = Path(REPAIR_RUNS_DIR).resolve()
-    if resume:
-        directory = Path(resume).resolve()
-        if directory.parent != root or not directory.is_dir():
-            raise SyncResponseCheckpointError('Choose an existing repair run under this project\'s repair logs.')
-    else:
-        root.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        directory = Path(tempfile.mkdtemp(prefix=f'{timestamp}_{Path(report_path).stem}_', dir=root))
-    paths = [
-        resolve_path_under_dir(legacy.TL_DIR, item['file'], 'repair target')
-        for item in report_items
-    ]
-    with atomic_io.exclusive_file_lock(directory / '.repair.lock', timeout=0.1):
-        run = RepairRun(directory, identity, paths, resume=bool(resume))
+    with contextlib.ExitStack() as repair_lock:
+        if resume:
+            directory = Path(resume).resolve()
+            if directory.parent != root or not directory.is_dir():
+                raise SyncResponseCheckpointError('Choose an existing repair run under this project\'s repair logs.')
+            repair_lock.enter_context(atomic_io.exclusive_file_lock(directory / '.repair.lock', timeout=0.1))
+            run = RepairRun(directory)
+            if run.recover(project):
+                print(f'Recovered repair writeback transaction: {run.directory}', flush=True)
+
+        stages = {model_profile.STAGE_TRANSLATION}
+        routing_plan = freeze_runtime_routing_plan(
+            execution=model_profile.ExecutionStrategy.SYNC,
+            required_stages=None if resume else stages,
+        )
+        route = routing_plan.routes[model_profile.STAGE_TRANSLATION]
+        profile = model_profile.profile_for_route(routing_plan, route)
+        if not resume:
+            _validate_repair_key_index(profile.adapter, api_key_index)
+        if not report_path or not os.path.isfile(report_path):
+            raise SystemExit(f'Repair report not found: {report_path}')
+        report_path = str(Path(report_path).resolve())
+        report_digest = file_sha256(report_path)
+        report_items = select_chunk_window(load_repair_report_items(report_path), limit=limit, offset=offset)
+        if file_sha256(report_path) != report_digest:
+            raise SyncResponseCheckpointError('Repair report changed while preparing this run.')
+        if not report_items:
+            raise SystemExit('No repair items available for the requested range.')
+
+        custom_provider = (_runtime_custom_providers() or {}).get(profile.provider)
+        identity = {
+            **project,
+            'report': os.path.normcase(report_path),
+            'report_sha256': report_digest,
+            'scope': [max(0, offset), max(0, limit or 0), batch_size, context_before, context_after],
+            'routing_digest': digest_json({
+                'route': route.to_manifest_dict(),
+                'profile': profile.to_manifest_dict(),
+                'custom_provider': asdict(custom_provider) if custom_provider else None,
+            }),
+            'timeout_seconds': SYNC_TIMEOUT_SECONDS,
+            'api_key_index': api_key_index,
+            'normalization': dict(legacy.NORMALIZE_TRANSLATION_MAP) if legacy.USE_TRANSLATION_MEMORY else None,
+        }
+        paths = [
+            resolve_path_under_dir(legacy.TL_DIR, item['file'], 'repair target')
+            for item in report_items
+        ]
+        if not resume:
+            root.mkdir(parents=True, exist_ok=True)
+            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+            directory = Path(tempfile.mkdtemp(prefix=f'{timestamp}_{Path(report_path).stem}_', dir=root))
+            repair_lock.enter_context(atomic_io.exclusive_file_lock(directory / '.repair.lock', timeout=0.1))
+            run = RepairRun(directory)
+        run.bind_inputs(identity, paths)
         if run.summary.is_file():
             with run.summary.open(encoding='utf-8') as handle:
                 summary = json.load(handle)
@@ -19217,11 +19238,9 @@ def repair_remaining_items(
         atomic_write_jsonl(run.directory / 'repair_requests.jsonl', request_rows)
         if resume and len(checkpoint.returned_first_pass) < len(request_rows):
             require_valid_routing_plan(routing_plan, stages)
-            if profile.adapter == model_profile.ADAPTER_GEMINI:
-                if api_key_index is None:
-                    legacy._require_gemini_api_key()
-                elif not 0 <= api_key_index < len(legacy.API_KEYS or ()):
-                    raise SystemExit(f'Invalid API key index: {api_key_index}')
+            _validate_repair_key_index(profile.adapter, api_key_index)
+            if profile.adapter == model_profile.ADAPTER_GEMINI and api_key_index is None:
+                legacy._require_gemini_api_key()
         return _execute_repair_run(
             run, checkpoint, report_path, report_items, jobs, unresolved,
             request_rows, routing_plan, route, api_key_index,

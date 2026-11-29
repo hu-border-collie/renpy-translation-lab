@@ -126,8 +126,8 @@ with repair_runtime(root), mock.patch.object(batch, 'run_sync_request', side_eff
         self.assertEqual(summary['applied_items'], 2)
         self.assertEqual(len(model_usage_ledger.UsageLedger(self.root).load()['records']), 2)
 
-    def test_process_exit_during_publication_recovers_all_files_without_dispatch(self):
-        run_dir = self._interrupt("""
+    def _interrupt_publication(self):
+        return self._interrupt("""
 replace = atomic_io.os.replace
 def interrupt_first_target(source, target):
     replace(source, target)
@@ -137,6 +137,9 @@ with (repair_runtime(root), mock.patch.object(batch, 'run_sync_request', side_ef
       mock.patch.object(atomic_io.os, 'replace', side_effect=interrupt_first_target)):
     batch.repair_remaining_items(root / 'remaining.jsonl')
 """)
+
+    def test_process_exit_during_publication_recovers_all_files_without_dispatch(self):
+        run_dir = self._interrupt_publication()
         self.assertNotEqual(self.sources[0].read_bytes(), self.original[0])
         self.assertEqual(self.sources[1].read_bytes(), self.original[1])
         with (
@@ -151,6 +154,41 @@ with (repair_runtime(root), mock.patch.object(batch, 'run_sync_request', side_ef
         self.assertTrue(all('译文' in path.read_text(encoding='utf-8') for path in self.sources))
         self.assertFalse((run_dir / '.repair_writeback_transaction.json').exists())
         self.assertEqual(len(model_usage_ledger.UsageLedger(self.root).load()['records']), 2)
+
+    def test_local_key_index_refusal_creates_no_run(self):
+        with mock.patch.multiple(batch, SYNC_BACKEND='litellm', SYNC_MODEL='openai/test-model'):
+            with self.assertRaisesRegex(SystemExit, '--api-key-index is only supported'):
+                batch.repair_remaining_items(self.report, api_key_index=0)
+        with self.assertRaisesRegex(SystemExit, 'Invalid API key index'):
+            batch.repair_remaining_items(self.report, api_key_index=1)
+        self.assertFalse((self.root / 'repair_runs').exists())
+        self.assertEqual([path.read_bytes() for path in self.sources], self.original)
+
+    def test_resume_rolls_back_when_report_is_missing(self):
+        run_dir = self._interrupt_publication()
+        journal = run_dir / '.repair_writeback_transaction.json'
+        self.report.unlink()
+        with mock.patch.object(batch, 'run_sync_request') as dispatch:
+            with mock.patch.object(batch.legacy, 'BASE_DIR', str(self.root / 'another_project')):
+                with self.assertRaisesRegex(SyncResponseCheckpointError, 'current project'):
+                    batch.repair_remaining_items(self.report, resume=run_dir)
+            self.assertTrue(journal.is_file())
+            self.assertNotEqual(self.sources[0].read_bytes(), self.original[0])
+            with self.assertRaisesRegex(SystemExit, 'Repair report not found'):
+                batch.repair_remaining_items(self.report, resume=run_dir)
+        dispatch.assert_not_called()
+        self.assertEqual([path.read_bytes() for path in self.sources], self.original)
+        self.assertFalse(journal.exists())
+
+    def test_resume_rolls_back_before_rejecting_model_drift(self):
+        run_dir = self._interrupt_publication()
+        with mock.patch.object(batch, 'SYNC_MODEL', 'gemini-2.5-flash'):
+            with mock.patch.object(batch, 'run_sync_request') as dispatch:
+                with self.assertRaisesRegex(SyncResponseCheckpointError, 'options'):
+                    batch.repair_remaining_items(self.report, resume=run_dir)
+        dispatch.assert_not_called()
+        self.assertEqual([path.read_bytes() for path in self.sources], self.original)
+        self.assertFalse((run_dir / '.repair_writeback_transaction.json').exists())
 
     def test_invalid_response_saved_before_validation_replays_without_confirmation(self):
         run_dir = self._interrupt("""
