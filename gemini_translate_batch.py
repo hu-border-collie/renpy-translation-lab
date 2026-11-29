@@ -23046,6 +23046,11 @@ def build_arg_parser():
     sync_start_parser = subparsers.add_parser(
         'sync-start',
         help='Start a durable synchronous translation run from the current project.',
+        epilog=(
+            'Ren\'Py replays saved query responses with the same startup arguments. '
+            'After SYNC_PLAN_QUERY_INVALID_RESPONSE, a new --client-token starts fresh '
+            'and sends new queries.'
+        ),
     )
     add_durable_sync_output_arguments(sync_start_parser)
     sync_start_parser.add_argument(
@@ -27483,18 +27488,17 @@ def run_machine_command(parser, args):
                 semantic_exit = cli_contract.EXIT_INVALID_STATE
             else:
                 semantic_exit = cli_contract.EXIT_BLOCKED
+            suggested_actions = {
+                ErrorCode.SYNC_PLAN_QUERY_OUTCOME_UNKNOWN: 'confirm_query_embedding_retry',
+                ErrorCode.SYNC_PLAN_QUERY_INVALID_RESPONSE: 'inspect_saved_query_response',
+            }
             envelope = cli_contract.error_envelope(
                 command,
                 code=exc.code.value,
                 message=str(exc),
                 retryable=exc.retryable,
-                suggested_action=(
-                    'retry_later'
-                    if exc.retryable
-                    else ('confirm_query_embedding_retry'
-                          if exc.code is ErrorCode.SYNC_PLAN_QUERY_OUTCOME_UNKNOWN
-                          else 'inspect_durable_sync_run')
-                ),
+                suggested_action=('retry_later' if exc.retryable else
+                                  suggested_actions.get(exc.code, 'inspect_durable_sync_run')),
                 details={
                     **dict(exc.safe_details),
                     'semantic_exit_code': semantic_exit,

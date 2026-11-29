@@ -2,9 +2,8 @@
 """Credential-safe provider adapters for the provider-neutral embedding core.
 
 The adapters accept injected transports, which keeps their contract testable
-offline. Provider SDK exceptions are reduced to closed error categories; raw
-messages, response bodies, URLs, headers, and credentials never cross the
-adapter boundary.
+offline. Only the selected vector fields and usage can cross the response
+boundary. Provider messages, URLs, headers and credentials stay in the adapter.
 """
 
 from __future__ import annotations
@@ -213,7 +212,7 @@ def _safe_backend_error(exc: BaseException) -> EmbeddingBackendError:
                                  diagnostics=capture_exception_diagnostics(exc))
 
 
-def _usage(response: object) -> EmbeddingUsage:
+def _usage_counts(response: object) -> tuple[object, object]:
     usage = _field(response, "usage") or _field(response, "usage_metadata")
     input_tokens = _field(usage, "prompt_tokens")
     if input_tokens is None:
@@ -223,6 +222,11 @@ def _usage(response: object) -> EmbeddingUsage:
     total_tokens = _field(usage, "total_tokens")
     if total_tokens is None:
         total_tokens = _field(usage, "total_token_count")
+    return input_tokens, total_tokens
+
+
+def _usage(response: object) -> EmbeddingUsage:
+    input_tokens, total_tokens = _usage_counts(response)
     return EmbeddingUsage(input_tokens=input_tokens, total_tokens=total_tokens)
 
 
@@ -258,6 +262,79 @@ def _gemini_usage(response: object, embeddings: Sequence[object]) -> EmbeddingUs
         total_tokens=input_tokens,
         metadata=metadata,
     )
+
+
+def _capture_vector(value: object) -> list[int | float | None] | None:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return None
+    # Null preserves a validation failure without retaining provider text,
+    # nested objects or JSON-incompatible non-finite numbers.
+    return [
+        int(item) if isinstance(item, int) and not isinstance(item, bool)
+        else float(item) if isinstance(item, float) and math.isfinite(item)
+        else None
+        for item in value
+    ]
+
+
+def _capture_response(response: object, *, gemini: bool) -> dict[str, object]:
+    """Collect allowlisted response fields without validating vectors or indices."""
+    items = _field(response, "embeddings" if gemini else "data", ())
+    if isinstance(items, Sequence) and not isinstance(items, (str, bytes)):
+        rows = []
+        vector_field = "values" if gemini else "embedding"
+        for offset, item in enumerate(items):
+            index = offset if gemini else _field(item, "index", offset)
+            rows.append({
+                "index": int(index) if isinstance(index, int) and not isinstance(index, bool) else None,
+                "vector": _capture_vector(_field(item, vector_field)),
+            })
+    else:
+        rows = None
+    invalid_usage = False
+    try:
+        usage = _gemini_usage(response, items if rows is not None else ()) if gemini else _usage(response)
+    except (EmbeddingContractError, OverflowError):
+        invalid_usage = True
+        input_tokens, total_tokens = _usage_counts(response)
+        usage = EmbeddingUsage(
+            input_tokens=input_tokens if type(input_tokens) is int and input_tokens >= 0 else None,
+            total_tokens=total_tokens if type(total_tokens) is int and total_tokens >= 0 else None,
+        )
+    return {
+        "response_payload": {"schema_version": 1, "rows": rows, "invalid_usage": invalid_usage},
+        "usage_metadata": usage.to_dict(),
+    }
+
+
+def decode_embedding_receipt(
+    request: EmbeddingBatchRequest, receipt: Mapping[str, object],
+) -> EmbeddingBatchResult:
+    """Validate captured response fields without a client or another provider call."""
+    try:
+        payload = receipt["response_payload"]
+        rows = payload["rows"]
+        if not isinstance(rows, list):
+            raise EmbeddingContractError("provider embeddings must be a sequence")
+        indices = [row["index"] for row in rows]
+        if (any(type(index) is not int for index in indices)
+                or sorted(indices) != list(range(len(rows)))):
+            raise EmbeddingContractError("provider embedding indices are invalid")
+        if payload["invalid_usage"]:
+            raise EmbeddingContractError("provider embedding usage is invalid")
+        vectors = tuple(row["vector"] for row in sorted(rows, key=lambda row: row["index"]))
+        result = EmbeddingBatchResult(
+            identity=request.identity,
+            request_fingerprint=request.fingerprint,
+            vectors=vectors,
+            usage=EmbeddingUsage(**receipt["usage_metadata"]),
+            metadata={"adapter": request.identity.backend},
+        )
+        return validate_embedding_result(request, result)
+    except (EmbeddingContractError, KeyError, TypeError, OverflowError) as exc:
+        raise EmbeddingBackendError(
+            EmbeddingErrorCategory.INVALID_RESPONSE, diagnostics=capture_exception_diagnostics(exc),
+        ) from None
 
 
 class GeminiEmbeddingAdapter:
@@ -310,6 +387,10 @@ class GeminiEmbeddingAdapter:
         )
 
     def embed(self, request: EmbeddingBatchRequest) -> EmbeddingBatchResult:
+        return decode_embedding_receipt(request, self.receive(request))
+
+    def receive(self, request: EmbeddingBatchRequest) -> dict[str, object]:
+        """Return safe provider response fields before vector validation."""
         expected = self.identity(request.identity.task_type)
         if request.identity != expected:
             raise EmbeddingBackendError(EmbeddingErrorCategory.INVALID_REQUEST)
@@ -328,18 +409,7 @@ class GeminiEmbeddingAdapter:
                 contents=list(request.inputs),
                 config=config,
             )
-            embeddings = _field(response, "embeddings", ())
-            if isinstance(embeddings, (str, bytes)) or not isinstance(embeddings, Sequence):
-                raise EmbeddingContractError("provider embeddings must be a sequence")
-            vectors = tuple(_field(item, "values", ()) for item in embeddings)
-            result = EmbeddingBatchResult(
-                identity=request.identity,
-                request_fingerprint=request.fingerprint,
-                vectors=vectors,
-                usage=_gemini_usage(response, embeddings),
-                metadata={"adapter": self.backend},
-            )
-            return validate_embedding_result(request, result)
+            return _capture_response(response, gemini=True)
         except EmbeddingBackendError:
             raise
         except EmbeddingContractError as exc:
@@ -454,31 +524,16 @@ class OpenAICompatibleEmbeddingAdapter:
         return self._transport(**kwargs)
 
     def embed(self, request: EmbeddingBatchRequest) -> EmbeddingBatchResult:
+        return decode_embedding_receipt(request, self.receive(request))
+
+    def receive(self, request: EmbeddingBatchRequest) -> dict[str, object]:
+        """Return safe provider response fields before vector validation."""
         expected = self.identity(request.identity.task_type)
         if request.identity != expected:
             raise EmbeddingBackendError(EmbeddingErrorCategory.INVALID_REQUEST)
         try:
             response = self._call_transport(request)
-            data = _field(response, "data", ())
-            if isinstance(data, (str, bytes)) or not isinstance(data, Sequence):
-                raise EmbeddingContractError("provider data must be a sequence")
-            indexed: list[tuple[int, object]] = []
-            for offset, item in enumerate(data):
-                index = _field(item, "index", offset)
-                if isinstance(index, bool) or not isinstance(index, int):
-                    raise EmbeddingContractError("provider embedding index must be an integer")
-                indexed.append((index, _field(item, "embedding", ())))
-            if sorted(index for index, _vector in indexed) != list(range(len(indexed))):
-                raise EmbeddingContractError("provider embedding indices are invalid")
-            vectors = tuple(vector for _index, vector in sorted(indexed))
-            result = EmbeddingBatchResult(
-                identity=request.identity,
-                request_fingerprint=request.fingerprint,
-                vectors=vectors,
-                usage=_usage(response),
-                metadata={"adapter": self.backend},
-            )
-            return validate_embedding_result(request, result)
+            return _capture_response(response, gemini=False)
         except EmbeddingBackendError:
             raise
         except EmbeddingContractError as exc:

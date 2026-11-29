@@ -13,13 +13,14 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from context_engine.embedding_backend import EmbeddingBatchResult, EmbeddingUsage
+from context_engine.embedding_backend import EmbeddingUsage
 from execution.durable_sync_executor import ProviderOutcome, TranslationPlanDerivedRequestBuilder
 import gemini_translate_batch as batch
 from execution.sync_run_contracts import ErrorCode, SyncRunError, build_run_id, canonical_json
 from execution.sync_run_service import SyncRunService, build_production_sync_run_service
 from execution.sync_run_store import SyncRunStore
 from execution import sync_request
+from execution.sync_response_checkpoint import write_record
 from foundation import cli_contract
 from quality_review import structure_protection
 import translator_runtime as runtime
@@ -108,6 +109,7 @@ def _query_start_runtime(root):
         _runtime_fixture(root, rag_enabled=True),
         mock.patch.multiple(
             runtime, MAX_ITEMS=1, SYNC_SOURCE_INDEX_ENABLED=True,
+            SYNC_RAG_EMBEDDING_BACKEND='gemini',
             SYNC_SOURCE_INDEX_STORE_DIR=str(root / 'source_index'), _SYNC_SOURCE_INDEX_STORE=None,
             SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF=False,
         ),
@@ -116,11 +118,15 @@ def _query_start_runtime(root):
         yield
 
 
-def _saved_query_result(request):
-    return EmbeddingBatchResult(
-        identity=request.identity, request_fingerprint=request.fingerprint,
-        vectors=((1.0, 0.0, 0.0),), usage=EmbeddingUsage(input_tokens=3, total_tokens=3),
-    )
+def _saved_query_receipt(_request):
+    return {
+        'response_payload': {
+            'schema_version': 1,
+            'rows': [{'index': 0, 'vector': [1.0, 0.0, 0.0]}],
+            'invalid_usage': False,
+        },
+        'usage_metadata': EmbeddingUsage(input_tokens=3, total_tokens=3).to_dict(),
+    }
 
 
 class DurableSyncWorkflowTests(unittest.TestCase):
@@ -175,16 +181,16 @@ import sys
 from argparse import Namespace
 from pathlib import Path
 from unittest import mock
-from tests.execution.test_durable_sync_workflow import _query_start_runtime, _saved_query_result, batch, runtime
+from tests.execution.test_durable_sync_workflow import _query_start_runtime, _saved_query_receipt, batch, runtime
 from execution import sync_request
 
 def dispatch(request):
     if 'Second query' in request.inputs[0]:
         os._exit(73)
-    return _saved_query_result(request)
+    return _saved_query_receipt(request)
 
 with (_query_start_runtime(Path(sys.argv[1])),
-      mock.patch.object(runtime, 'build_live_embedding_adapter', return_value=mock.Mock(embed=dispatch)),
+      mock.patch.object(runtime, 'build_live_embedding_adapter', return_value=mock.Mock(receive=dispatch)),
       mock.patch.object(sync_request, 'run_sync_request', side_effect=AssertionError('early translation'))):
     batch.run_durable_sync_command(Namespace(command='sync-start'))
 """, str(root)], cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=30,
@@ -198,10 +204,15 @@ with (_query_start_runtime(Path(sys.argv[1])),
             self.assertTrue(all('First query' not in raw and 'Second query' not in raw for raw in raw_records))
             saved = next(row for raw in raw_records if (row := json.loads(raw)['payload'])['state'] == 'returned')
             self.assertEqual(saved['response']['usage_metadata']['total_tokens'], 3)
+            # Older plans saved only the validated vector under the same request identity.
+            saved_path = next(path for path, raw in zip(attempt_files, raw_records)
+                              if json.loads(raw)['payload'] == saved)
+            saved['response']['response_payload'] = {'vector': [1.0, 0.0, 0.0]}
+            write_record(saved_path, saved)
 
             parser = batch.build_arg_parser()
             args = parser.parse_args(['sync-start', '--output', 'json', '--strict-exit-codes'])
-            adapter = mock.Mock(embed=mock.Mock(side_effect=_saved_query_result))
+            adapter = mock.Mock(receive=mock.Mock(side_effect=_saved_query_receipt))
             with (
                 _query_start_runtime(root),
                 mock.patch.object(runtime, 'build_live_embedding_adapter', return_value=adapter),
@@ -229,18 +240,17 @@ with (_query_start_runtime(Path(sys.argv[1])),
                     with self.assertRaises(SyncRunError) as changed_model:
                         batch.run_durable_sync_command(resume)
                 self.assertEqual(changed_model.exception.code, ErrorCode.SYNC_RUN_FRESHNESS_MISMATCH)
-                adapter.embed.assert_not_called()
+                adapter.receive.assert_not_called()
                 translate.assert_not_called()
                 self.assertFalse(list(run_root.glob('*/state.sqlite3')))
 
-                # An invalid backend result cannot publish a plan or consume an old
-                # confirmation on the new uncertain attempt.
-                adapter.embed.side_effect = lambda _request: {'vectors': [[1.0, 0.0, 0.0]]}
-                with self.assertRaises(SyncRunError) as invalid_response:
+                # A second unanswered request must invalidate the first confirmation.
+                adapter.receive.side_effect = TimeoutError('no response')
+                with self.assertRaises(SyncRunError) as no_response:
                     batch.run_durable_sync_command(resume)
-                self.assertEqual(invalid_response.exception.code, ErrorCode.SYNC_PLAN_QUERY_FAILED)
-                self.assertEqual(invalid_response.exception.safe_details['saved_queries'], 1)
-                adapter.embed.assert_called_once()
+                self.assertEqual(no_response.exception.code, ErrorCode.SYNC_PLAN_QUERY_FAILED)
+                self.assertEqual(no_response.exception.safe_details['saved_queries'], 1)
+                adapter.receive.assert_called_once()
                 translate.assert_not_called()
                 self.assertFalse(list(run_root.glob('*/state.sqlite3')))
                 new_token = unknown_attempt_token()
@@ -248,14 +258,14 @@ with (_query_start_runtime(Path(sys.argv[1])),
                 with self.assertRaises(SyncRunError) as expired:
                     batch.run_durable_sync_command(resume)
                 self.assertEqual(expired.exception.code, ErrorCode.SYNC_RUN_FRESHNESS_MISMATCH)
-                adapter.embed.assert_called_once()
-                adapter.embed.reset_mock()
-                adapter.embed.side_effect = _saved_query_result
+                adapter.receive.assert_called_once()
+                adapter.receive.reset_mock()
+                adapter.receive.side_effect = _saved_query_receipt
                 confirmed = parser.parse_args(['sync-start', '--retry-unknown-embedding', new_token])
 
                 result = batch.run_durable_sync_command(confirmed)
-                adapter.embed.assert_called_once()
-                self.assertIn('Second query', adapter.embed.call_args.args[0].inputs[0])
+                adapter.receive.assert_called_once()
+                self.assertIn('Second query', adapter.receive.call_args.args[0].inputs[0])
                 self.assertEqual(translate.call_count, 2)
                 self.assertEqual(result['run_status'], 'completed')
                 self.assertEqual(result['query_preparation'],
@@ -265,7 +275,75 @@ with (_query_start_runtime(Path(sys.argv[1])),
                 with self.assertRaises(SyncRunError) as already_used:
                     batch.run_durable_sync_command(confirmed)
                 self.assertEqual(already_used.exception.code, ErrorCode.SYNC_RUN_FRESHNESS_MISMATCH)
-                adapter.embed.assert_called_once()
+                adapter.receive.assert_called_once()
+
+    def test_sync_start_replays_saved_invalid_query_after_exit_before_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            source.write_bytes(b'    "First query"\n')
+            with _query_start_runtime(root):
+                store = runtime.get_sync_rag_store()
+                store.set_embedding_identity(runtime.current_sync_embedding_settings().document_identity())
+                store.upsert_history([{
+                    'memory_id': 'query-test', 'source_text': 'Saved reference',
+                    'translated_text': '参考', 'embedding': [1.0, 0.0, 0.0],
+                }])
+            child = subprocess.run(
+                [sys.executable, '-B', '-c', """
+import os
+import sys
+from argparse import Namespace
+from pathlib import Path
+from unittest import mock
+from execution import sync_plan_query_checkpoint, sync_request
+from tests.execution.test_durable_sync_workflow import _query_start_runtime, batch, runtime
+
+reply = {
+    'embeddings': [{'values': [1.0, 0.0]}],
+    'usage_metadata': {'total_token_count': 17},
+    'headers': {'authorization': 'must-not-be-saved'},
+}
+client = mock.Mock()
+client.models.embed_content.return_value = reply
+with (_query_start_runtime(Path(sys.argv[1])),
+      mock.patch.object(runtime, 'create_genai_client', return_value=client),
+      mock.patch.object(sync_plan_query_checkpoint, 'decode_embedding_receipt', side_effect=lambda *_: os._exit(74)),
+      mock.patch.object(sync_request, 'run_sync_request', side_effect=AssertionError('early translation'))):
+    batch.run_durable_sync_command(Namespace(command='sync-start'))
+""", str(root)], cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=30,
+            )
+            self.assertEqual(child.returncode, 74, child.stderr.decode(errors='replace'))
+            run_root = root / 'logs' / 'sync_runs'
+            [attempt] = run_root.glob('.plan-preparation/*/query_checkpoint/attempts/*.json')
+            raw = attempt.read_text(encoding='utf-8')
+            record = json.loads(raw)['payload']
+            self.assertEqual(record['state'], 'returned')
+            self.assertEqual(record['response']['usage_metadata']['total_tokens'], 17)
+            self.assertEqual(record['response']['response_payload']['rows'][0]['vector'], [1.0, 0.0])
+            self.assertNotIn('must-not-be-saved', raw)
+            self.assertNotIn('First query', raw)
+
+            parser = batch.build_arg_parser()
+            args = parser.parse_args(['sync-start', '--output', 'json', '--strict-exit-codes'])
+            with (
+                _query_start_runtime(root),
+                mock.patch.object(runtime, 'build_live_embedding_adapter') as build_adapter,
+                mock.patch.object(sync_request, 'run_sync_request') as translate,
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(batch.run_machine_command(parser, args), cli_contract.EXIT_BLOCKED)
+            error = json.loads(output.getvalue())['error']
+            self.assertEqual(error['code'], ErrorCode.SYNC_PLAN_QUERY_INVALID_RESPONSE.value)
+            self.assertEqual(error['suggested_action'], 'inspect_saved_query_response')
+            self.assertTrue(error['details']['response_saved'])
+            self.assertNotIn('confirmation_token', error['details'])
+            self.assertNotIn('must-not-be-saved', output.getvalue())
+            self.assertFalse(list(run_root.glob('*/state.sqlite3')))
+            self.assertEqual(attempt.read_text(encoding='utf-8'), raw)
+            build_adapter.assert_not_called()
+            translate.assert_not_called()
 
     def test_resume_dispatches_only_remaining_requests_with_frozen_references(self):
         with tempfile.TemporaryDirectory() as tmp:

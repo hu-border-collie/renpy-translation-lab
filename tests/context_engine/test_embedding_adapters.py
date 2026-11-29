@@ -14,6 +14,7 @@ from context_engine.embedding_adapters import (
     GeminiEmbeddingAdapter,
     OpenAICompatibleEmbeddingAdapter,
     build_provider_identity,
+    decode_embedding_receipt,
 )
 from context_engine.embedding_backend import (
     EmbeddingBackendError,
@@ -68,6 +69,23 @@ class EmbeddingAdapterTests(unittest.TestCase):
             timeout_seconds=12.5,
             metadata={"purpose": "offline-test"},
         )
+
+    def test_openai_receipt_retains_invalid_vectors_and_known_usage(self):
+        adapter = OpenAICompatibleEmbeddingAdapter(
+            transport=lambda **_kwargs: {
+                "data": [{"index": 0, "embedding": [float("nan"), "must-not-be-saved"]}],
+                "usage": {"prompt_tokens": "bad-count", "total_tokens": 9},
+            },
+            model="text-embedding-3-small", output_dimension=2, provider="openai",
+        )
+        request = self.request(adapter, EmbeddingTaskType.QUERY, inputs=("alpha",))
+        receipt = adapter.receive(request)
+        saved = json.loads(json.dumps(receipt, allow_nan=False))
+        self.assertEqual(saved["response_payload"]["rows"], [{"index": 0, "vector": [None, None]}])
+        self.assertEqual(saved["usage_metadata"]["total_tokens"], 9)
+        with self.assertRaises(EmbeddingBackendError) as error:
+            decode_embedding_receipt(request, saved)
+        self.assertIs(error.exception.category, EmbeddingErrorCategory.INVALID_RESPONSE)
 
     def test_openai_compatible_explicitly_requests_numeric_vectors(self):
         for transport_kind in ('litellm', 'openai_client'):

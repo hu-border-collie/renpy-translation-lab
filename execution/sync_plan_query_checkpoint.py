@@ -1,4 +1,4 @@
-"""Recover validated Ren'Py query embeddings before a durable run exists."""
+"""Recover Ren'Py query embedding responses before a durable run exists."""
 from __future__ import annotations
 
 import os
@@ -8,9 +8,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from context_engine import embedding_runtime
-from context_engine.embedding_backend import (
-    EmbeddingBatchRequest, EmbeddingBatchResult, validate_embedding_result,
-)
+from context_engine.embedding_adapters import decode_embedding_receipt
+from context_engine.embedding_backend import EmbeddingBackendError, EmbeddingBatchRequest, EmbeddingBatchResult
 from engine_adapters.coverage import digest_json
 from execution.sync_response_checkpoint import SyncResponseCheckpoint, SyncResponseCheckpointError
 from execution.sync_run_contracts import ErrorCode, SyncRunError, client_token_digest
@@ -21,7 +20,7 @@ class SyncPlanQueryCheckpoint:
     """Hold a per-preparation lock until the frozen plan is durably published.
 
     Project, material, scope and model drift select a different checkpoint.
-    Only request digests, validated vectors and safe usage are saved locally.
+    Request digests and allowlisted response fields are saved locally.
     """
 
     def __init__(self, locks: ExitStack, *, client_token='', retry_token=''):
@@ -93,21 +92,36 @@ class SyncPlanQueryCheckpoint:
 
             def dispatch():
                 try:
-                    result = validate_embedding_result(request, adapter.embed(request))
+                    return adapter.receive(request)
                 except Exception as exc:
                     raise provider_error(exc) from exc
-                return {'response_payload': {'vector': list(result.vectors[0])},
-                        'usage_metadata': result.usage.to_dict()}
 
             try:
                 response = checkpoint.call(
                     key, 'first_pass', request.to_dict(), dispatch, before_dispatch=prepare_dispatch,
                 )
-                vector = EmbeddingBatchResult(
-                    identity=identity, request_fingerprint=key,
-                    vectors=(response['response_payload']['vector'],),
-                ).vectors[0]
-            except (ValueError, TypeError, KeyError, OverflowError) as exc:
+                payload = response['response_payload']
+                if payload.get('schema_version') == 1:
+                    vector = decode_embedding_receipt(request, response).vectors[0]
+                else:
+                    # Checkpoints created before response retention saved only
+                    # the single validated query vector.
+                    vector = EmbeddingBatchResult(
+                        identity=identity, request_fingerprint=key,
+                        vectors=(payload['vector'],),
+                    ).vectors[0]
+            except EmbeddingBackendError as exc:
+                raise SyncRunError(
+                    ErrorCode.SYNC_PLAN_QUERY_INVALID_RESPONSE,
+                    'A saved query response failed validation. Use a new --client-token to start '
+                    'a fresh plan if another provider request is needed.',
+                    safe_details={
+                        **embedding_runtime.public_error_diagnostics(exc),
+                        'saved_queries': len(checkpoint.returned_first_pass),
+                        'response_saved': True,
+                    },
+                ) from exc
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
                 raise self._storage_error() from exc
             if not was_saved:
                 self._new.add(key)
