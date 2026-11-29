@@ -240,6 +240,11 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                 ("fg_primary/bg_surface", tokens["fg_primary"], tokens["bg_surface"], None),
                 ("fg_primary/bg_card", tokens["fg_primary"], tokens["bg_card"], None),
                 ("fg_secondary/bg_surface", tokens["fg_secondary"], tokens["bg_surface"], None),
+                ("fg_secondary/bg_surface_alt", tokens["fg_secondary"], tokens["bg_surface_alt"], None),
+                ("fg_primary/bg_subtle_hover", tokens["fg_primary"], tokens["bg_subtle_hover"], None),
+                ("fg_primary/bg_subtle_pressed", tokens["fg_primary"], tokens["bg_subtle_pressed"], None),
+                ("fg_secondary/bg_subtle_hover", tokens["fg_secondary"], tokens["bg_subtle_hover"], None),
+                ("accent_primary/bg_subtle_pressed", tokens["accent_primary"], tokens["bg_subtle_pressed"], None),
                 ("fg_muted/bg_window", tokens["fg_muted"], tokens["bg_window"], None),
                 ("fg_muted/bg_surface", tokens["fg_muted"], tokens["bg_surface"], None),
                 ("fg_muted/bg_card", tokens["fg_muted"], tokens["bg_card"], None),
@@ -272,6 +277,11 @@ class GuiThemeTokensContractTests(unittest.TestCase):
             with self.subTest(theme=theme_name, pair="gradient_progress_start/bg_progress"):
                 self.assertGreaterEqual(
                     _contrast_ratio(tokens["gradient_progress_start"], tokens["bg_progress"]),
+                    3.0,
+                )
+            with self.subTest(theme=theme_name, pair="nav_indicator/bg_subtle_pressed"):
+                self.assertGreaterEqual(
+                    _contrast_ratio(tokens["nav_indicator"], tokens["bg_subtle_pressed"]),
                     3.0,
                 )
 

@@ -337,7 +337,7 @@ from gui_qt.appearance.theme import (
     system_prefers_dark,
 )
 from gui_qt.appearance.app_identity import application_icon, set_windows_app_id
-from gui_qt.appearance.icon_provider import set_tabler_button_icon
+from gui_qt.appearance.icon_provider import fluent_icon, set_fluent_button_icon
 from gui_qt.appearance.theme_helpers import (
     DEFAULT_THEME_PREFERENCE,
     THEME_DARK,
@@ -510,6 +510,7 @@ from gui_qt.widgets.widget_helpers import (
 from gui_qt.widgets.wizard_timeline import WizardTimeline
 from gui_qt.widgets.log_highlighter import LogHighlighter
 from gui_qt.appearance.status_icons import StatusBadge
+from gui_qt.widgets.shell_nav_delegate import ShellNavItemDelegate
 from gui_qt.widgets.toast_widget import ToastNotification
 
 # #348 P3: each work mode maps to the routing stage whose resolved profile is
@@ -560,6 +561,14 @@ _SHELL_WORKBENCH_PREFIX = "workbench:"
 _SHELL_TASK_ROUTES = tuple(
     f"{_SHELL_WORKBENCH_PREFIX}{item.value}" for item in WORKBENCH_NAV_ORDER
 )
+_SHELL_ROUTE_ICONS: dict[str, str] = {
+    _SHELL_ROUTE_PROJECT_PREPARE: "folder-cog",
+    f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.TRANSLATION.value}": "language",
+    f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.KEYWORDS.value}": "tag",
+    f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.REVISION.value}": "edit",
+    f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.CONTEXT.value}": "library",
+    _SHELL_ROUTE_SETTINGS: "settings",
+}
 
 
 
@@ -1241,6 +1250,9 @@ class MainWindow(QMainWindow):
         self.shell_nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.shell_nav.setFrameShape(QFrame.Shape.NoFrame)
         self.shell_nav.setSpacing(1)
+        self.shell_nav.setIconSize(QSize(20, 20))
+        self.shell_nav.setMouseTracking(True)
+        self.shell_nav.setItemDelegate(ShellNavItemDelegate(self.shell_nav))
         self.shell_nav.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
@@ -1312,11 +1324,6 @@ class MainWindow(QMainWindow):
     def _add_shell_section(self, label: str) -> None:
         item = QListWidgetItem(label)
         item.setFlags(Qt.ItemFlag.NoItemFlags)
-        item.setSizeHint(QSize(0, 30))
-        font = item.font()
-        font.setBold(True)
-        font.setPointSize(9)
-        item.setFont(font)
         self.shell_nav.addItem(item)
         self._shell_section_items.append(item)
 
@@ -1642,7 +1649,7 @@ class MainWindow(QMainWindow):
         """Use the red stop icon while cancelling 环境检查; stethoscope otherwise."""
         if not hasattr(self, "doctor_btn") or not hasattr(self, "_resources_dir"):
             return
-        set_tabler_button_icon(
+        set_fluent_button_icon(
             self.doctor_btn,
             self._resources_dir,
             "player-stop" if stopping else "stethoscope",
@@ -1687,7 +1694,7 @@ class MainWindow(QMainWindow):
     def _apply_bootstrap_prep_button_icon(self, *, stopping: bool) -> None:
         if not hasattr(self, "bootstrap_work_btn") or not hasattr(self, "_resources_dir"):
             return
-        set_tabler_button_icon(
+        set_fluent_button_icon(
             self.bootstrap_work_btn,
             self._resources_dir,
             "player-stop" if stopping else "folder-cog",
@@ -5553,7 +5560,7 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_action_icons(self) -> None:
-        """Apply the restrained Tabler action-icon set for the active theme."""
+        """Apply the Fluent UI action and navigation icon sets for the active theme."""
         dark = self._effective_theme_is_dark()
         resources_dir = self._resources_dir
 
@@ -5642,13 +5649,30 @@ class MainWindow(QMainWindow):
 
         for button, name, role in specs:
             if isinstance(button, QPushButton):
-                set_tabler_button_icon(
+                set_fluent_button_icon(
                     button,
                     resources_dir,
                     name,
                     dark=dark,
                     role=role,
                 )
+
+        nav = getattr(self, "shell_nav", None)
+        if nav is not None:
+            for route, row in self._shell_nav_rows.items():
+                item = nav.item(row)
+                icon_name = _SHELL_ROUTE_ICONS.get(route)
+                if item is not None and icon_name is not None:
+                    item.setIcon(
+                        fluent_icon(
+                            resources_dir,
+                            icon_name,
+                            dark=dark,
+                            role="nav",
+                            size=20,
+                        )
+                    )
+            nav.viewport().update()
 
     def _refresh_split_status_table_after_theme_change(self) -> None:
         self._configure_split_status_table_hover_palette()

@@ -1,6 +1,6 @@
 # GUI Fluent Design 外观改造方案
 
-状态：**拟定，尚未开工**。日期：2026-11-26（2026-11-29 修订）。
+状态：**P0（#608）、P1（#610）已合并，P2 进行中**。日期：2026-11-26（2026-11-29 修订）。
 盘点基线：`d7727a9` → `main@526fbaf`（PySide6 6.11.1；[样式模板](../../gui_qt/resources/app_template.qss)约 1600 行，[主题 token](../../gui_qt/appearance/theme_tokens.py)每套约 170 个）。
 现行操作仍以 [GUI 工作台](../gui_workbench.md)为准；本方案只约定外观改造的范围、顺序和合同。
 
@@ -167,7 +167,7 @@ flowchart LR
   - 分组标题使用 Caption 12 Semibold 加 `fg_secondary`；
   - 必须保持现有行为：`NoFocus`、Ctrl+1..7 切换、窗口级上下键切换（#299），以及任务运行时锁定导航。
 - **导航图标**：每个路由配一个 20px Regular 图标。
-- **替换图标集**：把 [Tabler 图标目录](../../gui_qt/resources/icons/tabler/LICENSE)中的 11 个 SVG 换成 **Fluent UI System Icons**（Microsoft 官方，MIT 许可），并附带其 LICENSE。
+- **替换图标集**：将原有 Tabler SVG 替换为 **Fluent UI System Icons**（Microsoft 官方，MIT 许可），并随库保留 [Fluent UI 图标目录及 LICENSE](../../gui_qt/resources/icons/fluent/LICENSE)。
   - 入库时把 `fill="#212121"` 统一预处理成 `currentColor`，这样 [icon_provider.py](../../gui_qt/appearance/icon_provider.py) 的着色逻辑无需改动；
   - 保持逻辑名不变（例如 `player-play` 在内部映射到 `play_20_regular`），调用方零改动。
 - **页头 `page_header`**：标题 20px Semibold；面包屑 12px `fg_secondary`；任务状态胶囊和“运行日志”按钮改用 Fluent subtle 按钮样式。

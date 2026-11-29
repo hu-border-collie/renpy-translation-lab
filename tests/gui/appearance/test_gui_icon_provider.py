@@ -1,16 +1,23 @@
-"""Tests for the vendored, theme-aware Tabler icon provider."""
+"""Tests for the vendored, theme-aware Fluent UI System Icons provider."""
 from __future__ import annotations
 
-from pathlib import Path
+import re
 import unittest
+from pathlib import Path
 
 try:
     from PySide6.QtCore import QSize
     from PySide6.QtGui import QColor, QIcon
     from PySide6.QtWidgets import QApplication, QPushButton
 
-    from gui_qt.appearance.icon_provider import set_tabler_button_icon, tabler_icon
-    from gui_qt.appearance.theme_tokens import DARK_TOKENS
+    from gui_qt.appearance.icon_provider import (
+        FLUENT_ICON_NAMES,
+        fluent_icon,
+        set_fluent_button_icon,
+        set_tabler_button_icon,
+        tabler_icon,
+    )
+    from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
 except ImportError as exc:
     QApplication = None  # type: ignore[assignment,misc]
     IMPORT_ERROR = exc
@@ -18,6 +25,18 @@ else:
     IMPORT_ERROR = None
 
 from tests.support import gui_test_support
+
+_HEX_COLOR_RE = re.compile(r"#[0-9a-fA-F]{3,8}\b")
+
+
+def _opaque_colors(icon: QIcon, mode: QIcon.Mode, *, size: int = 18) -> set[str]:
+    image = icon.pixmap(size, size, mode).toImage()
+    return {
+        image.pixelColor(x, y).name()
+        for x in range(image.width())
+        for y in range(image.height())
+        if image.pixelColor(x, y).alpha() > 0
+    }
 
 
 @gui_test_support.skip_unless_gui(QApplication is None, IMPORT_ERROR)
@@ -28,43 +47,69 @@ class GuiIconProviderTests(unittest.TestCase):
         cls._app = app or QApplication([])
         cls._resources = Path(__file__).resolve().parents[3] / "gui_qt" / "resources"
 
-    def test_vendored_icon_renders_in_light_and_dark_themes(self) -> None:
-        light = tabler_icon(self._resources, "language", dark=False)
-        dark = tabler_icon(self._resources, "language", dark=True)
+    def test_vendored_fluent_svgs_and_license_meet_contract(self) -> None:
+        icons_root = self._resources / "icons"
+        fluent_dir = icons_root / "fluent"
+        self.assertFalse((icons_root / "tabler").exists())
+        license_path = fluent_dir / "LICENSE"
+        self.assertTrue(license_path.is_file())
+        self.assertIn("MIT License", license_path.read_text(encoding="utf-8"))
 
-        self.assertFalse(light.isNull())
-        self.assertFalse(dark.isNull())
-        self.assertFalse(light.pixmap(18, 18, QIcon.Mode.Normal).isNull())
-        self.assertFalse(dark.pixmap(18, 18, QIcon.Mode.Disabled).isNull())
-        self.assertNotEqual(
-            light.pixmap(18, 18).cacheKey(),
-            dark.pixmap(18, 18).cacheKey(),
-        )
+        svg_files = sorted(fluent_dir.glob("*.svg"))
+        self.assertEqual(len(svg_files), len(FLUENT_ICON_NAMES))
+        for svg_path in svg_files:
+            with self.subTest(svg=svg_path.name):
+                raw = svg_path.read_text(encoding="utf-8")
+                self.assertIn("currentColor", raw)
+                self.assertIsNone(_HEX_COLOR_RE.search(raw))
 
-    def test_button_helper_sets_consistent_icon_size(self) -> None:
+    def test_all_logical_fluent_icons_render_in_light_and_dark_themes(self) -> None:
+        for icon_name in FLUENT_ICON_NAMES:
+            with self.subTest(icon=icon_name):
+                light = fluent_icon(self._resources, icon_name, dark=False)
+                dark = fluent_icon(self._resources, icon_name, dark=True)
+                self.assertFalse(light.isNull())
+                self.assertFalse(dark.isNull())
+                self.assertFalse(light.pixmap(20, 20, QIcon.Mode.Normal).isNull())
+                self.assertFalse(dark.pixmap(20, 20, QIcon.Mode.Disabled).isNull())
+                self.assertNotEqual(
+                    light.pixmap(20, 20).cacheKey(),
+                    dark.pixmap(20, 20).cacheKey(),
+                )
+
+    def test_button_helper_and_legacy_aliases_apply_consistent_size(self) -> None:
         button = QPushButton("开始翻译")
-
-        set_tabler_button_icon(
+        set_fluent_button_icon(
             button,
             self._resources,
             "language",
             dark=False,
             role="on_accent",
         )
-
         self.assertFalse(button.icon().isNull())
         self.assertEqual(button.iconSize(), QSize(18, 18))
 
-    def test_missing_icon_fails_softly(self) -> None:
-        icon = tabler_icon(self._resources, "does-not-exist", dark=False)
+        legacy_button = QPushButton("保存")
+        set_tabler_button_icon(
+            legacy_button,
+            self._resources,
+            "device-floppy",
+            dark=True,
+            role="on_accent",
+        )
+        self.assertFalse(legacy_button.icon().isNull())
+        self.assertEqual(legacy_button.iconSize(), QSize(18, 18))
+        self.assertFalse(tabler_icon(self._resources, "settings", dark=False).isNull())
 
+    def test_missing_icon_fails_softly(self) -> None:
+        icon = fluent_icon(self._resources, "does-not-exist", dark=False)
         self.assertTrue(icon.isNull())
 
     def test_unknown_role_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
-            tabler_icon(self._resources, "language", dark=False, role="unknown")
+            fluent_icon(self._resources, "language", dark=False, role="unknown")
 
-    def test_semantic_icon_roles_stay_light_in_dark_theme(self) -> None:
+    def test_semantic_and_nav_icon_roles_use_expected_tokens(self) -> None:
         expected_semantic = QColor(DARK_TOKENS["fg_on_semantic"]).name()
         expected_accent = QColor(DARK_TOKENS["fg_on_accent"]).name()
         for role, icon_name, expected in (
@@ -73,17 +118,35 @@ class GuiIconProviderTests(unittest.TestCase):
             ("on_accent", "language", expected_accent),
         ):
             with self.subTest(role=role):
-                icon = tabler_icon(self._resources, icon_name, dark=True, role=role)
-                image = icon.pixmap(18, 18, QIcon.Mode.Normal).toImage()
-                opaque_colors = {
-                    image.pixelColor(x, y).name()
-                    for x in range(image.width())
-                    for y in range(image.height())
-                    if image.pixelColor(x, y).alpha() > 0
-                }
-                self.assertIn(expected, opaque_colors)
+                icon = fluent_icon(self._resources, icon_name, dark=True, role=role)
+                opaque = _opaque_colors(icon, QIcon.Mode.Normal)
+                self.assertIn(expected, opaque)
                 if role in {"danger", "success"}:
-                    self.assertNotIn(expected_accent, opaque_colors)
+                    self.assertNotIn(expected_accent, opaque)
+
+        dark_nav = fluent_icon(self._resources, "settings", dark=True, role="nav", size=20)
+        self.assertIn(
+            QColor(DARK_TOKENS["fg_body"]).name(),
+            _opaque_colors(dark_nav, QIcon.Mode.Normal, size=20),
+        )
+        self.assertIn(
+            QColor(DARK_TOKENS["fg_primary"]).name(),
+            _opaque_colors(dark_nav, QIcon.Mode.Selected, size=20),
+        )
+        self.assertIn(
+            QColor(DARK_TOKENS["fg_disabled"]).name(),
+            _opaque_colors(dark_nav, QIcon.Mode.Disabled, size=20),
+        )
+
+        light_nav = fluent_icon(self._resources, "settings", dark=False, role="nav", size=20)
+        self.assertIn(
+            QColor(LIGHT_TOKENS["fg_body"]).name(),
+            _opaque_colors(light_nav, QIcon.Mode.Normal, size=20),
+        )
+        self.assertIn(
+            QColor(LIGHT_TOKENS["fg_disabled"]).name(),
+            _opaque_colors(light_nav, QIcon.Mode.Disabled, size=20),
+        )
 
 
 if __name__ == "__main__":

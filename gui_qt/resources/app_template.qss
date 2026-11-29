@@ -1,4 +1,4 @@
-/* GUI Workbench Stylesheet — Token-based Template
+/* GUI Workbench Stylesheet — Fluent 2 Token-based Template
  *
  * This file is a template processed by theme_helpers.load_theme_stylesheet().
  * Colour placeholders use Python string.Template syntax (e.g. bg_window).
@@ -66,13 +66,18 @@ QListWidget#shell_nav::item {
     border-radius: 4px;
     color: ${fg_body};
     margin: 1px 0;
-    padding: 8px 10px;
+    padding: 4px 10px 4px 12px;
 }
 
 QListWidget#shell_nav::item:selected {
-    background-color: ${badge_info_bg};
-    color: ${accent_primary};
+    background-color: ${bg_subtle_pressed};
+    color: ${fg_primary};
     font-weight: 600;
+}
+
+QListWidget#shell_nav::item:selected:hover {
+    background-color: ${bg_subtle_hover};
+    color: ${fg_primary};
 }
 
 QListWidget#shell_nav::item:hover:!selected {
@@ -81,7 +86,7 @@ QListWidget#shell_nav::item:hover:!selected {
 }
 
 QListWidget#shell_nav::item:focus {
-    background-color: ${bg_secondary_hover};
+    background-color: ${bg_subtle_hover};
 }
 
 QListWidget#shell_nav::item:disabled {
@@ -105,8 +110,8 @@ QFrame#page_header {
 }
 
 QLabel#shell_breadcrumb_label {
-    color: ${accent_primary};
-    font-size: 11px;
+    color: ${fg_secondary};
+    font-size: 12px;
     font-weight: 600;
 }
 
@@ -122,7 +127,28 @@ QLabel#shell_page_subtitle {
     font-weight: 400;
 }
 
-QLabel#header_task_status_label,
+QLabel#header_task_status_label {
+    background-color: ${bg_subtle_hover};
+    border: 1px solid ${border_light};
+    border-radius: 4px;
+    color: ${fg_secondary};
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 10px;
+}
+
+QLabel#header_task_status_label[status="idle"] {
+    background-color: ${bg_subtle_hover};
+    border-color: ${border_light};
+    color: ${fg_secondary};
+}
+
+QLabel#header_task_status_label[status="running"] {
+    background-color: ${badge_info_bg};
+    border-color: ${badge_info_border};
+    color: ${badge_info_fg};
+}
+
 QLabel#safety_status_badge {
     background-color: ${badge_neutral_bg};
     border: 1px solid ${badge_neutral_border};
@@ -133,14 +159,12 @@ QLabel#safety_status_badge {
     padding: 4px 10px;
 }
 
-QLabel#header_task_status_label[status="idle"],
 QLabel#safety_status_badge[status="idle"] {
     background-color: ${badge_neutral_bg};
     border-color: ${badge_neutral_border};
     color: ${badge_neutral_fg};
 }
 
-QLabel#header_task_status_label[status="running"],
 QLabel#safety_status_badge[status="running"] {
     background-color: ${badge_info_bg};
     border-color: ${badge_info_border};
@@ -167,16 +191,36 @@ QLabel#safety_status_badge[status="danger"] {
 
 QPushButton#header_log_btn {
     background-color: transparent;
-    border: 1px solid ${border_light};
-    color: ${fg_body};
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: ${fg_primary};
+    font-weight: 500;
     min-width: 86px;
     padding: 6px 10px;
 }
 
-QPushButton#header_log_btn:hover,
+QPushButton#header_log_btn:hover {
+    background-color: ${bg_subtle_hover};
+    border-color: ${border_light};
+    color: ${fg_primary};
+}
+
+QPushButton#header_log_btn:pressed {
+    background-color: ${bg_subtle_pressed};
+    border-color: ${border_light};
+    color: ${fg_primary};
+}
+
 QPushButton#header_log_btn:checked {
-    background-color: ${badge_info_bg};
-    border-color: ${badge_info_border};
+    background-color: ${bg_subtle_pressed};
+    border-color: ${border_hover};
+    color: ${accent_primary};
+    font-weight: 600;
+}
+
+QPushButton#header_log_btn:checked:hover {
+    background-color: ${bg_subtle_hover};
+    border-color: ${border_hover};
     color: ${accent_primary};
 }
 

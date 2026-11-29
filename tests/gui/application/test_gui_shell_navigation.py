@@ -6,11 +6,12 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 try:
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import QSize, Qt
     from PySide6.QtWidgets import QApplication
 
     from gui_qt.app import MainWindow
     from gui_qt.reports.check_report import WritebackSummary
+    from gui_qt.widgets.shell_nav_delegate import ShellNavItemDelegate
 except ImportError as exc:
     MainWindow = None  # type: ignore[assignment,misc]
     WritebackSummary = None  # type: ignore[assignment,misc]
@@ -84,12 +85,14 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertFalse(hasattr(self.window, "sidebar_collapse_btn"))
         self.assertFalse(self.window.global_project_bar.isHidden())
         self.assertEqual(self.window.global_project_bar_label.text(), "当前项目")
+        self.assertEqual(self.window.shell_nav.iconSize(), QSize(20, 20))
+        self.assertIsInstance(self.window.shell_nav.itemDelegate(), ShellNavItemDelegate)
         for route in self.window._shell_nav_rows:
             item = self._route_item(route)
-            self.assertTrue(item.icon().isNull(), route)
+            self.assertFalse(item.icon().isNull(), route)
             self.assertTrue(item.text(), route)
 
-        # Tabler icons are reserved for actions; navigation stays text-led.
+        # Fluent icons cover both sidebar destinations and primary/header actions.
         self.assertFalse(self.window.header_log_btn.icon().isNull())
         self.assertFalse(self.window.batch_translation_page.buttons["start"].icon().isNull())
         self.assertFalse(self.window.save_config_btn.icon().isNull())
