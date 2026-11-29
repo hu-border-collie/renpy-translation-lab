@@ -100,7 +100,7 @@ def build_font_stylesheet(fonts: GuiFontFamilies) -> str:
     if fonts.ui_family:
         ui_name = _qss_family_name(fonts.ui_family)
         blocks.append(
-            f"QWidget {{ font-family: {ui_name}, \"Segoe UI\", sans-serif; }}"
+            f'QWidget {{ font-family: {ui_name}, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif; }}'
         )
     if fonts.mono_family:
         mono_name = _qss_family_name(fonts.mono_family)

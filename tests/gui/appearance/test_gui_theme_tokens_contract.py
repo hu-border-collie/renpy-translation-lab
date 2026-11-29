@@ -6,12 +6,14 @@ import os
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
 
 try:
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QWidget
 
     from gui_qt.app import MainWindow
@@ -20,6 +22,7 @@ try:
         clear_theme_caches,
         current_effective_theme,
         current_theme_tokens,
+        is_syncing_color_scheme,
         qcolor_from_token,
     )
     from gui_qt.widgets.empty_state import EmptyStateWidget
@@ -213,6 +216,14 @@ class GuiThemeTokensContractTests(unittest.TestCase):
             "toast_error_bg",
             "bg_split_row_current",
             "fg_split_row_current",
+            # P1 Fluent tokens
+            "fg_on_semantic",
+            "border_control_bottom",
+            "border_input_bottom",
+            "bg_subtle_hover",
+            "bg_subtle_pressed",
+            "nav_indicator",
+            "focus_stroke_outer",
         )
         for theme_name, tokens in (("light", LIGHT_TOKENS), ("dark", DARK_TOKENS)):
             for key in opaque_keys:
@@ -229,24 +240,22 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                 ("fg_muted/bg_window", tokens["fg_muted"], tokens["bg_window"], None),
                 ("fg_muted/bg_surface", tokens["fg_muted"], tokens["bg_surface"], None),
                 ("fg_muted/bg_card", tokens["fg_muted"], tokens["bg_card"], None),
+                ("fg_disabled/bg_disabled", tokens["fg_disabled"], tokens["bg_disabled"], None),
                 ("fg_button/bg_button", tokens["fg_button"], tokens["bg_button"], None),
                 ("fg_button_disabled/bg_button_disabled", tokens["fg_button_disabled"], tokens["bg_button_disabled"], None),
                 ("fg_secondary_disabled/bg_secondary_disabled", tokens["fg_secondary_disabled"], tokens["bg_secondary_disabled"], None),
-                ("fg_on_accent/danger", tokens["fg_on_accent"], tokens["gradient_danger_start"], None),
+                ("fg_on_accent/primary", tokens["fg_on_accent"], tokens["gradient_primary_start"], None),
+                ("fg_on_accent/primary_hover", tokens["fg_on_accent"], tokens["gradient_primary_hover_start"], None),
+                ("fg_on_accent/primary_pressed", tokens["fg_on_accent"], tokens["gradient_primary_pressed_start"], None),
+                ("fg_on_semantic/danger", tokens["fg_on_semantic"], tokens["gradient_danger_start"], None),
+                ("fg_on_semantic/success", tokens["fg_on_semantic"], tokens["gradient_success_start"], None),
+                ("fg_table_selected_solid/bg_table_selected_solid", tokens["fg_table_selected_solid"], tokens["bg_table_selected_solid"], None),
                 ("badge_neutral", tokens["badge_neutral_fg"], tokens["badge_neutral_bg"], tokens["bg_surface"]),
                 ("badge_success", tokens["badge_success_fg"], tokens["badge_success_bg"], tokens["bg_surface"]),
                 ("badge_info", tokens["badge_info_fg"], tokens["badge_info_bg"], tokens["bg_surface"]),
                 ("badge_warning", tokens["badge_warning_fg"], tokens["badge_warning_bg"], tokens["bg_surface"]),
                 ("badge_danger", tokens["badge_danger_fg"], tokens["badge_danger_bg"], tokens["bg_surface"]),
             ]
-            if theme_name == "light":
-                passing_pairs.append(
-                    ("fg_on_accent/primary", tokens["fg_on_accent"], tokens["gradient_primary_start"], None)
-                )
-            else:
-                passing_pairs.append(
-                    ("fg_disabled/bg_disabled", tokens["fg_disabled"], tokens["bg_disabled"], None)
-                )
 
             for label, fg, bg, surface in passing_pairs:
                 with self.subTest(theme=theme_name, pair=label):
@@ -254,23 +263,6 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                         _contrast_ratio(fg, bg, surface_hex=surface),
                         4.5,
                     )
-
-            # Pre-existing Slate pairs kept unchanged in P0 (appearance-preserving);
-            # #606 P1 Fluent tokens + fg_on_semantic will raise all of these >= 4.5.
-            p0_floor_pairs: list[tuple[str, str, str]] = [
-                ("fg_on_accent/success", tokens["fg_on_accent"], tokens["gradient_success_start"]),
-            ]
-            if theme_name == "light":
-                p0_floor_pairs.append(
-                    ("fg_disabled/bg_disabled", tokens["fg_disabled"], tokens["bg_disabled"])
-                )
-            else:
-                p0_floor_pairs.append(
-                    ("fg_on_accent/primary", tokens["fg_on_accent"], tokens["gradient_primary_start"])
-                )
-            for label, fg, bg in p0_floor_pairs:
-                with self.subTest(theme=f"{theme_name}-p0-floor", pair=label):
-                    self.assertGreaterEqual(_contrast_ratio(fg, bg), 3.5)
 
 
 @gui_test_support.skip_unless_gui(MainWindow is None, IMPORT_ERROR)
@@ -324,16 +316,74 @@ class GuiThemeRuntimeHelpersTests(unittest.TestCase):
             window._theme_preference = "dark"
             window._apply_theme()
             self.assertTrue(timeline.is_dark_mode())
+            self.assertTrue(toast._is_dark)
             self.assertEqual(current_effective_theme(), "dark")
-            self.assertEqual(toast._bg_color.name(), DARK_TOKENS["toast_success_bg"])
+            self.assertEqual(toast._bg_color.name(), DARK_TOKENS["toast_success_bg"].lower())
             self.assertFalse(empty_state.autoFillBackground())
 
             window._theme_preference = "light"
             window._apply_theme()
             self.assertFalse(timeline.is_dark_mode())
+            self.assertFalse(toast._is_dark)
             self.assertEqual(current_effective_theme(), "light")
-            self.assertEqual(toast._bg_color.name(), LIGHT_TOKENS["toast_success_bg"])
+            self.assertEqual(toast._bg_color.name(), LIGHT_TOKENS["toast_success_bg"].lower())
             toast.close()
+        finally:
+            gui_test_support.close_main_window(window)
+            window.deleteLater()
+            self._app.processEvents()
+
+    def test_apply_theme_syncs_color_scheme_and_guards_reentry(self) -> None:
+        recorded: list[Qt.ColorScheme] = []
+        current_scheme = [Qt.ColorScheme.Unknown]
+
+        class _FakeHints:
+            def colorScheme(self) -> Qt.ColorScheme:
+                return current_scheme[0]
+
+            def setColorScheme(self, scheme: Qt.ColorScheme) -> None:
+                recorded.append(scheme)
+                current_scheme[0] = scheme
+                self.assertTrue_syncing = is_syncing_color_scheme()
+
+        fake_hints = _FakeHints()
+        with mock.patch.object(self._app, "styleHints", return_value=fake_hints):
+            apply_theme(self._app, _RESOURCES_DIR, "dark")
+            apply_theme(self._app, _RESOURCES_DIR, "light")
+            apply_theme(self._app, _RESOURCES_DIR, "system")
+            apply_theme(self._app, _RESOURCES_DIR, "dark")
+            clear_theme_caches()
+
+        self.assertEqual(
+            recorded,
+            [
+                Qt.ColorScheme.Dark,
+                Qt.ColorScheme.Light,
+                Qt.ColorScheme.Unknown,
+                Qt.ColorScheme.Dark,
+                Qt.ColorScheme.Unknown,
+            ],
+        )
+        self.assertTrue(getattr(fake_hints, "assertTrue_syncing", False))
+        self.assertFalse(is_syncing_color_scheme())
+
+        window = MainWindow(qt_app=self._app, bootstrap_config={})
+        try:
+            window._theme_preference = "system"
+            apply_calls = 0
+
+            def _counting_apply() -> None:
+                nonlocal apply_calls
+                apply_calls += 1
+
+            window._apply_theme = _counting_apply  # type: ignore[method-assign]
+            with mock.patch("gui_qt.app.is_syncing_color_scheme", return_value=True):
+                window._on_system_color_scheme_changed(Qt.ColorScheme.Dark)
+            self.assertEqual(apply_calls, 0)
+
+            with mock.patch("gui_qt.app.is_syncing_color_scheme", return_value=False):
+                window._on_system_color_scheme_changed(Qt.ColorScheme.Dark)
+            self.assertEqual(apply_calls, 1)
         finally:
             gui_test_support.close_main_window(window)
             window.deleteLater()
