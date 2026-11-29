@@ -125,6 +125,8 @@ Ren’Py 的 `sync-resume` 使用已保存的请求和参考内容，仅在本�
 `--retry-unknown --ack-duplicate-billing-risk`，或当前 scope 已排除 unknown ID 后使用
 `--exclude-unknown` 才会继续。
 
+如果 Ren’Py 已写回但 `apply.rag_recovery.pending_files` 大于 0，重复 `apply <RUN>` 可继续更新历史库。已保存的向量和批次响应会在本地复用。若日志提示批次响应校验失败，见[同步 RAG 恢复说明](sync_workflow.md#耐久-sync可恢复-cli)。
+
 模型配置（`model_routing`）也提供离线机器接口（目录拉取除外），不需要 API Key 或项目文件；查询与校验只读，
 `set-*` 命令经共享 config store 原子写回并保留未知字段：
 

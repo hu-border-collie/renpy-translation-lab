@@ -801,6 +801,109 @@ with _runtime_fixture(root, rag_enabled=True), patch.object(runtime, 'embed_text
             provider.assert_called_once()
             self.assertEqual(runtime.JsonRagStore(root / 'rag').count_history(), 1)
 
+    def test_apply_replays_saved_rag_response_after_exit_before_validation(self):
+        for dimension in (3, 2):
+            with self.subTest(dimension=dimension), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                tl_dir, store = self._rag_run(root, {'a': 17})
+                child = subprocess.run(
+                    [sys.executable, '-B', '-c', """
+import os
+import sys
+from pathlib import Path
+from unittest import mock
+
+from execution import sync_rag_embedding
+from execution.sync_run_store import SyncRunStore
+from tests.execution.test_durable_sync_workflow import _runtime_fixture, batch, runtime
+
+root = Path(sys.argv[1])
+store = SyncRunStore(root / 'logs' / 'sync_runs', sys.argv[2])
+dimension = int(sys.argv[3])
+decode = sync_rag_embedding.decode_embedding_receipt
+
+def provider(*, contents, **_kwargs):
+    vector = [1.0, 0.0, 0.0] if len(contents) == 16 else [1.0] * dimension
+    return {
+        'embeddings': [{'values': vector} for _ in contents],
+        'usage_metadata': {'total_token_count': len(contents) + 17},
+        'headers': {'authorization': 'must-not-be-saved'},
+    }
+
+def stop_before_second_decode(request, response):
+    if len(request.inputs) == 1:
+        os._exit(74)
+    return decode(request, response)
+
+client = mock.Mock()
+client.models.embed_content.side_effect = provider
+with (_runtime_fixture(root, rag_enabled=True),
+      mock.patch.object(runtime, 'create_genai_client', return_value=client),
+      mock.patch.object(sync_rag_embedding, 'decode_embedding_receipt', side_effect=stop_before_second_decode)):
+    batch.apply_durable_sync_results(store)
+""", tmp, store.run_id, str(dimension)],
+                    cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
+                    encoding='utf-8', errors='replace', env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                    timeout=30,
+                )
+                self.assertEqual(child.returncode, 74, msg=child.stdout + child.stderr)
+                target = tl_dir / 'a.rpy'
+                translated = target.read_bytes()
+                self.assertIn('你好'.encode(), translated)
+                history_path = root / 'rag'
+                self.assertEqual(runtime.JsonRagStore(history_path).count_history(), 0)
+                receipts = list((history_path / '.sync-rag-checkpoints').glob('*.receipt.json'))
+                self.assertEqual(len(receipts), 2)
+                by_usage = {}
+                for path in receipts:
+                    raw = path.read_text(encoding='utf-8')
+                    self.assertNotIn('must-not-be-saved', raw)
+                    self.assertNotIn('a source', raw)
+                    response = json.loads(raw)['payload']['response']
+                    by_usage[response['usage_metadata']['total_tokens']] = (path, response['response_payload'])
+                self.assertEqual(set(by_usage), {18, 33})
+                saved_path, saved_response = by_usage[18]
+                self.assertEqual(saved_response['rows'][0]['vector'], [1.0] * dimension)
+
+                with (
+                    _runtime_fixture(root, rag_enabled=True),
+                    mock.patch.object(runtime, 'build_live_embedding_adapter') as build_adapter,
+                    mock.patch.object(runtime.sync_translation_preview, 'atomic_write_many_lines') as write,
+                    redirect_stdout(io.StringIO()) as output,
+                ):
+                    result = batch.apply_durable_sync_results(store)
+                    if dimension == 2:
+                        self.assertEqual(result['_sync_rag_recovery']['pending_files'], 1)
+                        self.assertIn('Saved Sync RAG embedding response failed validation', output.getvalue())
+                        self.assertIn(saved_path.name, output.getvalue())
+                        self.assertTrue(saved_path.is_file())
+                        self.assertEqual(runtime.JsonRagStore(history_path).count_history(), 0)
+                        self.assertEqual(batch.apply_durable_sync_results(store)['_sync_rag_recovery']['pending_files'], 1)
+                    else:
+                        self.assertEqual(result['_sync_rag_recovery'], {'pending_files': 0, 'resumed_embeddings': 17})
+                        self.assertEqual(runtime.JsonRagStore(history_path).count_history(), 17)
+                        self.assertFalse(any(path.exists() for path in receipts))
+                    self.assertEqual(result['last_apply_result'], 'already_applied')
+                    build_adapter.assert_not_called()
+                    write.assert_not_called()
+                self.assertEqual(target.read_bytes(), translated)
+                self.assertEqual(store.verify_integrity(), [])
+
+                if dimension == 2:
+                    saved_path.rename(root / 'archived-receipt.json')
+                    adapter = mock.Mock(receive=mock.Mock(side_effect=_saved_query_receipt))
+                    with (
+                        _runtime_fixture(root, rag_enabled=True),
+                        mock.patch.object(runtime, 'build_live_embedding_adapter', return_value=adapter),
+                    ):
+                        recovered = batch.apply_durable_sync_results(store)
+                    adapter.receive.assert_called_once()
+                    self.assertEqual(len(adapter.receive.call_args.args[0].inputs), 1)
+                    self.assertEqual(recovered['_sync_rag_recovery'], {'pending_files': 0, 'resumed_embeddings': 16})
+                    self.assertEqual(runtime.JsonRagStore(history_path).count_history(), 17)
+                    self.assertTrue((root / 'archived-receipt.json').is_file())
+                    self.assertFalse(any(path.exists() for path in receipts))
+
     def test_apply_resume_survives_failure_to_save_final_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

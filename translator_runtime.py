@@ -18,6 +18,7 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
@@ -63,8 +64,7 @@ from providers.gemini_model_catalog import (
 from context_engine.rag_memory import JsonRagStore, JsonSourceIndexStore, hash_text
 from context_engine import advanced_context
 from context_engine import embedding_runtime
-from context_engine.embedding_backend import EmbeddingBackendError, EmbeddingContractError
-from context_engine.embedding_checkpoint import EmbeddingCheckpoint
+from context_engine.embedding_backend import EmbeddingBackendError, EmbeddingBatchRequest, EmbeddingContractError
 from foundation.rpa_safety import (
     DEFAULT_RPA_LIMITS,
     RpaExtractionBudget,
@@ -78,6 +78,7 @@ from providers import model_usage_ledger
 from context_engine import prompt_context
 from context_engine import story_memory
 from execution import sync_translation_preview
+from execution.sync_rag_embedding import SyncRagEmbeddingCheckpoint
 from execution.sync_run_contracts import SyncRunError
 from quality_review import translation_core
 from quality_review import translation_plan
@@ -3549,8 +3550,12 @@ def _require_sync_embedding_binding_for_retrieval():
         )
 
 
-def embed_texts(contents, task_type, *, settings=None):
-    """Embed a batch with bounded Gemini retries and the Batch backoff schedule."""
+def embed_texts(contents, task_type, *, settings=None, receive_batch=None):
+    """Embed with bounded Gemini retries and optional local response retention.
+
+    A receipt handler receives the frozen request and a lazy dispatch. Replaying
+    a saved response does not initialize the client or resolve provider credentials.
+    """
 
     if not contents:
         return []
@@ -3565,6 +3570,12 @@ def embed_texts(contents, task_type, *, settings=None):
     )
     for attempt in range(1, attempts + 1):
         try:
+            if receive_batch is not None:
+                request = EmbeddingBatchRequest(
+                    identity=settings.identity(embedding_runtime.semantic_task_type(task_type)),
+                    inputs=tuple(contents), timeout_seconds=settings.timeout_seconds,
+                )
+                return receive_batch(request, lambda: build_live_embedding_adapter(settings).receive(request))
             adapter = build_live_embedding_adapter(settings)
             return embedding_runtime.embed_texts(
                 adapter,
@@ -4892,7 +4903,7 @@ def _sync_rag_checkpoint_path(store_dir, file_rel_path, quality_state, record_sc
 
 
 def embed_sync_history_records(records, *, checkpoint, settings):
-    """Reuse matching vectors and flush each successful batch before dispatching the next."""
+    """Retain each response before validation and reuse matching local results."""
     fingerprints = {
         record["memory_id"]: digest_json({key: value for key, value in record.items() if key != "created_at"})
         for record in records
@@ -4911,10 +4922,12 @@ def embed_sync_history_records(records, *, checkpoint, settings):
     batch_size = 16
     for start in range(0, len(pending), batch_size):
         batch = pending[start:start + batch_size]
+        record_fingerprints = [(row["memory_id"], fingerprints[row["memory_id"]]) for row in batch]
         vectors = embed_texts(
             [record["combined_text"] for record in batch],
             settings.native_document_task_type,
             settings=settings,
+            receive_batch=partial(checkpoint.receive_batch, record_fingerprints=record_fingerprints),
         )
         if len(vectors) != len(batch):
             raise EmbeddingContractError("Sync RAG document embedding count mismatch.")
@@ -4934,7 +4947,7 @@ def embed_sync_history_records(records, *, checkpoint, settings):
             "embedding_dim": settings.output_dimension,
         }
         for record in records
-    ], resumed
+    ], resumed + checkpoint.replayed_embeddings
 
 
 def upsert_sync_rag_records(store, records, *, checkpoint_path, obsolete_ids=(), source_snapshot=None):
@@ -4980,11 +4993,10 @@ def upsert_sync_rag_records(store, records, *, checkpoint_path, obsolete_ids=(),
     if any(store.metadata.get(key) != value for key, value in metadata.items()):
         store.set_metadata(**metadata)
 
-    checkpoint = None
     embedded_records = []
     if pending_records:
         _require_sync_embedding_binding_for_retrieval()
-        checkpoint = EmbeddingCheckpoint(
+        checkpoint = SyncRagEmbeddingCheckpoint(
             checkpoint_path,
             digest_json({
                 "scope": checkpoint_path.stem,
@@ -5005,10 +5017,7 @@ def upsert_sync_rag_records(store, records, *, checkpoint_path, obsolete_ids=(),
         embedded_records, obsolete_ids=obsolete_ids,
     )
     try:
-        if checkpoint is not None:
-            checkpoint.clear()
-        else:
-            checkpoint_path.unlink(missing_ok=True)
+        SyncRagEmbeddingCheckpoint.clear_published(checkpoint_path)
     except OSError:
         print("Warning: completed Sync RAG checkpoint could not be removed.", flush=True)
     return stats

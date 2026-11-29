@@ -152,8 +152,13 @@ python gemini_translate_batch.py apply <RUN> --output json --strict-exit-codes
 
 如果 Ren’Py 写回后的同步 RAG 更新中断，可重新执行 `apply <RUN>` 继续更新。
 写回状态独立保存，重复执行仍使用原先绑定的检查预览。恢复会覆盖写回后尚未开始
-embedding 的文件，并复用匹配的向量。JSON 结果中的 `apply.rag_recovery` 给出
-待恢复的文件数 `pending_files` 和本次恢复的向量数 `resumed_embeddings`。
+embedding 的文件，并复用匹配的向量及已保存的批次响应。供应商返回的向量字段和可用用量会在校验前写入本地检查点。
+匹配的响应可离线重放。校验失败的批次会保留回执，该文件的更新仍待恢复，向量不会进入正式历史库。
+若进程在保存响应前退出，下一次更新可能再次调用供应商。
+
+如果确需重新请求，先确认可能重复计费，再在相关任务停止后将日志指明的 `.receipt.json` 文件移出历史库下的 `.sync-rag-checkpoints` 目录。执行同一条 `apply <RUN>` 时，其他批次的检查点可继续复用。
+
+JSON 结果中的 `apply.rag_recovery` 给出待恢复的文件数 `pending_files` 和本次从检查点恢复的向量数 `resumed_embeddings`。
 如果在恢复前重新执行 `check <RUN>`，已完整写回的任务会保留原预览。JSON 中的
 `check.history_recovery_pending=true` 和 `next_action=apply` 指示可以继续恢复；
 此时写回门禁为 `deny`，严格退出码为 `3`。后续 `apply <RUN>` 会复核原检查绑定和
