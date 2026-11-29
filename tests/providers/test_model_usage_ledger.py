@@ -780,6 +780,8 @@ class ModelUsageLedgerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as package:
             report_path = os.path.join(package, "remaining.jsonl")
             target_path = os.path.join(package, "script.rpy")
+            config_path = Path(package) / "translator_config.json"
+            config_path.write_text("{}", encoding="utf-8")
             Path(report_path).write_text("", encoding="utf-8")
             Path(target_path).write_text('"Hello"\n', encoding="utf-8")
             job = {
@@ -823,7 +825,9 @@ class ModelUsageLedgerTests(unittest.TestCase):
                     return_value={"key": "repair-1", "request": {}},
                 ),
                 mock.patch.object(batch, "REPAIR_RUNS_DIR", package),
-                mock.patch.object(batch.legacy, "TL_DIR", package),
+                mock.patch.multiple(
+                    batch.legacy, BASE_DIR=package, TL_DIR=package, TRANSLATOR_CONFIG=str(config_path)
+                ),
                 mock.patch.object(batch, "STORY_MEMORY_ENABLED", False),
                 mock.patch.object(
                     batch.legacy,
@@ -859,7 +863,9 @@ class ModelUsageLedgerTests(unittest.TestCase):
                     return_value={"key": "repair-1", "request": {}},
                 ),
                 mock.patch.object(batch, "REPAIR_RUNS_DIR", package),
-                mock.patch.object(batch.legacy, "TL_DIR", package),
+                mock.patch.multiple(
+                    batch.legacy, BASE_DIR=package, TL_DIR=package, TRANSLATOR_CONFIG=str(config_path)
+                ),
                 mock.patch.object(batch, "STORY_MEMORY_ENABLED", False),
             )
             with contextlib.ExitStack() as stack:
