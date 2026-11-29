@@ -38,6 +38,7 @@ def shortcut_catalog(nav_labels: Sequence[str] | None = None) -> list[ShortcutGr
             break
         nav_rows.append((f"Ctrl+{index}", f"打开「{label}」"))
     nav_rows.append(("Ctrl+0", "打开「诊断与运行日志」"))
+    nav_rows.append(("Ctrl+B", "展开 / 收起侧边栏"))
     return [
         (
             "任务",

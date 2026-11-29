@@ -300,10 +300,20 @@ class SettingsEntryTests(unittest.TestCase):
             list_pos = page.profiles_group.mapTo(page.body, QPoint(0, 0))
             detail_pos = page.profile_editor_group.mapTo(page.body, QPoint(0, 0))
             if size[0] in (1280, 1920):
+                self.assertEqual(self.window.app_sidebar.width(), 224)
                 self.assertGreater(detail_pos.x(), list_pos.x() + page.profiles_group.width())
                 self.assertEqual(detail_pos.y(), list_pos.y())
                 self.assertGreater(page.profile_model_combo.width(), 200)
             elif size[0] == 960:
+                # Auto-compact (< 1008px) frees 168px so master/detail stay side-by-side.
+                self.assertEqual(self.window.app_sidebar.width(), 56)
+                # Expanding the sidebar at 960px drops below SettingsMasterDetail's threshold
+                # and verifies vertical stacked reflow still preserves edits and selection.
+                self.window.sidebar_collapse_btn.click()
+                self.process()
+                self.assertEqual(self.window.app_sidebar.width(), 224)
+                list_pos = page.profiles_group.mapTo(page.body, QPoint(0, 0))
+                detail_pos = page.profile_editor_group.mapTo(page.body, QPoint(0, 0))
                 self.assertGreater(detail_pos.y(), list_pos.y())
             self.assertEqual(page.profiles_list.currentItem().data(Qt.ItemDataRole.UserRole), selected)
             self.assertEqual(page.profile_model_edit.text(), "original-long-model-id/" * 12)

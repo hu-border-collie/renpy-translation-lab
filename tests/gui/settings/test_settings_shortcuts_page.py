@@ -69,6 +69,7 @@ class ShortcutsSettingsPageContractTests(unittest.TestCase):
             "Ctrl+S",
             "Ctrl+1",
             "Ctrl+0",
+            "Ctrl+B",
             "项目与环境",
             "导航",
         ):
@@ -77,10 +78,11 @@ class ShortcutsSettingsPageContractTests(unittest.TestCase):
     def test_shortcut_catalog_helper_caps_nav_at_nine(self) -> None:
         groups = shortcut_catalog([f"页{i}" for i in range(1, 12)])
         nav_rows = dict(groups)["导航"]
-        self.assertEqual(nav_rows[-1], ("Ctrl+0", "打开「诊断与运行日志」"))
+        self.assertEqual(nav_rows[-2], ("Ctrl+0", "打开「诊断与运行日志」"))
+        self.assertEqual(nav_rows[-1], ("Ctrl+B", "展开 / 收起侧边栏"))
         self.assertEqual(nav_rows[0][0], "Ctrl+1")
         self.assertEqual(nav_rows[8][0], "Ctrl+9")
-        self.assertEqual(len(nav_rows), 10)
+        self.assertEqual(len(nav_rows), 11)
 
 
 if __name__ == "__main__":
