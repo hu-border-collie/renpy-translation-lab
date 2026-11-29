@@ -6,10 +6,11 @@ import unittest
 
 try:
     from PySide6.QtCore import QSize
-    from PySide6.QtGui import QIcon
+    from PySide6.QtGui import QColor, QIcon
     from PySide6.QtWidgets import QApplication, QPushButton
 
     from gui_qt.appearance.icon_provider import set_tabler_button_icon, tabler_icon
+    from gui_qt.appearance.theme_tokens import DARK_TOKENS
 except ImportError as exc:
     QApplication = None  # type: ignore[assignment,misc]
     IMPORT_ERROR = exc
@@ -62,6 +63,27 @@ class GuiIconProviderTests(unittest.TestCase):
     def test_unknown_role_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             tabler_icon(self._resources, "language", dark=False, role="unknown")
+
+    def test_semantic_icon_roles_stay_light_in_dark_theme(self) -> None:
+        expected_semantic = QColor(DARK_TOKENS["fg_on_semantic"]).name()
+        expected_accent = QColor(DARK_TOKENS["fg_on_accent"]).name()
+        for role, icon_name, expected in (
+            ("danger", "player-stop", expected_semantic),
+            ("success", "file-import", expected_semantic),
+            ("on_accent", "language", expected_accent),
+        ):
+            with self.subTest(role=role):
+                icon = tabler_icon(self._resources, icon_name, dark=True, role=role)
+                image = icon.pixmap(18, 18, QIcon.Mode.Normal).toImage()
+                opaque_colors = {
+                    image.pixelColor(x, y).name()
+                    for x in range(image.width())
+                    for y in range(image.height())
+                    if image.pixelColor(x, y).alpha() > 0
+                }
+                self.assertIn(expected, opaque_colors)
+                if role in {"danger", "success"}:
+                    self.assertNotIn(expected_accent, opaque_colors)
 
 
 if __name__ == "__main__":

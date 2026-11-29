@@ -354,6 +354,12 @@ class GuiThemeRuntimeHelpersTests(unittest.TestCase):
             apply_theme(self._app, _RESOURCES_DIR, "dark")
             clear_theme_caches()
 
+            # Explicit override must still be installed when OS already matches.
+            current_scheme[0] = Qt.ColorScheme.Light
+            apply_theme(self._app, _RESOURCES_DIR, "light")
+            apply_theme(self._app, _RESOURCES_DIR, "light")
+            clear_theme_caches()
+
         self.assertEqual(
             recorded,
             [
@@ -361,6 +367,8 @@ class GuiThemeRuntimeHelpersTests(unittest.TestCase):
                 Qt.ColorScheme.Light,
                 Qt.ColorScheme.Unknown,
                 Qt.ColorScheme.Dark,
+                Qt.ColorScheme.Unknown,
+                Qt.ColorScheme.Light,
                 Qt.ColorScheme.Unknown,
             ],
         )

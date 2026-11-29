@@ -24,6 +24,7 @@ from gui_qt.appearance.theme_tokens import tokens_for_theme
 _FONT_CACHE: dict[str, GuiFontFamilies] = {}
 _CURRENT_EFFECTIVE_THEME: str | None = None
 _SYNCING_COLOR_SCHEME: bool = False
+_REQUESTED_COLOR_SCHEME_OVERRIDE: Qt.ColorScheme | None = None
 _RGB_FUNC_RE = re.compile(
     r"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$"
 )
@@ -36,28 +37,30 @@ def is_syncing_color_scheme() -> bool:
 
 def _set_app_color_scheme(app: QApplication, scheme: Qt.ColorScheme) -> None:
     """Sync the application color scheme for native titlebar without re-entry."""
-    global _SYNCING_COLOR_SCHEME
+    global _SYNCING_COLOR_SCHEME, _REQUESTED_COLOR_SCHEME_OVERRIDE
     hints = app.styleHints()
     if hints is None or not hasattr(hints, "setColorScheme"):
         return
-    if hints.colorScheme() == scheme:
+    if _REQUESTED_COLOR_SCHEME_OVERRIDE == scheme:
         return
     _SYNCING_COLOR_SCHEME = True
     try:
         hints.setColorScheme(scheme)
+        _REQUESTED_COLOR_SCHEME_OVERRIDE = scheme
     finally:
         _SYNCING_COLOR_SCHEME = False
 
 
 def clear_theme_caches() -> None:
     """Reset module-level caches; primarily intended for test isolation."""
-    global _CURRENT_EFFECTIVE_THEME
+    global _CURRENT_EFFECTIVE_THEME, _REQUESTED_COLOR_SCHEME_OVERRIDE
     clear_stylesheet_cache()
     _FONT_CACHE.clear()
     _CURRENT_EFFECTIVE_THEME = None
     app = QApplication.instance()
     if isinstance(app, QApplication):
         _set_app_color_scheme(app, Qt.ColorScheme.Unknown)
+    _REQUESTED_COLOR_SCHEME_OVERRIDE = None
 
 
 def system_prefers_dark(app: QApplication) -> bool | None:
