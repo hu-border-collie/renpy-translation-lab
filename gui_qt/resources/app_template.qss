@@ -11,7 +11,7 @@ QMainWindow {
 }
 
 QWidget {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
     font-size: 13px;
     color: ${fg_primary};
 }
@@ -45,7 +45,7 @@ QFrame#app_sidebar {
 QLabel#sidebar_brand_title {
     color: ${fg_primary};
     font-size: 13px;
-    font-weight: 700;
+    font-weight: 600;
 }
 
 QLabel#sidebar_brand_subtitle {
@@ -63,7 +63,7 @@ QListWidget#shell_nav {
 
 QListWidget#shell_nav::item {
     border: none;
-    border-radius: 6px;
+    border-radius: 4px;
     color: ${fg_body};
     margin: 1px 0;
     padding: 8px 10px;
@@ -72,11 +72,11 @@ QListWidget#shell_nav::item {
 QListWidget#shell_nav::item:selected {
     background-color: ${badge_info_bg};
     color: ${accent_primary};
-    font-weight: 700;
+    font-weight: 600;
 }
 
 QListWidget#shell_nav::item:hover:!selected {
-    background-color: ${bg_secondary_hover};
+    background-color: ${bg_subtle_hover};
     color: ${fg_primary};
 }
 
@@ -93,7 +93,7 @@ QLabel#sidebar_section_label {
     background-color: transparent;
     color: ${fg_muted};
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
     padding: 10px 8px 4px 8px;
 }
 
@@ -112,8 +112,8 @@ QLabel#shell_breadcrumb_label {
 
 QLabel#shell_page_title {
     color: ${fg_primary};
-    font-size: 18px;
-    font-weight: 700;
+    font-size: 20px;
+    font-weight: 600;
 }
 
 QLabel#shell_page_subtitle {
@@ -190,7 +190,7 @@ QStatusBar#app_status_bar {
 /* Header style */
 #header_label {
     font-size: 18px;
-    font-weight: 700;
+    font-weight: 600;
     color: ${fg_primary};
     background: transparent;
     padding-bottom: 4px;
@@ -273,7 +273,7 @@ QDialog#api_key_dialog QDialogButtonBox QPushButton {
 #api_status_label {
     background-color: ${bg_api_status};
     border: 1px solid ${border_api_status};
-    border-radius: 8px;
+    border-radius: 4px;
     color: ${fg_api_status};
     font-size: 13px;
     padding: 12px 14px;
@@ -282,7 +282,7 @@ QDialog#api_key_dialog QDialogButtonBox QPushButton {
 QLineEdit#api_key_input {
     background-color: ${bg_api_input};
     border: 1px solid ${border_api_input};
-    border-radius: 8px;
+    border-radius: 4px;
     color: ${fg_api_input};
     padding: 8px 12px;
     min-height: 24px;
@@ -296,7 +296,7 @@ QLineEdit#api_key_input:focus {
 QListWidget#api_key_list {
     background-color: ${bg_api_list};
     border: 1px solid ${border_api_list};
-    border-radius: 8px;
+    border-radius: 4px;
     color: ${fg_api_list};
     font-family: "Consolas", "Courier New", monospace;
     font-size: 12px;
@@ -377,13 +377,13 @@ QListWidget#settings_nav::item {
     color: ${fg_body};
     padding: 6px 10px;
     margin: 0 1px;
-    border-radius: 6px;
+    border-radius: 4px;
 }
 
 QListWidget#settings_nav::item:selected {
     background-color: ${badge_info_bg};
     color: ${accent_primary};
-    font-weight: 700;
+    font-weight: 600;
 }
 
 QListWidget#settings_nav::item:hover:!selected {
@@ -413,7 +413,7 @@ QLabel#sync_mode_warning {
     color: ${badge_warning_fg};
     background-color: ${badge_warning_bg};
     border: 1px solid ${badge_warning_border};
-    border-radius: 8px;
+    border-radius: 4px;
     padding: 8px 10px;
     font-size: 12px;
     font-weight: 500;
@@ -424,7 +424,7 @@ QLabel#task_page_notice[tone="info"] {
     color: ${badge_info_fg};
     background-color: ${badge_info_bg};
     border: 1px solid ${badge_info_border};
-    border-radius: 6px;
+    border-radius: 4px;
     padding: 6px 10px;
     font-size: 12px;
     font-weight: 500;
@@ -434,7 +434,7 @@ QLabel#task_page_notice[tone="warning"] {
     color: ${badge_warning_fg};
     background-color: ${badge_warning_bg};
     border: 1px solid ${badge_warning_border};
-    border-radius: 6px;
+    border-radius: 4px;
     padding: 6px 10px;
     font-size: 12px;
     font-weight: 500;
@@ -444,7 +444,7 @@ QLabel#task_page_notice[tone="danger"] {
     color: ${badge_danger_fg};
     background-color: ${badge_danger_bg};
     border: 1px solid ${badge_danger_border};
-    border-radius: 6px;
+    border-radius: 4px;
     padding: 6px 10px;
     font-size: 12px;
     font-weight: 500;
@@ -466,7 +466,7 @@ QFrame#context_library_panel {
 QFrame#task_status_action_row {
     background-color: ${bg_card};
     border: 1px solid ${border_light};
-    border-radius: 8px;
+    border-radius: 4px;
 }
 
 QLabel#task_status_detail {
@@ -478,7 +478,7 @@ QFrame#batch_advanced_frame,
 QFrame#task_control_section[sectionLevel="secondary"] {
     background-color: ${bg_surface_alt};
     border: 1px solid ${border_light};
-    border-radius: 8px;
+    border-radius: 4px;
 }
 
 QLabel#settings_description_label {
@@ -649,7 +649,7 @@ QLabel#bootstrap_status_label[status="failed"] {
 QFrame#diagnostics_facts_frame {
     background-color: ${bg_diag_facts};
     border: 1px solid ${border_diag_facts};
-    border-radius: 8px;
+    border-radius: 4px;
 }
 
 QLabel#diagnostics_facts_label {
@@ -662,7 +662,7 @@ QLineEdit#diagnostics_command_edit,
 QLineEdit#diagnostics_path_edit {
     background-color: ${bg_diag_input};
     border: 1px solid ${border_diag_input};
-    border-radius: 6px;
+    border-radius: 4px;
     color: ${fg_diag_input};
     font-family: "Consolas", "Courier New", monospace;
     font-size: 12px;
@@ -672,7 +672,7 @@ QLineEdit#diagnostics_path_edit {
 QTextEdit#diagnostics_manifest_preview {
     background-color: ${bg_diag_input};
     border: 1px solid ${border_diag_input};
-    border-radius: 8px;
+    border-radius: 4px;
     color: ${fg_diag_input};
     font-family: "Consolas", "Courier New", monospace;
     font-size: 12px;
@@ -811,7 +811,7 @@ QTabWidget#workbench_status_tabs QTabBar::tab:hover:!selected {
 #global_project_bar {
     background-color: ${bg_elevated};
     border: 1px solid ${border_light};
-    border-radius: 8px;
+    border-radius: 4px;
 }
 
 
@@ -823,19 +823,19 @@ QFrame#task_control_section,
 QFrame#translation_target_section {
     background-color: ${bg_card};
     border: 1px solid ${border_light};
-    border-radius: 8px;
+    border-radius: 4px;
 }
 
 QFrame#task_status_section {
     background-color: ${bg_surface_alt};
     border: 1px solid ${border_light};
-    border-radius: 8px;
+    border-radius: 4px;
 }
 
 QFrame#revision_corpus_result {
     background-color: ${bg_surface_alt};
     border: 1px solid ${border_light};
-    border-radius: 8px;
+    border-radius: 4px;
 }
 
 QLabel#revision_corpus_result_summary,
@@ -860,7 +860,7 @@ QLabel#global_project_bar_label {
 #global_project_path_edit {
     background-color: ${bg_surface_alt};
     border: 1px solid ${border_default};
-    border-radius: 8px;
+    border-radius: 4px;
     color: ${fg_mono};
     padding: 6px 8px;
     font-family: "Consolas", "Courier New", monospace;
@@ -873,7 +873,7 @@ QLabel#writeback_issues_badge {
     border: 1px solid ${badge_warning_border};
     border-radius: 10px;
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
     padding: 2px 10px;
 }
 
@@ -904,7 +904,7 @@ QFrame#action_separator {
 QGroupBox {
     background-color: ${bg_elevated};
     border: 1px solid ${border_light};
-    border-radius: 8px;
+    border-radius: 4px;
     margin-top: 10px;
     font-weight: 600;
     color: ${fg_primary};
@@ -942,7 +942,8 @@ QSpinBox,
 QDoubleSpinBox {
     background-color: ${bg_input};
     border: 1px solid ${border_default};
-    border-radius: 8px;
+    border-bottom-color: ${border_input_bottom};
+    border-radius: 4px;
     color: ${fg_primary};
     padding: 6px 10px;
     selection-background-color: ${badge_info_bg};
@@ -986,7 +987,8 @@ QPlainTextEdit:read-only {
 QComboBox {
     background-color: ${bg_input};
     border: 1px solid ${border_default};
-    border-radius: 8px;
+    border-bottom-color: ${border_input_bottom};
+    border-radius: 4px;
     color: ${fg_primary};
     padding: 6px 12px;
     min-height: 22px;
@@ -1028,6 +1030,7 @@ QAbstractItemView#profiles_model_completions {
     background-color: ${bg_combo_dropdown};
     color: ${fg_combo_dropdown};
     border: 1px solid ${border_combo_dropdown};
+    border-radius: 8px;
     selection-background-color: ${bg_combo_dropdown_selected};
     selection-color: ${fg_combo_dropdown_selected};
     outline: none;
@@ -1044,10 +1047,11 @@ QAbstractItemView#profiles_model_completions::item {
 QPushButton {
     background-color: ${bg_button};
     border: 1px solid ${border_button};
-    border-radius: 8px;
+    border-bottom-color: ${border_control_bottom};
+    border-radius: 4px;
     color: ${fg_button};
     font-weight: 600;
-    padding: 8px 18px;
+    padding: 5px 14px;
     min-height: 20px;
 }
 
@@ -1069,7 +1073,7 @@ QPushButton:disabled {
 
 QPushButton:focus,
 QToolButton:focus {
-    border: 2px solid ${accent_primary};
+    border: 2px solid ${focus_stroke_outer};
 }
 
 /* Primary Action Buttons — solid semantic fill (at most one primary per view) */
@@ -1131,6 +1135,7 @@ QPushButton#context_bootstrap_rag_btn,
 QPushButton#context_bootstrap_source_index_btn {
     background-color: ${bg_secondary};
     border: 1px solid ${border_secondary};
+    border-bottom-color: ${border_control_bottom};
     color: ${fg_secondary_btn};
     font-weight: 600;
     min-width: 108px;
@@ -1167,7 +1172,7 @@ QPushButton#sync_translation_start_btn:focus,
 QPushButton#keywords_start_btn:focus,
 QPushButton#revision_start_btn:focus,
 QPushButton#context_project_analysis_primary_btn:focus {
-    border: 2px solid ${fg_on_accent};
+    border: 2px solid ${focus_stroke_outer};
 }
 
 QPushButton#secondary_btn:focus,
@@ -1183,7 +1188,7 @@ QPushButton#revision_stop_btn:focus,
 QPushButton#context_library_stop_btn:focus,
 QPushButton#apply_btn:focus,
 QPushButton#apply_revision_btn:focus {
-    border: 2px solid ${accent_primary};
+    border: 2px solid ${focus_stroke_outer};
 }
 
 /* Compact table action buttons (seamless with transparent backgrounds) */
@@ -1193,7 +1198,7 @@ QPushButton#split_select_btn {
     border-radius: 4px;
     color: ${fg_split_select};
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
     min-width: 60px;
     min-height: 20px;
     padding: 3px 10px;
@@ -1212,7 +1217,7 @@ QPushButton#split_select_btn:pressed {
 
 QPushButton#split_select_btn:focus {
     outline: none;
-    border: 2px solid ${accent_primary};
+    border: 2px solid ${focus_stroke_outer};
 }
 
 QPushButton#split_select_btn:disabled {
@@ -1231,7 +1236,7 @@ QPushButton#revision_stop_btn,
 QPushButton#context_library_stop_btn {
     background-color: ${gradient_danger_start};
     border: 1px solid ${gradient_danger_start};
-    color: ${fg_on_accent};
+    color: ${fg_on_semantic};
     font-weight: 600;
 }
 
@@ -1273,7 +1278,7 @@ QPushButton#context_library_stop_btn:disabled {
 QTextEdit#log_view {
     background-color: ${bg_log};
     border: 1px solid ${border_log};
-    border-radius: 8px;
+    border-radius: 4px;
     color: ${fg_log};
     font-family: "Consolas", "Courier New", monospace;
     font-size: 12px;
@@ -1292,7 +1297,7 @@ QLabel#bootstrap_facts_label {
 QProgressBar#workflow_progress_bar,
 QProgressBar#task_status_progress {
     border: 1px solid ${border_progress};
-    border-radius: 6px;
+    border-radius: 4px;
     background: ${bg_progress};
     color: ${fg_progress};
     font-size: 11px;
@@ -1311,7 +1316,7 @@ QProgressBar#task_status_progress::chunk {
 /* Table Widget styling */
 QTableWidget#split_status_table {
     border: 1px solid ${border_table};
-    border-radius: 8px;
+    border-radius: 4px;
     background: ${bg_table};
     alternate-background-color: ${bg_table_alt};
     color: ${fg_table};
@@ -1343,7 +1348,7 @@ QTableWidget#split_status_table QHeaderView::section {
     border-bottom: 1px solid ${border_table_header};
     padding: 6px 8px;
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
 }
 
 /* Model profile choices use the same table palette while keeping a visible
@@ -1352,7 +1357,7 @@ QListWidget#profiles_list,
 QListWidget#providers_list {
     background-color: ${bg_table};
     border: 1px solid ${border_table};
-    border-radius: 8px;
+    border-radius: 4px;
     color: ${fg_table};
     outline: none;
     padding: 4px;
@@ -1403,7 +1408,7 @@ QTableWidget#engine_snapshot_reuse_table,
 QTableWidget#keyword_merge_table,
 QTableWidget#review_entries_table {
     border: 1px solid ${border_table};
-    border-radius: 8px;
+    border-radius: 4px;
     background: ${bg_table};
     alternate-background-color: ${bg_table_alt};
     color: ${fg_table};
@@ -1465,7 +1470,7 @@ QTableWidget#review_entries_table QHeaderView::section {
     border-bottom: 1px solid ${border_table_header};
     padding: 6px 8px;
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
 }
 
 QTableWidget#keyword_merge_table:focus,
@@ -1527,7 +1532,7 @@ QTextEdit#writeback_findings_view,
 QTextEdit#doctor_findings_view {
     background-color: ${bg_findings};
     border: 1px solid ${border_findings};
-    border-radius: 8px;
+    border-radius: 4px;
     color: ${fg_findings};
     font-size: 13px;
     padding: 10px;
@@ -1538,7 +1543,7 @@ QPushButton#apply_btn,
 QPushButton#apply_revision_btn {
     background-color: ${gradient_success_start};
     border: 1px solid ${gradient_success_start};
-    color: ${fg_on_accent};
+    color: ${fg_on_semantic};
     font-weight: 600;
     min-width: 108px;
 }
@@ -1648,8 +1653,8 @@ QLabel#empty_state_desc {
 /* Floating toast notification labels */
 QLabel#toast_icon {
     font-size: 14px;
-    font-weight: 700;
-    color: ${fg_on_accent};
+    font-weight: 600;
+    color: ${fg_on_semantic};
     background: transparent;
     border: none;
 }
@@ -1657,7 +1662,7 @@ QLabel#toast_icon {
 QLabel#toast_message {
     font-size: 13px;
     font-weight: 600;
-    color: ${fg_on_accent};
+    color: ${fg_on_semantic};
     background: transparent;
     border: none;
 }

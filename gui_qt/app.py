@@ -330,7 +330,12 @@ from gui_qt.runtime.optional_feature_install import (
     build_relation_analyzer_controller,
 )
 from .project_state import ProjectState
-from gui_qt.appearance.theme import apply_theme, qcolor_from_token, system_prefers_dark
+from gui_qt.appearance.theme import (
+    apply_theme,
+    is_syncing_color_scheme,
+    qcolor_from_token,
+    system_prefers_dark,
+)
 from gui_qt.appearance.app_identity import application_icon, set_windows_app_id
 from gui_qt.appearance.icon_provider import set_tabler_button_icon
 from gui_qt.appearance.theme_helpers import (
@@ -15623,7 +15628,7 @@ class MainWindow(QMainWindow):
         self._set_theme_preference(preference, persist=False)
 
     def _on_system_color_scheme_changed(self, _scheme: object) -> None:
-        if self._theme_preference != THEME_SYSTEM:
+        if is_syncing_color_scheme() or self._theme_preference != THEME_SYSTEM:
             return
         self._apply_theme()
 

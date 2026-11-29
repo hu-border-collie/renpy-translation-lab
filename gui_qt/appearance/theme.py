@@ -13,25 +13,54 @@ from gui_qt.appearance.theme_helpers import (
     DEFAULT_THEME_PREFERENCE,
     THEME_DARK,
     THEME_LIGHT,
+    THEME_SYSTEM,
     clear_stylesheet_cache,
     load_theme_stylesheet,
+    normalize_theme_preference,
     resolve_effective_theme,
 )
 from gui_qt.appearance.theme_tokens import tokens_for_theme
 
 _FONT_CACHE: dict[str, GuiFontFamilies] = {}
 _CURRENT_EFFECTIVE_THEME: str | None = None
+_SYNCING_COLOR_SCHEME: bool = False
+_REQUESTED_COLOR_SCHEME_OVERRIDE: Qt.ColorScheme | None = None
 _RGB_FUNC_RE = re.compile(
     r"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$"
 )
 
 
+def is_syncing_color_scheme() -> bool:
+    """Return True while ``apply_theme`` is updating Qt's color scheme."""
+    return _SYNCING_COLOR_SCHEME
+
+
+def _set_app_color_scheme(app: QApplication, scheme: Qt.ColorScheme) -> None:
+    """Sync the application color scheme for native titlebar without re-entry."""
+    global _SYNCING_COLOR_SCHEME, _REQUESTED_COLOR_SCHEME_OVERRIDE
+    hints = app.styleHints()
+    if hints is None or not hasattr(hints, "setColorScheme"):
+        return
+    if _REQUESTED_COLOR_SCHEME_OVERRIDE == scheme:
+        return
+    _SYNCING_COLOR_SCHEME = True
+    try:
+        hints.setColorScheme(scheme)
+        _REQUESTED_COLOR_SCHEME_OVERRIDE = scheme
+    finally:
+        _SYNCING_COLOR_SCHEME = False
+
+
 def clear_theme_caches() -> None:
     """Reset module-level caches; primarily intended for test isolation."""
-    global _CURRENT_EFFECTIVE_THEME
+    global _CURRENT_EFFECTIVE_THEME, _REQUESTED_COLOR_SCHEME_OVERRIDE
     clear_stylesheet_cache()
     _FONT_CACHE.clear()
     _CURRENT_EFFECTIVE_THEME = None
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        _set_app_color_scheme(app, Qt.ColorScheme.Unknown)
+    _REQUESTED_COLOR_SCHEME_OVERRIDE = None
 
 
 def system_prefers_dark(app: QApplication) -> bool | None:
@@ -110,10 +139,19 @@ def qcolor_from_token(value: str) -> QColor:
 
 def apply_theme(app: QApplication, resources_dir: Path, preference: str) -> str:
     global _CURRENT_EFFECTIVE_THEME
-    effective = resolve_effective_theme(
-        preference,
-        system_is_dark=system_prefers_dark(app),
-    )
+    normalized = normalize_theme_preference(preference)
+    if normalized == THEME_SYSTEM:
+        _set_app_color_scheme(app, Qt.ColorScheme.Unknown)
+        effective = resolve_effective_theme(
+            normalized,
+            system_is_dark=system_prefers_dark(app),
+        )
+    elif normalized == THEME_DARK:
+        _set_app_color_scheme(app, Qt.ColorScheme.Dark)
+        effective = THEME_DARK
+    else:
+        _set_app_color_scheme(app, Qt.ColorScheme.Light)
+        effective = THEME_LIGHT
     _CURRENT_EFFECTIVE_THEME = effective
     stylesheet = load_theme_stylesheet(resources_dir, effective)
     font_stylesheet = build_font_stylesheet(cached_gui_fonts(resources_dir))

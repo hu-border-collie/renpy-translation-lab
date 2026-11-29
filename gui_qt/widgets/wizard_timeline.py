@@ -146,7 +146,8 @@ class WizardTimeline(QWidget):
         color_waiting_glow = QColor(tokens["timeline_waiting"])
         color_waiting_glow.setAlpha(glow_alpha)
         color_waiting_text = QColor(tokens["timeline_waiting_fg"])
-        color_on_node = QColor(tokens["fg_on_accent"])
+        color_on_accent = QColor(tokens["fg_on_accent"])
+        color_on_semantic = QColor(tokens["fg_on_semantic"])
 
         def get_step_state(idx: int) -> str:
             return resolve_timeline_step_state(idx, current_idx, self.status)
@@ -204,22 +205,22 @@ class WizardTimeline(QWidget):
                 bg_color = color_success
                 border_color = color_success
                 text_color = color_success_text
-                num_color = color_on_node
+                num_color = color_on_semantic
             elif state == "running":
                 bg_color = color_active
                 border_color = color_active
                 text_color = color_active_text
-                num_color = color_on_node
+                num_color = color_on_accent
             elif state in {"waiting", "warning"}:
                 bg_color = color_waiting
                 border_color = color_waiting
                 text_color = color_waiting_text
-                num_color = color_on_node
+                num_color = color_on_semantic
             elif state == "failed":
                 bg_color = color_failed
                 border_color = color_failed
                 text_color = color_failed_text
-                num_color = color_on_node
+                num_color = color_on_semantic
             else:
                 bg_color = color_pending_bg
                 border_color = color_pending_border

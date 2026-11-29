@@ -69,6 +69,8 @@ class GuiFontHelpersTests(unittest.TestCase):
             )
         )
         self.assertIn("HarmonyOS Sans SC", stylesheet)
+        self.assertIn("Segoe UI Variable Text", stylesheet)
+        self.assertIn("Microsoft YaHei UI", stylesheet)
         self.assertIn("LXGW WenKai Mono GB", stylesheet)
         self.assertIn("QTextEdit#log_view", stylesheet)
         self.assertNotIn("QTextEdit#workbench_log_view", stylesheet)

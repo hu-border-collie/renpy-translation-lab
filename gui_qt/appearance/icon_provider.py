@@ -15,8 +15,8 @@ _ICON_SUBDIR = Path("icons") / "tabler"
 _ROLE_COLORS = {
     "default": ("fg_secondary_btn", "fg_button_disabled"),
     "on_accent": ("fg_on_accent", "fg_button_disabled"),
-    "danger": ("fg_on_accent", "fg_danger_disabled"),
-    "success": ("fg_on_accent", "fg_success_disabled"),
+    "danger": ("fg_on_semantic", "fg_danger_disabled"),
+    "success": ("fg_on_semantic", "fg_success_disabled"),
 }
 
 
