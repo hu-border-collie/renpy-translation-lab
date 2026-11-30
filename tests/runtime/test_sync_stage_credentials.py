@@ -50,31 +50,27 @@ class SyncStageCredentialTests(unittest.TestCase):
                 ):
                     batch.dispatch_command(parser, parser.parse_args([command, '--skip-prepare']))
 
-    def test_gemini_embedding_bootstrap_requires_key_before_entering_store(self):
-        """Compatibility guard for the existing Gemini credential requirement."""
+    def test_gemini_source_index_bootstrap_requires_key_before_entering_store(self):
+        """The source index entrypoint keeps its eager Gemini credential check."""
         parser = batch.build_arg_parser()
-        for command, entrypoint in (
-            ('bootstrap-rag', 'bootstrap_rag_store'),
-            ('bootstrap-source-index', 'bootstrap_source_index'),
-        ):
-            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
-                keys = Path(tmp) / 'api_keys.json'
-                keys.write_text('{"api_keys": []}', encoding='utf-8')
-                with (
-                    runtime.runtime_config_scope(runtime.default_runtime_config()),
-                    mock.patch.dict(os.environ, {}, clear=True),
-                    mock.patch.object(runtime, 'CONFIG_FILE', str(keys)),
-                    mock.patch.object(batch, 'initialize_batch_logging'),
-                    mock.patch.object(runtime, 'load_translator_settings'),
-                    mock.patch.object(runtime, 'load_glossary'),
-                    mock.patch.object(batch, 'load_batch_settings'),
-                    mock.patch.object(batch, 'current_batch_embedding_settings', return_value=SimpleNamespace(backend='gemini')),
-                    mock.patch.object(batch, entrypoint) as bootstrap,
-                    contextlib.redirect_stdout(io.StringIO()),
-                    self.assertRaises(SystemExit),
-                ):
-                    batch.dispatch_command(parser, parser.parse_args([command, '--skip-prepare']))
-                bootstrap.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = Path(tmp) / 'api_keys.json'
+            keys.write_text('{"api_keys": []}', encoding='utf-8')
+            with (
+                runtime.runtime_config_scope(runtime.default_runtime_config()),
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(runtime, 'CONFIG_FILE', str(keys)),
+                mock.patch.object(batch, 'initialize_batch_logging'),
+                mock.patch.object(runtime, 'load_translator_settings'),
+                mock.patch.object(runtime, 'load_glossary'),
+                mock.patch.object(batch, 'load_batch_settings'),
+                mock.patch.object(batch, 'current_batch_embedding_settings', return_value=SimpleNamespace(backend='gemini')),
+                mock.patch.object(batch, 'bootstrap_source_index') as bootstrap,
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(SystemExit, 'No API keys available'),
+            ):
+                batch.dispatch_command(parser, parser.parse_args(['bootstrap-source-index', '--skip-prepare']))
+            bootstrap.assert_not_called()
 
     def test_sync_stages_reach_provider_dispatch_without_gemini_credentials(self):
         cases = (

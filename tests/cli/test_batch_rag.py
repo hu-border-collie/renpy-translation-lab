@@ -763,7 +763,27 @@ with (_renpy_history_bootstrap(root), mock.patch.object(batch.legacy, 'API_KEYS'
             self.assertEqual(published.count_history(), 33)
             self.assertFalse(list(checkpoint_root.glob('*.json')))
 
-    def test_bootstrap_rag_replays_saved_receipts_after_exit_before_validation(self):
+    def test_bootstrap_rag_requires_gemini_key_before_new_dispatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tl').mkdir()
+            (root / 'tl' / 'script.rpy').write_text(
+                'old "Fixture source"\nnew "Fixture translation"\n', encoding='utf-8',
+            )
+            parser = batch_mod.build_arg_parser()
+            with (
+                _renpy_history_bootstrap(root),
+                mock.patch.object(batch_mod, 'create_batch_client') as client,
+                redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(SystemExit, 'No API keys available'),
+            ):
+                batch_mod.dispatch_command(parser, parser.parse_args(['bootstrap-rag', '--skip-prepare']))
+            client.assert_not_called()
+            checkpoint_root = root / 'rag' / '.batch-rag-checkpoints'
+            self.assertFalse(list(checkpoint_root.glob('*.json')))
+            self.assertEqual(rag_memory.JsonRagStore(root / 'rag').count_history(), 0)
+
+    def test_bootstrap_rag_replays_saved_receipts_without_credentials(self):
         for valid in (True, False):
             with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
