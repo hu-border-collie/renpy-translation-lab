@@ -59,7 +59,11 @@
 
 **离线请求预览。** `engine_adapters.sugarcube_requests.build_sugarcube_request_preview()` 接受项目快照、候选清单和已审阅 ID，从源结构返回目标组、触发选项、分支路径及只读引用。同一条件组的分支各有可区分的静态目的地时拆为场景，短小措辞差分保持同组。对 `link → replace → include` 识别本页字面 ID 选择器、直接引用和同一点击中的可确认字面赋值。只展开一层静态引用，循环、动态目标和未展开的下层引用记录在预览中。
 
-**仓库回归。** 原创短事件和多场景枢纽夹具覆盖选项与对应后果同组、独立场景拆分、共享目标只安排一次和同场差分对照。短事件替换 passage 名、变量名并增加选项后复测。回归还覆盖按条数与字符拆分、只读引用裁剪、单分支重试和占位译文往返。`retry_sugarcube_request()` 从已有预览收窄目标 ID，并复用原始上下文。正式 TranslationPlan、模型 token 预算和耐久恢复在下一阶段接入。
+**仓库回归。** 原创短事件和多场景枢纽夹具覆盖选项与对应后果同组、独立场景拆分、共享目标只安排一次和同场差分对照。短事件替换 passage 名、变量名并增加选项后复测。回归还覆盖按条数与字符拆分、只读引用裁剪、单分支重试和占位译文往返。`retry_sugarcube_request()` 从已有预览收窄目标 ID，并复用原始上下文。
+
+**耐久 Sync 核心。** `SugarCubeSync.build_plan()` 将审阅后的场景请求、目标顺序、分支和只读引用冻结到正式 `TranslationPlan` 和请求记录。调用方提供模型上下文窗口和单请求最大输出 token。规划按字符近似计算输入及响应 schema 的开销，并为生成预留完整输出上限；输出格式和原文长度用于估计每组目标所需空间。预算不足时裁剪只读参考或沿动作与分支边界拆分，单条仍超限则在发请求前报错。实际 token 消耗由模型侧计量。 [实现](../../execution/sugarcube_sync.py)
+
+**模拟模型验收。** 短事件夹具把共享结算中的一条译文故意漏掉占位符，已通过结构校验的条目随结果入库。定点重试保留父请求的分支和引用，仅收窄返回 ID。退避后重新打开运行目录，续跑直接读取冻结请求。完整结果经校验后可生成内存 HTML 预览，源文件变化会阻止续跑和预览。 [回归用例](../../tests/execution/test_sugarcube_sync.py)
 
 | 试点顺序 | 请求与提取工作 | 通过条件 |
 | --- | --- | --- |
@@ -78,7 +82,7 @@
 ### 3. CLI 与 GUI 的耐久 Sync 接入
 
 - 项目设置接受原始 HTML 和独立输出路径，`doctor` 报告格式、版本、覆盖、输入及输出状态。CLI 与 GUI 使用同一项目配置、引擎能力和覆盖报告。同步更新配置示例、设置 schema、用户文案、CLI 帮助和工作流文档。 [项目配置](../../engine_adapters/project_config.py)
-- 让 TranslationPlan 接受 SugarCube 的 occurrence 和结构规则，按[翻译请求的页面边界](#翻译请求的页面边界)生成请求。复用耐久 Sync 的计划、请求检查点和恢复状态，接入 `sync-start → check → 审阅绑定预览 → apply`。待恢复、过期或结构不一致的成果沿用写回门禁。 [TranslationPlan](../../quality_review/translation_plan.py) · [耐久 Sync 流程](../sync_workflow.md)
+- 将已验证的 SugarCube 计划与耐久 Sync 核心接入 `sync-start → check → 审阅绑定预览 → apply`。绑定正式检查与预览成果，待恢复、过期或结构不一致的成果沿用写回门禁。 [TranslationPlan](../../quality_review/translation_plan.py) · [耐久 Sync 流程](../sync_workflow.md)
 - `apply` 复核源 HTML、结果、预览和目标状态，只在当前检查允许时生成译版。输出使用原子落盘。重复操作复核既有成果，目标被外部修改、与输入指向同一文件或超出核准输出路径时触发阻断。首个产品切片以耐久 Sync 验收，Gemini Batch 和高级预处理根据首轮覆盖数据后续评估。
 
 ## 首版验收条件

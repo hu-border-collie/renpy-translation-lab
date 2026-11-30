@@ -83,6 +83,8 @@
 - `execution/mv_sync.py`：MV 完整材料审计、独立 review 绑定、耐久 Sync 源／目标身份、
   occurrence 到共享结果与 schema 2 plan 的桥接；产品回归见 `tests/execution/test_mv_durable_sync.py`，
   操作与真实验收边界见 [MV Sync](rpgmaker_mv_sync.md)。
+- `execution/sugarcube_sync.py`：将 SugarCube 场景预览冻结为 TranslationPlan 和耐久 Sync 请求，
+  从父请求派生定点重试并校验内存 HTML 预览。模拟模型回归见 `tests/execution/test_sugarcube_sync.py`。
 - `execution/mv_batch.py`：将同一 MV occurrence 接入 Batch job，保留完整材料身份；共享 JSON plan／writer，
   同事务保存写回凭据，限定前序拆包的已检查输出，并恢复写后进度／导航。
   离线 Provider、控制码／镜像、补译、拆包、漂移和事务回归见 `tests/execution/test_mv_batch.py`。
