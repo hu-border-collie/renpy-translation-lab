@@ -154,11 +154,18 @@ python gemini_translate_batch.py apply <RUN> --output json --strict-exit-codes
 写回状态独立保存，重复执行仍使用原先绑定的检查预览。恢复会覆盖写回后尚未开始
 embedding 的文件，并复用匹配的向量及已保存的批次响应。供应商返回的向量字段和可用用量会在校验前写入本地检查点。
 匹配的响应可离线重放。校验失败的批次会保留回执，该文件的更新仍待恢复，向量不会进入正式历史库。
-若进程在保存响应前退出，下一次更新可能再次调用供应商。
 
-如果确需重新请求，先确认可能重复计费，再在相关任务停止后将日志指明的 `.receipt.json` 文件移出历史库下的 `.sync-rag-checkpoints` 目录。执行同一条 `apply <RUN>` 时，其他批次的检查点可继续复用。
+耐久 Sync 的历史库更新在派发前保存批次记录。已派发但未保存响应时，该批次的结果为未知。重新执行 `apply <RUN>` 会报告结果未知，已写回的脚本保持原样。确认可能重复计费后，将日志所列令牌或 JSON 的 `result.apply.rag_recovery.confirmation_token` 传给同一运行：
 
-JSON 结果中的 `apply.rag_recovery` 给出待恢复的文件数 `pending_files` 和本次从检查点恢复的向量数 `resumed_embeddings`。
+```powershell
+python gemini_translate_batch.py apply <RUN> --retry-unknown-rag <CONFIRMATION_TOKEN> --output json --strict-exit-codes
+```
+
+一次确认仅允许重试当前匹配的批次。再次派发但仍无响应时会生成新令牌；旧令牌返回 `SYNC_RAG_RETRY_CONFIRMATION_STALE`。如果还有未派发的其他批次，之后可用普通 `apply <RUN>` 继续。历史库仍有结果未知的批次时，JSON 保留脚本的写回状态，`--strict-exit-codes` 返回 `3`。
+
+若已有回执但响应校验失败，确需重新请求时，先确认可能重复计费，再在相关任务停止后将日志指明的 `.receipt.json` 文件移出历史库下的 `.sync-rag-checkpoints` 目录。执行同一条 `apply <RUN>` 时，其他批次的检查点可继续复用。
+
+JSON 结果中的 `result.apply.rag_recovery` 给出待恢复的文件数 `pending_files`、本次从检查点恢复的向量数 `resumed_embeddings`，有结果未知批次时还给出 `unknown_batches` 及第一个待确认批次的令牌。
 如果在恢复前重新执行 `check <RUN>`，已完整写回的任务会保留原预览。JSON 中的
 `check.history_recovery_pending=true` 和 `next_action=apply` 指示可以继续恢复；
 此时写回门禁为 `deny`，严格退出码为 `3`。后续 `apply <RUN>` 会复核原检查绑定和

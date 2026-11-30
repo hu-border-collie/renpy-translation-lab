@@ -15342,6 +15342,15 @@ class MainWindow(QMainWindow):
         ):
             update = workflow.confirm_query_retry()
         if (
+            is_sync_translation_workflow and workflow.rag_confirmation_token
+            and not self.runner.stop_requested
+            and message_box_question(
+                self, DURABLE_SYNC_RUN_COPY["rag_retry_title"], DURABLE_SYNC_RUN_COPY["rag_retry_message"],
+                yes_text=DURABLE_SYNC_RUN_COPY["rag_retry_confirm"], no_text="取消", default="no",
+            ) == "yes"
+        ):
+            update = workflow.confirm_rag_retry()
+        if (
             self._uses_revision_writeback() and exit_code == -1
             and self.runner.stop_requested and update.status == "failed"
         ):
@@ -15400,6 +15409,8 @@ class MainWindow(QMainWindow):
                         )
                 elif step_key == "apply" and update.status == "done":
                     self.sync_translation_page.clear_preview()
+                elif step_key == "apply" and workflow.history_recovery_pending:
+                    self.sync_translation_page.set_durable_preview(workflow.run_id, history_recovery_pending=True)
 
         if restore_latest_manifest_path and not update.should_continue:
             try:

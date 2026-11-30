@@ -11,7 +11,7 @@ or public diagnostics.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from typing import Any
 
@@ -19,6 +19,7 @@ from context_engine.embedding_adapters import (
     GeminiEmbeddingAdapter,
     OpenAICompatibleEmbeddingAdapter,
     build_provider_identity,
+    resolve_openai_compatible_endpoint,
 )
 from context_engine.embedding_backend import (
     EmbeddingBackendError,
@@ -143,6 +144,19 @@ class EmbeddingRuntimeSettings:
 
     def query_identity(self) -> EmbeddingIdentity:
         return self.identity(EmbeddingTaskType.QUERY)
+
+    def request_identity(self, task_type: EmbeddingTaskType) -> EmbeddingIdentity:
+        """Resolve the live adapter's request identity without creating a client.
+
+        Keep the configured identity for persisted stores. LiteLLM's official
+        default endpoint is pinned by the adapter before a request is sent.
+        """
+        if self.backend == BACKEND_GEMINI:
+            return self.identity(task_type)
+        provider, endpoint = resolve_openai_compatible_endpoint(
+            provider=self.provider, endpoint=self.endpoint, transport_kind='litellm',
+        )
+        return replace(self, provider=provider, endpoint=endpoint).identity(task_type)
 
     def public_dict(self) -> dict[str, object]:
         """Credential-safe identity for doctor, GUI, and manifests."""

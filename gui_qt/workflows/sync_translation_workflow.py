@@ -213,6 +213,8 @@ class SyncTranslationWorkflow:
         self._exclude_unknown = bool(exclude_unknown)
         self.query_confirmation_token = ""
         self._query_retry_token = ""
+        self.rag_confirmation_token = ""
+        self._rag_retry_token = ""
         self._pending_steps = list(pending_steps)
 
     # -- constructors -------------------------------------------------
@@ -311,6 +313,8 @@ class SyncTranslationWorkflow:
             args = ["check", self.run_id]
         elif key == "apply":
             args = ["apply", self.run_id]
+            if self._rag_retry_token:
+                args.extend(["--retry-unknown-rag", self._rag_retry_token])
         else:  # pragma: no cover - constructors own the step vocabulary
             raise ValueError(f"Unknown durable Sync step: {key}")
         return machine_output_args(args)
@@ -326,6 +330,9 @@ class SyncTranslationWorkflow:
                 facts=[],
             )
         key = self._pending_steps.pop(0)
+        if key == "apply":
+            self._rag_retry_token = ""
+            self.rag_confirmation_token = ""
         envelope = parse_machine_envelope(output)
         if envelope is None:
             return self._interrupted_update(key, exit_code, output)
@@ -411,6 +418,22 @@ class SyncTranslationWorkflow:
             facts=[],
             should_continue=True,
             timeline_step_key="sync-start",
+        )
+
+    def confirm_rag_retry(self) -> WorkflowUpdate:
+        """Queue only the history batch covered by the user's confirmation."""
+        if not self.rag_confirmation_token:
+            raise ValueError("No history retry is pending.")
+        self._rag_retry_token = self.rag_confirmation_token
+        self.rag_confirmation_token = ""
+        self._pending_steps.append("apply")
+        return WorkflowUpdate(
+            status="running",
+            heading=DURABLE_SYNC_RUN_COPY["rag_recovery_running"],
+            message=DURABLE_SYNC_RUN_COPY["rag_recovery_running_message"],
+            facts=[],
+            should_continue=True,
+            timeline_step_key="apply",
         )
 
     def _record_snapshot(self, envelope: Mapping[str, Any]) -> dict[str, Any]:
@@ -686,13 +709,20 @@ class SyncTranslationWorkflow:
             else DURABLE_SYNC_RUN_COPY["applied_message"]
         )
         self.preview_ready = False
-        if int(rag_recovery.get("pending_files") or 0) > 0:
+        if _as_int(rag_recovery.get("pending_files")) > 0:
+            message_key = "rag_recovery_message" if self.history_recovery_pending else "rag_pending_message"
+            self.history_recovery_pending = True
+            unknown = _as_int(rag_recovery.get("unknown_batches"))
+            if unknown:
+                token = rag_recovery.get("confirmation_token")
+                if isinstance(token, str) and re.fullmatch(r"[0-9a-f]{64}", token):
+                    self.rag_confirmation_token = token
+                facts.append(DURABLE_SYNC_RUN_COPY["rag_unknown_fact"].format(count=unknown))
+                message_key = "rag_unknown_message"
             return WorkflowUpdate(
                 status="warning",
                 heading=DURABLE_SYNC_RUN_COPY["rag_pending_heading"],
-                message=DURABLE_SYNC_RUN_COPY[
-                    "rag_recovery_message" if self.history_recovery_pending else "rag_pending_message"
-                ],
+                message=DURABLE_SYNC_RUN_COPY[message_key],
                 facts=facts,
             )
         return WorkflowUpdate(

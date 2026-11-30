@@ -134,7 +134,7 @@ def build_provider_identity(
     return f"{provider_id}@sha256:{digest}"
 
 
-def _resolve_openai_compatible_endpoint(
+def resolve_openai_compatible_endpoint(
     *,
     provider: str,
     endpoint: str | None,
@@ -446,7 +446,7 @@ class OpenAICompatibleEmbeddingAdapter:
             raise EmbeddingContractError("transport must be callable")
         if transport_kind not in {"litellm", "openai_client"}:
             raise EmbeddingContractError("transport_kind must be litellm or openai_client")
-        provider_id, resolved_endpoint = _resolve_openai_compatible_endpoint(
+        provider_id, resolved_endpoint = resolve_openai_compatible_endpoint(
             provider=provider,
             endpoint=endpoint,
             transport_kind=transport_kind,
