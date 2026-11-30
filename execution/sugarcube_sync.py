@@ -151,6 +151,8 @@ class SugarCubeSync:
         project: ProjectDiscovery,
         inventory: CandidateInventory,
         approved_ids: Sequence[str],
+        *,
+        material_identity: Mapping[str, Any] | None = None,
     ):
         self.adapter = adapter
         self.project = project
@@ -166,6 +168,7 @@ class SugarCubeSync:
             project_identity_digest=project.project_snapshot_fingerprint,
             source_snapshot_fingerprint=project.source_fingerprint,
             file_digests={doc.file_rel_path: doc.sha256 for doc in project.source_documents},
+            material_identity=dict(material_identity or {}),
         ).to_dict()
 
     def build_plan(
@@ -299,6 +302,10 @@ class SugarCubeSync:
         self,
         root_dir: str | Path,
         generate_once: Callable[[Mapping[str, Any], float], Mapping[str, Any]],
+        *,
+        model_profile_snapshot: Mapping[str, Any] | None = None,
+        game_root: str | Path | None = None,
+        pricing_config: Mapping[str, Any] | None = None,
     ) -> SyncRunService:
         """Use the shared durable queue with an injected single-call model transport."""
         def resolve_items(_request, expected_ids):
@@ -311,21 +318,37 @@ class SugarCubeSync:
             result = self.adapter.validate_translation(self.occurrences[item["id"]], translation)
             return result.status == "pass", next(iter(result.reason_codes), "")
 
+        def validate_reuse(item_id, translation):
+            return (item_id in self.occurrences and isinstance(translation, str)
+                    and bool(translation.strip()) and validate({"id": item_id}, translation)[0])
+
+        def freshness(store):
+            report = self._freshness(store)
+            if (report["resume_allowed"] and model_profile_snapshot is not None
+                    and store.get_plan()["plan"]["model_profile_snapshot"]
+                    != plans.redact_sensitive(model_profile_snapshot)):
+                return {**report, "resume_allowed": False, "profile": "stale",
+                        "reasons": ["model_profile_changed"]}
+            return report
+
         return SyncRunService(
             root_dir,
             backend_factory=lambda _store: ProductionSyncBackendAdapter(
                 generate_once, resolve_items, translation_validator=validate,
             ),
             derived_builder_factory=lambda _store: _derive_request,
-            freshness_reporter=self._freshness,
+            freshness_reporter=freshness,
+            game_root=game_root,
+            pricing_config=pricing_config,
+            reuse_validator=validate_reuse,
         )
 
-    def render_preview(self, store: SyncRunStore) -> bytes:
-        """Recheck a complete run against its original HTML and return preview bytes."""
+    def validated_results(self, store: SyncRunStore) -> list[ValidatedTranslation]:
+        """Return only complete, source-bound and structurally valid translations."""
         if store.get_run()["status"] != RunStatus.COMPLETED.value:
             raise ValueError("sugarcube.sync.run_incomplete")
         self._check_plan_scope(store)
-        live = self._live_documents()
+        self._live_documents()
         if store.verify_integrity():
             raise ValueError("sugarcube.sync.run_integrity")
         results = {item["item_id"]: item for item in store.list_item_results()}
@@ -337,7 +360,6 @@ class SugarCubeSync:
             translation = json.loads(row["translation_payload_json"])
             if (
                 not isinstance(translation, str) or not translation.strip()
-                or not row["winner_attempt_id"]
                 or payload_sha256(translation) != row["translation_digest"]
             ):
                 raise ValueError("sugarcube.sync.invalid_result")
@@ -345,4 +367,9 @@ class SugarCubeSync:
             if validation.status != "pass":
                 raise ValueError("sugarcube.sync.invalid_result")
             validated.append(ValidatedTranslation(occurrence, translation, validation))
-        return self.adapter.render_html(self.project, validated, live)
+        return validated
+
+    def render_preview(self, store: SyncRunStore) -> bytes:
+        """Recheck a complete run against its original HTML and return preview bytes."""
+        validated = self.validated_results(store)
+        return self.adapter.render_html(self.project, validated, self._live_documents())

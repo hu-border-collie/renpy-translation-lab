@@ -191,6 +191,20 @@ class DurableSyncPageWidgetTests(unittest.TestCase):
         self.assertEqual(self.page.preview_run_id(), "")
         self.assertFalse(self.page.apply_btn.isEnabled())
 
+    def test_html_preview_uses_the_checked_cli_artifact(self) -> None:
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as folder:
+            preview = Path(folder) / "preview.html"
+            preview.write_text("<html></html>", encoding="utf-8")
+            self.page.set_durable_preview(RUN_ID, preview_html=str(preview))
+            self.assertFalse(self.page.html_preview_link.isHidden())
+            with mock.patch("gui_qt.workbench.sync_translation_page.QDesktopServices.openUrl") as open_url:
+                self.page.html_preview_link.linkActivated.emit("preview")
+            self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), preview)
+            self.page.clear_preview()
+            self.assertTrue(self.page.html_preview_link.isHidden())
+
     def test_run_status_renders_public_snapshot(self) -> None:
         self.page.set_run_snapshot(snapshot(status="running"))
 
@@ -474,11 +488,13 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                         "writeback_gate": {"decision": "allow"},
                     }
                 },
+                artifacts={"preview_html": "C:/runs/run1/sugarcube_preview.html"},
             )
         )
 
         self.assertEqual(page.preview_run_id(), RUN_ID)
         self.assertTrue(page.apply_btn.isEnabled())
+        self.assertFalse(page.html_preview_link.isHidden())
         self.assertFalse(self.window.kill_btn.isEnabled())
         self.assertIn("运行 ID", page.status_section.facts_label.text())
 

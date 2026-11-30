@@ -3621,6 +3621,8 @@ def _build_live_coverage_snapshot():
     try:
         if legacy.current_project_engine() == 'rpgmaker_mv':
             return legacy.current_mv_sync_snapshot(require_review=False)
+        if legacy.current_project_engine() == 'sugarcube':
+            return _sugarcube_snapshot(require_review=False)
         return build_translation_snapshot(
             RenPyAdapter(legacy_module=legacy),
             ProjectDiscoveryRequest(
@@ -13891,6 +13893,17 @@ _DURABLE_HISTORY_RECOVERY_ARTIFACT = 'history_recovery_preview'
 
 def check_durable_sync_results(store):
     with _durable_sync_writeback_lock(store):
+        if _is_sugarcube_run(store):
+            from execution.sugarcube_product import check_run
+            checked = check_run(store, _sugarcube_snapshot, quality_policy=BATCH_QUALITY_POLICY,
+                                glossary_file=legacy.GLOSSARY_FILE)
+            summary = checked['last_check_summary']
+            print(f"SugarCube check: {summary['check_status']}")
+            if summary['writeback_gate']['reason']:
+                print(summary['writeback_gate']['reason'])
+            if checked.get('preview_html'):
+                print(f"SugarCube HTML preview: {checked['preview_html']}")
+            return checked
         previous = store.get_artifact(kind='preview_manifest')
         recovery = store.get_artifact(kind=_DURABLE_HISTORY_RECOVERY_ARTIFACT)
         if previous is not None:
@@ -14066,6 +14079,14 @@ def apply_durable_sync_results(store, *, retry_rag_token=''):
             code_name='SYNC_RAG_RETRY_CONFIRMATION_STALE', suggested_action='refresh_sync_rag_recovery',
         )
     with _durable_sync_writeback_lock(store):
+        if _is_sugarcube_run(store):
+            from execution.sugarcube_product import apply_run
+            if retry_rag_token:
+                raise ValueError('SugarCube apply does not use RAG recovery.')
+            applied = apply_run(store, _sugarcube_snapshot, quality_policy=BATCH_QUALITY_POLICY,
+                                glossary_file=legacy.GLOSSARY_FILE)
+            print(f"SugarCube HTML: {applied['applied_files'][0]}")
+            return applied
         _verify_durable_sync_run_for_apply(store)
         preview = _verified_store_artifact(store, 'preview_manifest')
         history_recovery_only = store.get_artifact(kind=_DURABLE_HISTORY_RECOVERY_ARTIFACT) is not None
@@ -14090,6 +14111,11 @@ def check_results(target=None):
     durable_store = _resolve_durable_sync_store(target)
     if durable_store is not None:
         return check_durable_sync_results(durable_store)
+    if legacy.current_project_engine() == 'sugarcube':
+        raise cli_contract.MachineContractError(
+            'SugarCube check requires a durable Sync run ID or directory.',
+            code_name='DURABLE_SYNC_CHECK_REQUIRES_RUN', suggested_action='pass_durable_sync_run_id',
+        )
     manifest = load_manifest(target)
     if external_translation_work.is_work_manifest(manifest):
         return external_translation_work.check_work(manifest['_manifest_path'])
@@ -15482,6 +15508,11 @@ def apply_results(target=None, force=False, export_only=None, export_dir=None, *
         # Durable Sync always applies through its bound preview.  ``force``
         # intentionally cannot bypass check/source/artifact predicates.
         return apply_durable_sync_results(durable_store, retry_rag_token=retry_rag_token)
+    if legacy.current_project_engine() == 'sugarcube':
+        raise cli_contract.MachineContractError(
+            'SugarCube apply requires a durable Sync run ID or directory.',
+            code_name='DURABLE_SYNC_APPLY_REQUIRES_RUN', suggested_action='pass_durable_sync_run_id',
+        )
     if retry_rag_token:
         raise cli_contract.MachineContractError(
             '--retry-unknown-rag requires a Ren\'Py Durable Sync run ID or directory.',
@@ -21355,6 +21386,8 @@ def collect_doctor_report():
         }
     if legacy.current_project_engine() == 'rpgmaker_mv':
         return collect_mv_doctor_report()
+    if legacy.current_project_engine() == 'sugarcube':
+        return _collect_sugarcube_doctor()
     source_game_dir = legacy._guess_source_game_dir()
     template_info = legacy.get_prepare_template_command_info(source_game_dir)
     can_generate_template = bool(template_info.get('available'))
@@ -21725,6 +21758,22 @@ def finalize_doctor_actionable_signals(report):
 def print_doctor_report(report):
     mode = report.get('mode')
     unsupported_mv_operations = (report.get('engine_status') or {}).get('unsupported_operations') or []
+    if mode == 'sugarcube_html':
+        print('Doctor report:')
+        print(f"- Engine: SugarCube ({report['engine_status']['status']})")
+        for key, value in report['sugarcube'].items():
+            if value is not None:
+                print(f"- {key}: {value}")
+        coverage = report.get('coverage') or {}
+        if coverage:
+            print(f"- Coverage: {coverage['status']}")
+            print(f"- Coverage review: {coverage['review_status']}")
+            for category, count in sorted(coverage['classification_counts'].items()):
+                if count:
+                    print(f"  - {category}: {count}")
+        for issue in report['engine_status']['issues']:
+            print(f"- {issue['message']}")
+        return
     if mode == 'mv_setup_required':
         print('Doctor report:')
         print(f"- Base dir: {report['base_dir']}")
@@ -23057,7 +23106,7 @@ def build_arg_parser():
 
     sync_start_parser = subparsers.add_parser(
         'sync-start',
-        help='Start a durable synchronous translation run from the current project.',
+        help='Start a durable Sync run for the current Ren\'Py, RPG Maker MV or SugarCube project.',
         epilog=(
             'Ren\'Py replays saved query responses with the same startup arguments. '
             'After SYNC_PLAN_QUERY_INVALID_RESPONSE, a new --client-token starts fresh '
@@ -23370,7 +23419,8 @@ def build_arg_parser():
             'and a merge-retry next action when a retry check allows it. For a '
             'written Durable Sync run, check preserves its preview. It reports '
             'history_recovery_pending while history updates remain, or already_applied '
-            'when post-write work is complete.'
+            'when post-write work is complete. SugarCube checks a run ID and '
+            'returns a bound HTML preview when the writeback gate allows it.'
         ),
     )
     add_machine_output_argument(check_parser)
@@ -23885,6 +23935,18 @@ def validate_machine_invocation(args):
 
 
 def _durable_sync_root_dir():
+    config = _read_translator_config_object()
+    if config.get('engine') == 'sugarcube':
+        if not isinstance(config.get('game_root'), str) or not config['game_root'].strip():
+            raise ValueError('SugarCube requires an explicit game_root.')
+        _, root, _ = legacy.resolve_configured_game_roots(
+            config, 'sugarcube', legacy.TRANSLATOR_CONFIG,
+        )
+        project_root = Path(root)
+        runs = (project_root / 'logs' / 'sync_runs').resolve()
+        if not runs.is_relative_to(project_root):
+            raise ValueError('SugarCube run logs must stay within game_root.')
+        return str(runs)
     return os.path.join(str(getattr(legacy, 'LOG_DIR', LOG_DIR)), 'sync_runs')
 
 
@@ -23904,9 +23966,125 @@ def _durable_sync_store_only_service(*, deliver_usage=False):
     )
 
 
+def _sugarcube_snapshot(*, require_review=True):
+    from engine_adapters.project_config import read_project_configuration
+    from execution.sugarcube_product import build_snapshot
+
+    config = read_project_configuration(legacy.TRANSLATOR_CONFIG)
+    return build_snapshot(config, legacy.TRANSLATOR_CONFIG,
+                          language=legacy.GENERATION_TARGET_LANGUAGE, require_review=require_review)
+
+
+def _is_sugarcube_run(store):
+    plan = store.get_plan(verify_hash=True)['plan']
+    return (plan.get('source_identity') or {}).get('engine') == 'sugarcube'
+
+
+def _collect_sugarcube_doctor():
+    info, issues = {}, []
+    count = 0
+    coverage = None
+    generation = legacy.current_generation_target_resolution()
+    if not generation.supported:
+        issues.append({'code': 'generation_target.unsupported', 'severity': 'error',
+                       'message': 'SugarCube generation currently supports Simplified Chinese.'})
+    try:
+        snapshot = _sugarcube_snapshot(require_review=False)
+        settings = snapshot.settings
+        info = {
+            'format_version': snapshot.project.catalog_provenance['format_version'],
+            'source_html': str(settings.source_html),
+            'output_html': str(settings.output_html),
+            'output_exists': settings.output_html.exists(),
+            'selected_count': len(snapshot.sync.occurrences),
+        }
+        count = info['selected_count']
+        coverage = summarize_coverage_for_doctor(snapshot, review_path=resolve_coverage_review_path())
+        if snapshot.review_error:
+            issues.append({'code': 'engine.sugarcube.scope_review_required', 'severity': 'error',
+                           'message': snapshot.review_error})
+        if not count:
+            issues.append({'code': 'engine.sugarcube.no_targets', 'severity': 'error',
+                           'message': 'No approved SugarCube translation candidates.'})
+        if settings.output_html.exists():
+            issues.append({'code': 'engine.sugarcube.output_exists', 'severity': 'error',
+                           'message': 'SugarCube output already exists; choose a new output before starting a run.'})
+    except (OSError, ValueError) as exc:
+        issues.append({'code': 'engine.sugarcube.project_invalid', 'severity': 'error',
+                       'message': str(exc)})
+    return {
+        'base_dir': legacy.BASE_DIR, 'tl_dir': legacy.TL_DIR, 'tl_exists': bool(info),
+        'mode': 'sugarcube_html', 'layout_status': 'failed' if issues else 'ready',
+        'counts': {'html_files': int(bool(info))}, 'pending_task_count': count,
+        'pending_file_count': int(count > 0), 'total_task_count': count,
+        'coverage_evidence_available': coverage is not None, 'coverage': coverage,
+        'sugarcube': info, 'can_generate_template': False, 'prepare_enabled': False,
+        'generation_target_supported': generation.supported, 'recommendations': [], 'warnings': [],
+        'engine_status': {'engine': 'sugarcube', 'status': 'blocked' if issues else 'ready',
+                          'issues': issues, 'issue_counts': {'error': len(issues)}},
+    }
+
+
+def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
+    from types import SimpleNamespace
+    from engine_adapters.sugarcube_requests import SugarCubeRequestBudget
+    from execution.sync_run_service import build_production_generate_once
+    from providers.model_routing_reader import primary_profile_override
+
+    config = _read_translator_config_object()
+    stored_profile = (resume_store.get_plan(verify_hash=True)['plan']['model_profile_snapshot']
+                      if resume_store is not None else {})
+    saved_id = stored_profile.get('id') or ''
+    profiles = (config.get('model_routing') or {}).get('profiles') or {}
+    override = saved_id if saved_id in profiles else None
+    route_context = primary_profile_override(override) if override else contextlib.nullcontext()
+    with route_context:
+        legacy.load_config(require_api_key=False)
+        legacy.load_translator_settings(persist_corrected_game_root=False)
+        legacy.require_supported_generation_target()
+        if require_provider and legacy.SYNC_BACKEND == 'gemini':
+            legacy._require_gemini_api_key()
+        snapshot = _sugarcube_snapshot(require_review=require_provider)
+        if require_provider and snapshot.settings.output_html.exists():
+            raise ValueError('SugarCube output already exists; choose a new output before starting a run.')
+        routing = legacy.freeze_translation_routing_plan()
+        route = routing.routes[model_profile.STAGE_TRANSLATION]
+        profile = model_profile.profile_for_route(routing, route).to_manifest_dict()
+        plan_build = None
+        if resume_store is None:
+            capabilities = routing.capabilities.get(route.profile_id)
+            window = (getattr(capabilities, 'context_limit_tokens', None)
+                      or getattr(capabilities, 'context_budget_tokens', None) or 32768)
+            plan_build = snapshot.sync.build_plan(
+                context_window_tokens=window,
+                max_output_tokens=min(legacy.SYNC_MAX_OUTPUT_TOKENS, max(1, window // 2)),
+                scene_budget=SugarCubeRequestBudget(legacy.MAX_ITEMS, legacy.MAX_CHARS),
+                model_profile_snapshot=profile,
+            )
+        load_batch_settings()
+        generate = build_production_generate_once(
+            routing, route, request_runtime=sync_request.runtime_dependencies(
+                timeout_seconds=SYNC_TIMEOUT_SECONDS, create_client=create_batch_client,
+            ),
+        )
+        service = snapshot.sync.service(
+            _durable_sync_root_dir(), generate, model_profile_snapshot=profile,
+            game_root=snapshot.settings.root, pricing_config=batch_cost_estimate.load_pricing_config(config),
+        )
+    return service, SimpleNamespace(plan_build=plan_build, adapter_snapshot=snapshot,
+                                    pending_jobs=[snapshot] if snapshot.sync.occurrences else [],
+                                    routing_plan=routing)
+
+
 def _durable_sync_production_service(*, require_provider, resume_store=None, query_preparation=None):
     from execution.sync_run_service import build_production_sync_run_service
 
+    if legacy.current_project_engine() == 'sugarcube':
+        if resume_store is not None and not _is_sugarcube_run(resume_store):
+            raise ValueError('The selected run is not a SugarCube run.')
+        return _prepare_sugarcube_sync(require_provider=require_provider, resume_store=resume_store)
+    if resume_store is not None and _is_sugarcube_run(resume_store):
+        raise ValueError('Select the SugarCube project that owns this run.')
     context = legacy.prepare_sync_translation_execution_context(
         require_provider=require_provider,
         persist_corrected_game_root=True,
@@ -24073,7 +24251,7 @@ def run_durable_sync_command(args):
             service = _durable_sync_store_only_service(deliver_usage=True)
         else:
             identity = store.get_plan(verify_hash=True)['plan'].get('source_identity') or {}
-            if identity.get('engine') == 'renpy':
+            if identity.get('engine') in {'renpy', 'sugarcube'}:
                 service, _context = _durable_sync_production_service(
                     require_provider=True, resume_store=store,
                 )
@@ -24804,13 +24982,18 @@ def _run_translate_preflight(args):
         defaults = dict(defaults) if isinstance(defaults, dict) else {}
         strategy = str(defaults.get('execution_strategy') or '').strip()
     mv_mode = legacy.current_project_engine() == 'rpgmaker_mv'
+    sugarcube_mode = legacy.current_project_engine() == 'sugarcube'
+    if sugarcube_mode:
+        if getattr(args, 'strategy', '') not in ('', None, 'sync'):
+            raise ValueError('SugarCube preflight supports durable Sync.')
+        strategy = 'sync'
     strategy = strategy or ('sync' if mv_mode else 'gemini_batch')
     if mv_mode and strategy == 'gemini_batch':
         from execution.mv_batch import require_supported_context
         require_supported_context(story_memory=STORY_MEMORY_ENABLED,
                                   project_analysis=PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF)
 
-    context = legacy.prepare_sync_translation_execution_context(
+    context = _prepare_sugarcube_sync(require_provider=False)[1] if sugarcube_mode else legacy.prepare_sync_translation_execution_context(
         prepare=False,
         require_provider=False,
         persist_corrected_game_root=False,
@@ -24929,6 +25112,12 @@ def _run_translate_preflight(args):
                 if (config.get('batch') or {}).get('macro_setting_file') else ''
             ),
         }
+    elif sugarcube_mode:
+        context_sources = {
+            'rag': False, 'source_index': False, 'story_memory': False,
+            'project_analysis_brief': False, 'local_context': {},
+            'macro_setting_file': '',
+        }
     else:
         context_sources = {
             'rag': bool(getattr(legacy, 'SYNC_RAG_ENABLED', False)),
@@ -24947,6 +25136,15 @@ def _run_translate_preflight(args):
         }
 
     risks = []
+    if sugarcube_mode:
+        if context.adapter_snapshot.review_error:
+            risks.append(_preflight_risk(
+                'SUGARCUBE_SCOPE_REVIEW_REQUIRED', 'error', '请先完成并导入当前 HTML 的覆盖审阅。',
+            ))
+        if context.adapter_snapshot.settings.output_html.exists():
+            risks.append(_preflight_risk(
+                'SUGARCUBE_OUTPUT_EXISTS', 'error', '译版输出路径已存在，请选择新的输出路径。',
+            ))
     if strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
         if profile.adapter != model_profile.ADAPTER_GEMINI:
             risks.append(_preflight_risk(
@@ -24975,7 +25173,8 @@ def _run_translate_preflight(args):
         risks.append(_preflight_risk(
             'CONTEXT_BUDGET_UNKNOWN',
             'warning',
-            '该模型未声明 context_budget_tokens，无法预估上下文/输出上限；'
+            '该模型未声明 context_budget_tokens。SugarCube 使用计划中的估算窗口。'
+            if sugarcube_mode else '该模型未声明 context_budget_tokens，无法预估上下文/输出上限；'
             '必要时调小 sync.chunk_size / sync.max_source_chars。',
         ))
     retrieval_enabled = any(
@@ -25008,7 +25207,7 @@ def _run_translate_preflight(args):
             'info',
             '预检不调用 embedding/检索存储；实际运行时会在首个模型请求前物化上下文。',
         ))
-    if getattr(legacy, 'PREP_ENABLED', False) and not mv_mode:
+    if getattr(legacy, 'PREP_ENABLED', False) and not (mv_mode or sugarcube_mode):
         risks.append(_preflight_risk(
             'PREPARE_PREFLIGHT_SKIPPED',
             'info',
@@ -25056,6 +25255,9 @@ def _run_translate_preflight(args):
             'provider': profile.provider,
         },
         'project': {
+            **({'engine': 'sugarcube', 'source_html': str(context.adapter_snapshot.settings.source_html),
+                'output_html': str(context.adapter_snapshot.settings.output_html),
+                'runtime_acceptance': 'unverified'} if sugarcube_mode else {}),
             **({'engine': 'rpgmaker_mv', 'source_root': context.adapter_snapshot.project.project_root,
                 'support_window_digest': context.adapter_snapshot.project.support_window_digest,
                 'runtime_acceptance': 'unverified'} if mv_mode else {}),
@@ -26476,6 +26678,8 @@ def build_machine_success_envelope(command, value, args):
                 'can_apply': False,
             }
         result['check'] = check_summary
+        if manifest.get('preview_html'):
+            artifacts['preview_html'] = manifest['preview_html']
         if check_summary.get('history_recovery_pending'):
             result['next_action'] = 'apply'
         else:

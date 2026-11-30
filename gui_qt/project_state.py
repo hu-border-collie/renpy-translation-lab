@@ -449,7 +449,7 @@ class ProjectState:
         if material and material['engine'] in {'renpy', 'rpgmaker_mv'}:
             effective = Path(material['content_root'])
             return effective, self._normalized_path_text(original) != self._normalized_path_text(effective)
-        if not material and self.load_translator_config().get('engine') == 'rpgmaker_mv':
+        if not material and self.load_translator_config().get('engine') in {'rpgmaker_mv', 'sugarcube'}:
             candidate = Path(path).expanduser()
             if not candidate.is_absolute():
                 candidate = self.config_path.parent / candidate

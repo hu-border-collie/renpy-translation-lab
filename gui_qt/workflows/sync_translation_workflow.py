@@ -208,6 +208,7 @@ class SyncTranslationWorkflow:
         self.history_recovery_pending = history_recovery_pending
         #: Path of the checked manifest that bound the writeable preview.
         self.check_manifest = ""
+        self.preview_html = ""
         self.operation = str(operation or "")
         self._retry_unknown = bool(retry_unknown)
         self._exclude_unknown = bool(exclude_unknown)
@@ -639,6 +640,7 @@ class SyncTranslationWorkflow:
         check_status = str(check.get("check_status") or envelope.get("status") or "")
         artifacts = _as_mapping(envelope.get("artifacts"))
         self.check_manifest = str(artifacts.get("manifest") or "").strip()
+        self.preview_html = str(artifacts.get("preview_html") or "").strip()
         facts = []
         if safety:
             facts.append(format_safety_fact(safety, prefix="结构检查"))

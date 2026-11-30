@@ -75,6 +75,7 @@ from gui_qt.user_copy import (
     SYNC_MACRO_SETTING_FILE_COPY,
     SYNC_TIMEOUT_COPY,
     MV_PROJECT_COPY,
+    SUGARCUBE_PROJECT_COPY,
 )
 
 
@@ -191,6 +192,15 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
     ),
     SettingField('mv_reviewed_history_file', ('rpgmaker_mv', 'reviewed_history_file'), MV_PROJECT_COPY['history_label'],
                  MV_PROJECT_COPY['history_description'], 'str', '', '项目与资源', allow_empty=True),
+    SettingField('sugarcube_source_html', ('sugarcube', 'source_html'),
+                 SUGARCUBE_PROJECT_COPY['source_label'], SUGARCUBE_PROJECT_COPY['source_description'],
+                 'str', '', '项目与资源', allow_empty=True),
+    SettingField('sugarcube_output_html', ('sugarcube', 'output_html'),
+                 SUGARCUBE_PROJECT_COPY['output_label'], SUGARCUBE_PROJECT_COPY['output_description'],
+                 'str', '', '项目与资源', allow_empty=True),
+    SettingField('sugarcube_candidate_ids', ('sugarcube', 'candidate_ids'),
+                 SUGARCUBE_PROJECT_COPY['scope_label'], SUGARCUBE_PROJECT_COPY['scope_description'],
+                 'list', [], '项目与资源', allow_empty=True),
     SettingField(
         "catalog_gemini_models",
         ("model_catalog", "gemini"),
@@ -1563,8 +1573,12 @@ def _existing_raw_accepted_by_runtime(
         "mv_support_window_file",
         "mv_occurrence_scope_file",
         "mv_reviewed_history_file",
+        "sugarcube_source_html",
+        "sugarcube_output_html",
     }:
         return isinstance(raw, str)
+    if field.key == "sugarcube_candidate_ids":
+        return isinstance(raw, list) and all(isinstance(item, str) for item in raw)
     if field.key == "batch_non_chinese_extra_static_paths":
         return isinstance(raw, list) and all(isinstance(item, str) for item in raw)
     if field.kind == "path_list":

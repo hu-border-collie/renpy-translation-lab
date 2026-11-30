@@ -83,6 +83,8 @@ python scripts/download_gui_fonts.py
 
 ## 主流程
 
+SugarCube 项目在设置的「项目与资源」中选择 `sugarcube`，填写原始 HTML 和独立译版路径。完成覆盖审阅后，在「同步翻译」页启动任务。检查通过后先点「在浏览器打开 HTML 预览」，核对译文与选项，再点「确认并写回预览」。设置、检查和写回均使用同一 CLI 合同。 [SugarCube 同步流程](sync_workflow.md#sugarcube-单文件-html)
+
 GUI 的普通主流程是：
 
 ```text

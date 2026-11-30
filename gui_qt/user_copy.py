@@ -152,7 +152,7 @@ MV_PROJECT_COPY = {
     'coverage_export': '导出覆盖材料',
     'coverage_export_tip': '导出当前候选清单、独立覆盖报告和待填写审阅模板；不会批准范围或写入游戏。',
     'engine_label': '游戏引擎',
-    'engine_description': '选择游戏目录时自动识别并更新。缺省配置可识别 MV；可显式填写 renpy 或 rpgmaker_mv。MV 翻译支持 Gemini Batch 与耐久 Sync。',
+    'engine_description': '缺省配置可识别 MV。SugarCube 项目需显式选择 sugarcube，并填写原始 HTML 和译版输出路径。',
     'source_label': 'MV 原始源目录',
     'source_description': '可信原始内容根目录（含 data / js）；须与项目列表中的目标副本分离且不互相嵌套。',
     'window_label': 'MV 支持窗口文件',
@@ -1842,6 +1842,20 @@ TRANSLATION_PREFLIGHT_COPY = {
 REPAIR_RECOVERY_COPY = {
     "command": "同步修补·继续已保存的任务",
     "resume_hint": "可从命令参考复制恢复命令。填写原报告及运行目录，并沿用原有参数。",
+}
+
+SUGARCUBE_PROJECT_COPY = {
+    "source_label": "SugarCube 原始 HTML",
+    "source_description": "填写项目内的 Twine 导出 HTML。相对路径以游戏根目录为基准。",
+    "output_label": "SugarCube 译版 HTML",
+    "output_description": "填写项目内独立的输出路径，例如 build/zh.html。",
+    "scope_label": "SugarCube 候选 ID",
+    "scope_description": "逐行填写已审阅的候选 ID。留空时使用覆盖审阅确认的可译候选。",
+    "ready_heading": "SugarCube 项目可同步翻译",
+    "blocked_heading": "SugarCube 项目需要检查",
+    "ready_message": "可以在同步翻译页启动任务，并在检查通过后打开 HTML 预览。",
+    "review_required": "请导出覆盖报告，完成并导入当前 HTML 的覆盖审阅。",
+    "preview_label": "在浏览器打开 HTML 预览",
 }
 
 DURABLE_SYNC_RUN_COPY = {

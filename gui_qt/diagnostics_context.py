@@ -1450,6 +1450,23 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
             )
 
 
+def sugarcube_cli_commands(python_exe: str, batch_script_path: str) -> list[DiagnosticsCommand]:
+    """Show the commands that consume and produce SugarCube HTML artifacts."""
+    commands = [
+        ('SugarCube 项目检查', ['doctor']),
+        ('导出覆盖材料', ['coverage-status', '--export-dir', '<OUTPUT_DIR>']),
+        ('导入覆盖审阅', ['coverage-review-import', '--file', '<REVIEW.json>']),
+        ('SugarCube 启动预检', ['translate-preflight', '--strategy', 'sync']),
+        ('SugarCube 同步翻译', ['sync-start']),
+        ('检查 SugarCube 结果并生成 HTML 预览', ['check', '<RUN>']),
+        ('写出 SugarCube 译版 HTML', ['apply', '<RUN>']),
+    ]
+    return [
+        DiagnosticsCommand(label=label, command=format_cli_command(python_exe, batch_script_path, args))
+        for label, args in commands
+    ]
+
+
 def idle_diagnostics_context(
     *,
     game_root: str | None = None,
@@ -1470,6 +1487,8 @@ def idle_diagnostics_context(
     )
     if engine == 'rpgmaker_mv':
         commands = mv_cli_commands(python_exe, batch_script_path)
+    elif engine == 'sugarcube':
+        commands = sugarcube_cli_commands(python_exe, batch_script_path)
     return DiagnosticsContext(
         status="idle",
         heading="暂无任务上下文",
@@ -1526,6 +1545,9 @@ def sync_diagnostics_context(
     if engine == 'rpgmaker_mv':
         commands = mv_cli_commands(python_exe, batch_script_path)
         message = 'MV 支持 Gemini Batch 与耐久 Sync；原生验收仍单列。'
+    elif engine == 'sugarcube':
+        commands = sugarcube_cli_commands(python_exe, batch_script_path)
+        message = 'SugarCube 使用耐久 Sync。检查通过后可以打开 HTML 预览，再写出独立译版。'
     return DiagnosticsContext(
         status=status,
         heading="同步翻译上下文",

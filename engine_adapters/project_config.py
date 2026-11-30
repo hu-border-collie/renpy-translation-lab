@@ -98,7 +98,7 @@ def mv_project_asset_roots(content_root: str | Path) -> tuple[Path, ...]:
     return tuple(roots)
 
 
-SUPPORTED_ENGINES = ("renpy", "rpgmaker_mv")
+SUPPORTED_ENGINES = ("renpy", "rpgmaker_mv", "sugarcube")
 
 
 def project_engine(config: Mapping[str, Any], *, config_file: str | Path | None = None) -> str:
@@ -109,7 +109,7 @@ def project_engine(config: Mapping[str, Any], *, config_file: str | Path | None 
             return 'rpgmaker_mv'
     value = config.get('engine', 'renpy')
     if value not in SUPPORTED_ENGINES:
-        raise ValueError("engine must be renpy or rpgmaker_mv.")
+        raise ValueError("engine must be renpy, rpgmaker_mv or sugarcube.")
     return str(value)
 
 
@@ -177,6 +177,45 @@ class ProjectEngineMismatchError(ValueError):
 
 class MvProjectSetupRequiredError(ValueError):
     """A project execution must wait for explicit MV material configuration."""
+
+
+@dataclass(frozen=True)
+class SugarCubeProjectConfig:
+    root: Path
+    source_html: Path
+    output_html: Path
+    candidate_ids: tuple[str, ...]
+
+
+def read_sugarcube_project_config(
+    config: Mapping[str, Any], config_file: str | Path,
+) -> SugarCubeProjectConfig:
+    """Resolve the explicitly configured HTML files within the selected project."""
+    if project_engine(config, config_file=config_file) != "sugarcube":
+        raise ValueError("SugarCube configuration requires engine=sugarcube.")
+    root = _path(config.get("game_root"), Path(config_file).resolve().parent, "game_root")
+    section = config.get("sugarcube")
+    if not isinstance(section, Mapping):
+        raise ValueError("sugarcube must be an object.")
+    source = _path(section.get("source_html"), root, "sugarcube.source_html")
+    output = _path(section.get("output_html"), root, "sugarcube.output_html")
+    if any(path.suffix.lower() != ".html" or not path.is_relative_to(root)
+           for path in (source, output)):
+        raise ValueError("SugarCube source and output must be .html files within game_root.")
+    if source == output or (output.exists() and source.is_file() and source.samefile(output)):
+        raise ValueError("SugarCube output must be independent of the source HTML.")
+    raw_output = Path(str(section["output_html"]).strip()).expanduser()
+    raw_output = raw_output if raw_output.is_absolute() else root / raw_output
+    if raw_output.is_symlink():
+        raise ValueError("SugarCube output must not be a symbolic link.")
+    # Run artifacts contain HTML previews and must stay separate from the release target.
+    if output.is_relative_to((root / "logs").resolve()):
+        raise ValueError("SugarCube output must stay outside the project logs.")
+    ids = section.get("candidate_ids", [])
+    if (not isinstance(ids, list) or any(not isinstance(item, str) or not item.strip() for item in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("sugarcube.candidate_ids must be a list of unique nonempty IDs.")
+    return SugarCubeProjectConfig(root, source, output, tuple(ids))
 
 
 def _path(value: Any, base: Path, label: str) -> Path:
@@ -248,10 +287,20 @@ _MV_SUPPORTED_OPERATIONS = frozenset({
     'usage-report', 'usage-import',
 })
 
+_SUGARCUBE_SUPPORTED_OPERATIONS = frozenset({
+    'doctor', 'translate-preflight', 'coverage-status', 'coverage-review-import',
+    'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-derive',
+    'check', 'apply', 'usage-report', 'usage-import',
+})
+
 
 def engine_supports_operation(engine: str, operation: str) -> bool:
     """Report route availability without checking project material or readiness."""
-    return engine == 'renpy' or (engine == 'rpgmaker_mv' and operation in _MV_SUPPORTED_OPERATIONS)
+    return (
+        engine == 'renpy'
+        or (engine == 'rpgmaker_mv' and operation in _MV_SUPPORTED_OPERATIONS)
+        or (engine == 'sugarcube' and operation in _SUGARCUBE_SUPPORTED_OPERATIONS)
+    )
 
 
 def require_engine_operation(
@@ -279,6 +328,8 @@ def require_engine_operation(
             raise ProjectEngineMismatchError(issue)
     engine = project_engine(config)
     if not engine_supports_operation(engine, operation):
+        if engine == 'sugarcube':
+            raise ValueError(f"SugarCube does not support {operation}; use durable Sync (check -> apply).")
         raise ValueError(f"RPG Maker MV narrative mode does not support {operation}; use translation Batch or durable Sync (check -> apply).")
     if engine == 'rpgmaker_mv' and config_file is not None and operation in {
         'build', 'submit', 'sync-start', 'sync-resume', 'sync-derive', 'sync-keywords', 'bootstrap-rag', 'bootstrap-source-index',

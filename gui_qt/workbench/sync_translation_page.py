@@ -7,8 +7,11 @@ database and never decides freshness or writeback safety itself.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QFrame,
     QLabel,
@@ -21,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.widgets.empty_state import EmptyStateWidget
 from gui_qt.workflows.sync_translation_workflow import TERMINAL_RUN_STATUSES
-from ..user_copy import DURABLE_SYNC_RUN_COPY, TASK_PROJECT_GATE_COPY
+from ..user_copy import DURABLE_SYNC_RUN_COPY, SUGARCUBE_PROJECT_COPY, TASK_PROJECT_GATE_COPY
 from ..work_modes import WorkMode
 from ..workbench_session import WorkbenchModeSession
 from .page_contract import WorkbenchPageActions
@@ -42,6 +45,7 @@ class SyncTranslationPage(QFrame):
         self._running = False
         self._preview_manifest_path = ""
         self._preview_run_id = ""
+        self._preview_html = ""
         self.history_recovery_pending = False
         self._run_id = ""
         self._run_terminal = False
@@ -139,6 +143,10 @@ class SyncTranslationPage(QFrame):
         self.preview_status.setObjectName("task_status_detail")
         self.preview_status.setWordWrap(True)
         self.task_layout.root.addWidget(self.preview_status)
+        self.html_preview_link = QLabel(f'<a href="preview">{SUGARCUBE_PROJECT_COPY["preview_label"]}</a>')
+        self.html_preview_link.linkActivated.connect(self._open_html_preview)
+        self.html_preview_link.hide()
+        self.task_layout.root.addWidget(self.html_preview_link)
 
         self.status_section = self.task_layout.add_status_section(
             TASK_PROJECT_GATE_COPY["status_section_title"]
@@ -341,10 +349,13 @@ class SyncTranslationPage(QFrame):
             self.preview_status.setText("预览中没有可写回的变更。")
 
     def set_durable_preview(
-        self, run_id: str, *, check_manifest: str = "", history_recovery_pending: bool = False,
+        self, run_id: str, *, check_manifest: str = "", preview_html: str = "",
+        history_recovery_pending: bool = False,
     ) -> None:
         """Expose either writeback or history recovery for a checked durable run."""
         self._preview_run_id = str(run_id or "").strip()
+        self._preview_html = str(preview_html or "").strip()
+        self.html_preview_link.setVisible(bool(self._preview_html and self._preview_run_id))
         self.history_recovery_pending = bool(self._preview_run_id and history_recovery_pending)
         self.apply_btn.setText(DURABLE_SYNC_RUN_COPY[
             "rag_recovery_button" if self.history_recovery_pending else "apply_preview_button"
@@ -365,6 +376,8 @@ class SyncTranslationPage(QFrame):
     def clear_preview(self, *, already_applied: bool = False) -> None:
         self._preview_manifest_path = ""
         self._preview_run_id = ""
+        self._preview_html = ""
+        self.html_preview_link.hide()
         self.history_recovery_pending = False
         self.apply_btn.setText(DURABLE_SYNC_RUN_COPY["apply_preview_button"])
         self._refresh_run_controls()
@@ -378,6 +391,11 @@ class SyncTranslationPage(QFrame):
 
     def preview_run_id(self) -> str:
         return self._preview_run_id
+
+    def _open_html_preview(self, _link: str) -> None:
+        path = Path(self._preview_html)
+        if self._preview_html and path.is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     # -- actions -------------------------------------------------------
 

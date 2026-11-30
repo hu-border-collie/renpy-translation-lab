@@ -8795,11 +8795,14 @@ class MainWindow(QMainWindow):
                 config, self.state.config_path, game_root=self.state.get_game_root(),
             ) is not None:
                 return False
-            if project_engine(config, config_file=self.state.config_path) == 'rpgmaker_mv':
+            engine = project_engine(config, config_file=self.state.config_path)
+            if engine == 'sugarcube':
+                return mode == WorkMode.SYNC_TRANSLATION
+            if engine == 'rpgmaker_mv':
                 from engine_adapters.project_setup import mv_project_setup_status
                 if mv_project_setup_status(config, self.state.config_path)['missing']:
                     return False
-            return project_engine(config) != 'rpgmaker_mv' or mode in {
+            return engine != 'rpgmaker_mv' or mode in {
                 WorkMode.BATCH_TRANSLATION, WorkMode.SYNC_TRANSLATION, WorkMode.SYNC_KEYWORD_EXTRACTION,
                 WorkMode.BOOTSTRAP_RAG, WorkMode.BOOTSTRAP_SOURCE_INDEX}
         except (OSError, ValueError, TypeError):
@@ -15508,6 +15511,7 @@ class MainWindow(QMainWindow):
                         self.sync_translation_page.set_durable_preview(
                             getattr(workflow, "run_id", ""),
                             check_manifest=getattr(workflow, "check_manifest", ""),
+                            preview_html=getattr(workflow, "preview_html", ""),
                             history_recovery_pending=history_recovery,
                         )
                     else:

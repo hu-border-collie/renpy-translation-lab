@@ -186,6 +186,24 @@ LiteLLM adapter 显式关闭 LiteLLM 和底层 SDK 的自动重试；重试由�
 
 GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式传 `--profile`，启动调用 `sync-start`，完成后自动 `check <RUN>` 生成绑定预览，确认后 `apply <RUN>` 写回；「继续 / 查看最新任务」先 `sync-status --latest` 再按 `next_action` 恢复或检查，「取消任务」单独调用 `sync-cancel`，「停止」只结束本机进程。新建或派生运行已发布 ID 时，GUI 会按该 ID 查询运行记录。存在可复用结果时「派生新运行」调用 `sync-derive`，有 `outcome_unknown` 时默认 `--exclude-unknown`，只有显式确认风险才使用 `--retry-unknown --ack-duplicate-billing-risk`。页面不读取 `state.sqlite3`，也不自行重试或修改 freshness 判定。详见 [GUI 工作台 · 同步执行（耐久）](gui_workbench.md#同步执行耐久)。
 
+### SugarCube 单文件 HTML
+
+在 `translator_config.json` 选择 `engine: "sugarcube"`，设置项目的 `game_root`，并填写 `sugarcube.source_html` 和 `sugarcube.output_html`。两条路径都在项目目录内，相对路径以 `game_root` 为基准。输出路径应指向新的独立 HTML。可选的 `sugarcube.candidate_ids` 使用覆盖清单中的候选 ID 限定试译范围，留空时使用经覆盖审阅的可译候选。
+
+```powershell
+python gemini_translate_batch.py doctor
+python gemini_translate_batch.py coverage-status --export-dir <COVERAGE_DIR>
+python gemini_translate_batch.py coverage-review-import --file <REVIEW_JSON>
+python gemini_translate_batch.py translate-preflight --strategy sync
+python gemini_translate_batch.py sync-start
+python gemini_translate_batch.py check <RUN>
+python gemini_translate_batch.py apply <RUN>
+```
+
+完成覆盖审阅后再导入相应 JSON。运行与检查产物保存在项目的 `logs/sync_runs/`。检查通过后，打开返回的 HTML 预览，核对正文、选项和状态差分，再执行 `apply`。检查清单绑定结果、源快照、译版预览和输出路径。结构阻断、配置为阻断的质量问题或绑定对象发生变化时，写回停止。输出经过原子落盘，重复应用会复核已写出的 HTML。
+
+单条请求在结构校验失败后可能无法继续拆分。可用 `sync-derive <RUN>` 派生新运行。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标，沿用原场景的上下文。SugarCube 首版走耐久 Sync。Gemini Batch、动态 UI 与高级检索仍在后续范围。 [适配方案](plans/twine-sugarcube-adapter.md)
+
 ### 1. 生成预览
 
 > 迁移期说明：新 GUI 任务与需要恢复/取消/机器输出的场景应使用上面的耐久入口
