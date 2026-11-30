@@ -141,7 +141,12 @@ _SPECIAL_PASSAGES = {
 _NON_PROSE_TAGS = {"init", "widget", "twine.audio", "twine.image", "twine.video", "twine.vtt"}
 _ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);")
 _VARIABLE = re.compile(r"[$]|(?<![\w_])_[A-Za-z_]")
-_PLACEHOLDER = re.compile(r"(?<![\w$?])[$?][A-Za-z][A-Za-z0-9_]*(?![\w$\[]|\.[A-Za-z_])")
+_TEMPLATE_START = re.compile(r"\?[A-Za-z]")
+# A template can sit directly after a SugarCube variable or inside translated prose.
+_PLACEHOLDER = re.compile(
+    r"(?<![\w$?])\$[A-Za-z][A-Za-z0-9_]*(?![\w$\[]|\.[A-Za-z_])"
+    r"|(?<!\?)\?[A-Za-z][A-Za-z0-9_]*(?![A-Za-z0-9_\[]|\.[A-Za-z_])"
+)
 _INLINE_MARKUP = re.compile(r"''|//|__|@@|==|\^\^|~~|%%%|&(?:#|[A-Za-z])")
 _SYNTAX = re.compile(
     r"<<|<|\[\[|\[(?:[<>]?img)\[|/\*|/%|\"\"\"|\{\{\{|"
@@ -234,7 +239,7 @@ def placeholders(text: str) -> tuple[str, ...]:
 
 
 def _literal_issue(text: str) -> str:
-    if _VARIABLE.search(text):
+    if _VARIABLE.search(text) or _TEMPLATE_START.search(text):
         return "dynamic"
     if any(c in "<>[]{}\\\x85\u2028\u2029" or ord(c) < 32 for c in text) or _INLINE_MARKUP.search(
         text

@@ -280,3 +280,43 @@ class SugarCubeRequestTests(unittest.TestCase):
         plan = self.build()
         self.assertEqual([req.passage_id for req in plan.requests], ["2"])
         self.assertIn(("sugarcube.markup.replace_target_unresolved", "1", 0), plan.diagnostics)
+
+    def test_adjacent_template_and_variable_are_both_required(self):
+        self.inputs(
+            "short_event.html",
+            lambda html: html.replace("You earned $points points, ?name.", "Score: $points?name."),
+        )
+        plan = self.build()
+        row = next(
+            row for req in plan.requests for row in self.targets(req) if "Score:" in row.text
+        )
+        self.assertEqual(row.placeholders, ("$points", "?name"))
+        (occurrence,) = self.adapter.extract_occurrences(
+            self.project, self.inventory, [row.occurrence_id]
+        )
+        for invalid in ("得分：$points。", "得分：?name。", "得分：$points?other。"):
+            with self.subTest(translation=invalid):
+                self.assertEqual(
+                    self.adapter.validate_translation(occurrence, invalid).status, "block"
+                )
+        translated = "得分：$points?name点。"
+        validated = ValidatedTranslation(
+            occurrence, translated, self.adapter.validate_translation(occurrence, translated)
+        )
+        preview = self.adapter.render_html(
+            self.project, [validated], self.adapter.read_live_documents(self.project)
+        )
+        self.assertIn(translated, unescape(preview.decode("utf-8")))
+        self.assertEqual(self.path.read_bytes(), self.original.encode("utf-8"))
+
+    def test_unprotected_template_forms_are_reported_as_dynamic(self):
+        self.inputs(
+            "short_event.html",
+            lambda html: html.replace(
+                "You earned $points points, ?name.", "Score: $points?name.display."
+            ),
+        )
+        matches = [c for c in self.inventory.candidates if "Score:" in c.raw_excerpt]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].classification, "unsupported")
+        self.assertIn("sugarcube.dynamic_text", matches[0].reason_codes)
