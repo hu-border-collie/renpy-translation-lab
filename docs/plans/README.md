@@ -73,7 +73,7 @@
 | --- | --- |
 | [GUI 进度展示统一方案](gui-progress-unification.md) | 2026-10-31 拟定，尚未全量实施。先统一计数、状态、恢复与主题合同，再迁移同步关键词、耐久 Sync 和上下文预建，最后覆盖批量任务与安装／扫描等其余入口。 |
 | [GUI Fluent Design 外观改造方案](gui-fluent-redesign.md) | 2026-11-26 拟定，尚未开工。直接替换 Slate 配色，固定使用 Windows 默认蓝；按 P0 清理硬编码颜色、P1 Fluent token、P2 导航与图标、P3 反馈组件的顺序推进，P4 为可选探索。 |
-| [Twine SugarCube 引擎适配方案](twine-sugarcube-adapter.md) | 2026-11-30 更新。2.37.3 单文件 HTML 离线核心已合并。原创夹具覆盖请求分组、共享目标、预算拆分和重试上下文。后续接入耐久 Sync。 |
+| [Twine SugarCube 引擎适配方案](twine-sugarcube-adapter.md) | 2026-11-30 更新。2.37.3 单文件 HTML 离线核心已合并。场景计划、耐久 Sync 恢复和内存 HTML 预览通过模拟模型回归。后续接入 CLI、GUI 和正式写回流程。 |
 
 ## 已重评的旧建议
 
