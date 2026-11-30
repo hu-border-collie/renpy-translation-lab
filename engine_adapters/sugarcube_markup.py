@@ -1,0 +1,407 @@
+"""Read the bounded SugarCube 2.37.3 markup used by the HTML adapter."""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_right
+from dataclasses import dataclass
+from html import unescape
+from html.entities import html5
+from html.parser import HTMLParser
+
+
+FORMAT_VERSION = "2.37.3"
+
+
+@dataclass(frozen=True)
+class Passage:
+    attributes: dict[str, str]
+    offset: int
+    raw: str
+
+
+@dataclass(frozen=True)
+class Story:
+    attributes: dict[str, str]
+    passages: tuple[Passage, ...]
+    assets: tuple[tuple[str, int], ...]
+
+
+class _ExportParser(HTMLParser):
+    def __init__(self, text: str):
+        super().__init__(convert_charrefs=False)
+        self.text = text
+        self.line_starts = [0, *(m.end() for m in re.finditer("\n", text))]
+        self.attributes: dict[str, str] | None = None
+        self.in_story = False
+        self.active: tuple[dict[str, str], int] | None = None
+        self.passages: list[Passage] = []
+        self.assets: list[tuple[str, int]] = []
+
+    def absolute_position(self) -> int:
+        line, column = self.getpos()
+        return self.line_starts[line - 1] + column
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.active is not None:
+            raise ValueError("sugarcube.export.unescaped_passage_markup")
+        attributes = {key: value or "" for key, value in attrs}
+        if tag in {"tw-storydata", "tw-passagedata"} and len(attributes) != len(attrs):
+            raise ValueError("sugarcube.export.duplicate_attribute")
+        if tag == "tw-storydata":
+            if self.attributes is not None:
+                raise ValueError("sugarcube.export.multiple_stories")
+            self.attributes = attributes
+            self.in_story = True
+        elif tag == "tw-passagedata":
+            if not self.in_story:
+                raise ValueError("sugarcube.export.passage_outside_story")
+            raw_tag = self.get_starttag_text()
+            assert raw_tag is not None
+            self.active = (attributes, self.absolute_position() + len(raw_tag))
+        elif tag in {"script", "style"}:
+            asset_id = attributes.get("id", "")
+            if asset_id in {"twine-user-script", "twine-user-stylesheet"}:
+                self.assets.append((asset_id, self.absolute_position()))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.active is not None or tag in {"tw-storydata", "tw-passagedata"}:
+            raise ValueError("sugarcube.export.invalid_structure")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "tw-passagedata" and self.active is not None:
+            attributes, start = self.active
+            self.passages.append(
+                Passage(attributes, start, self.text[start : self.absolute_position()])
+            )
+            self.active = None
+        elif self.active is not None:
+            raise ValueError("sugarcube.export.unescaped_passage_markup")
+        elif tag == "tw-storydata":
+            if not self.in_story:
+                raise ValueError("sugarcube.export.invalid_structure")
+            self.in_story = False
+        elif tag == "tw-passagedata":
+            raise ValueError("sugarcube.export.invalid_structure")
+
+    def handle_comment(self, data: str) -> None:
+        if self.active is not None:
+            raise ValueError("sugarcube.export.unescaped_passage_markup")
+
+    def handle_decl(self, decl: str) -> None:
+        if self.active is not None:
+            raise ValueError("sugarcube.export.unescaped_passage_markup")
+
+
+def read_story(text: str) -> Story:
+    """Return story metadata and original passage ranges, without executing the export."""
+    parser = _ExportParser(text)
+    parser.feed(text)
+    parser.close()
+    attrs = parser.attributes
+    if attrs is None or parser.in_story or parser.active is not None or not parser.passages:
+        raise ValueError("sugarcube.export.invalid_structure")
+    if (
+        attrs.get("creator") != "Twine"
+        or not attrs.get("creator-version", "").startswith("2.")
+        or attrs.get("format") != "SugarCube"
+        or attrs.get("format-version") != FORMAT_VERSION
+    ):
+        raise ValueError("sugarcube.export.unsupported_format")
+    if not attrs.get("ifid", "").strip():
+        raise ValueError("sugarcube.export.missing_ifid")
+    names = {p.attributes.get("name", "") for p in parser.passages}
+    ids = {p.attributes.get("pid", "") for p in parser.passages}
+    if (
+        "" in names
+        or "" in ids
+        or attrs.get("startnode") not in ids
+        or len(names) != len(parser.passages)
+        or len(ids) != len(parser.passages)
+    ):
+        raise ValueError("sugarcube.export.invalid_passage_identity")
+    return Story(attrs, tuple(parser.passages), tuple(parser.assets))
+
+
+_SPECIAL_PASSAGES = {
+    "PassageDone",
+    "PassageFooter",
+    "PassageHeader",
+    "PassageReady",
+    "StoryBanner",
+    "StoryCaption",
+    "StoryDisplayTitle",
+    "StoryInit",
+    "StoryInterface",
+    "StoryMenu",
+    "StoryShare",
+    "StorySubtitle",
+    "StoryTitle",
+}
+_NON_PROSE_TAGS = {"init", "widget", "twine.audio", "twine.image", "twine.video", "twine.vtt"}
+_ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);")
+_VARIABLE = re.compile(r"[$]|(?<![\w_])_[A-Za-z_]")
+_INLINE_MARKUP = re.compile(r"''|//|__|@@|==|\^\^|~~|%%%|&(?:#|[A-Za-z])")
+_SYNTAX = re.compile(
+    r"<<|<|\[\[|\[(?:[<>]?img)\[|/\*|/%|\"\"\"|\{\{\{|"
+    r"(?m:^[ \t]*(?:[!#*|;:]|----|<<<|>))",
+    re.IGNORECASE,
+)
+_DQ = r'"(?:\\[^\r\n]|[^"\\\r\n])*"'
+_SQ = r"'(?:\\[^\r\n]|[^'\\\r\n])*'"
+_MACRO = re.compile(
+    rf"<<(?P<closing>/)?(?P<name>[a-zA-Z][\w-]*|[=-])"
+    rf"(?P<args>(?:{_DQ}|{_SQ}|[^'\"<>\x60]|>(?!>)|<(?!<))*)>>"
+)
+_STATIC_MACRO_ARGS = re.compile(rf"\s+(?P<label>{_DQ}|{_SQ})(?:\s+(?P<target>{_DQ}|{_SQ}))?\s*")
+_TAG = re.compile(rf"</?(?P<name>[a-zA-Z][\w-]*)(?:\s+(?:{_DQ}|{_SQ}|[^'\"<>])*?)?\s*/?>")
+_WIKI_LINK = re.compile(
+    rf"\[\[(?P<body>[^\[\]\r\n]+)"
+    rf"(?P<setter>\]\[(?:{_DQ}|{_SQ}|[^'\"\[\]\r\n])*)?\]\]"
+)
+_LINK_SEPARATOR = re.compile(r"->|<-|\|")
+_WIKI_EXPRESSION = re.compile(r"""["()+*/=:;&?!\x60]|(?:\w\.\w)""")
+_PLAIN_TAGS = set(
+    "a b blockquote br center div em h1 h2 h3 h4 h5 h6 hr i img li ol p s small span strong "
+    "sub sup table tbody td th thead tr u ul".split()
+)
+_OPAQUE_TAGS = {"code", "nowiki", "pre", "script", "style", "textarea"}
+_CONTAINERS = {"if", "link", "nobr"}
+_CONTROL = {"-", "=", "goto", "include", "print", "run", "set", "unset"}
+_OUTPUT_MACROS = {"-", "=", "print"}
+
+
+@dataclass(frozen=True)
+class Region:
+    start: int
+    end: int
+    kind: str
+    text: str = ""
+    quote: str = ""
+    detail: str = ""
+
+    @property
+    def translatable(self) -> bool:
+        return self.kind in {"body", "wiki_label", "wiki_bare", "macro_label"}
+
+
+def _literal_issue(text: str) -> str:
+    if _VARIABLE.search(text):
+        return "dynamic"
+    if any(c in "<>[]{}\\\x85\u2028\u2029" or ord(c) < 32 for c in text) or _INLINE_MARKUP.search(
+        text
+    ):
+        return "unsupported"
+    return ""
+
+
+def safe_translation(text: str, kind: str, quote: str) -> bool:
+    """Allow literal replacements only, with the delimiters of each context protected."""
+    return (
+        bool(text)
+        and text == text.strip()
+        and any(c.isalpha() for c in text)
+        and not _literal_issue(text)
+        and not (kind.startswith("wiki_") and ('"' in text or "|" in text))
+        and not (quote and quote in text)
+    )
+
+
+def _decode_with_offsets(raw: str) -> tuple[str, list[int], list[int]]:
+    ends, shifts = [], []
+    shift = 0
+    for match in _ENTITY.finditer(raw):
+        entity = match[0]
+        if not (entity.startswith("&#") or entity[1:] in html5):
+            continue
+        if len(unescape(entity)) != 1:
+            raise ValueError("sugarcube.markup.unsupported_entity")
+        shift += len(entity) - 1
+        ends.append(match.end() - shift)
+        shifts.append(shift)
+    decoded = unescape(raw)
+    if len(decoded) != len(raw) - shift:
+        raise ValueError("sugarcube.markup.unsupported_entity")
+    return decoded, ends, shifts
+
+
+class _MarkupScan:
+    def __init__(self, text: str, names: set[str]):
+        self.text = text
+        self.names = names
+        self.regions: list[Region] = []
+        self.stack: list[tuple[str, bool]] = []
+
+    def literal(self, start: int, end: int, kind: str, quote: str = "") -> None:
+        raw = self.text[start:end]
+        left = len(raw) - len(raw.lstrip())
+        right = len(raw.rstrip())
+        value = raw[left:right]
+        issue = _literal_issue(value)
+        if issue or any(c.isalpha() for c in value):
+            self.regions.append(Region(start + left, start + right, issue or kind, value, quote))
+
+    def body(self, start: int, end: int) -> None:
+        for line in re.finditer(r"[^\r\n]+", self.text[start:end]):
+            self.literal(start + line.start(), start + line.end(), "body")
+
+    def wiki(self, match: re.Match[str]) -> None:
+        body = match["body"]
+        separator = list(_LINK_SEPARATOR.finditer(body))
+        if not separator:
+            target = body.strip()
+            label, stop = match.span("body")
+            kind = "wiki_bare"
+        elif len(separator) == 1:
+            split = separator[0]
+            origin = match.start("body")
+            if split[0] == "<-":
+                target, label, stop = (
+                    body[: split.start()].strip(),
+                    origin + split.end(),
+                    match.end("body"),
+                )
+            else:
+                target, label, stop = body[split.end() :].strip(), origin, origin + split.start()
+            kind = "wiki_label"
+        else:
+            self.regions.append(Region(*match.span(), "dynamic"))
+            return
+        if target not in self.names:
+            self.regions.append(Region(*match.span(), "dynamic"))
+            return
+        raw = self.text[label:stop]
+        value = raw.strip()
+        label += len(raw) - len(raw.lstrip())
+        stop = label + len(value)
+        if kind == "wiki_label" and re.fullmatch(rf"{_DQ}|{_SQ}", value) and "\\" not in value:
+            value = value[1:-1]
+        elif kind == "wiki_label" and _WIKI_EXPRESSION.search(value):
+            self.regions.append(Region(*match.span(), "dynamic"))
+            return
+        issue = _literal_issue(value)
+        if issue or any(c.isalpha() for c in value):
+            self.regions.append(Region(label, stop, issue or kind, value))
+
+    def macro(self, match: re.Match[str]) -> int:
+        name, args = match["name"], match["args"]
+        if match["closing"]:
+            if args.strip() or not self.stack or self.stack.pop()[0] != name:
+                raise ValueError("sugarcube.markup.unbalanced_macro")
+        elif name in {"elseif", "else"}:
+            if (
+                not self.stack
+                or self.stack[-1] != ("if", False)
+                or bool(args.strip()) != (name == "elseif")
+            ):
+                raise ValueError("sugarcube.markup.unbalanced_macro")
+            self.stack[-1] = ("if", name == "else")
+        elif name in _CONTAINERS:
+            if name == "if" and not args.strip() or name == "nobr" and args.strip():
+                raise ValueError("sugarcube.markup.invalid_macro_args")
+            self.stack.append((name, False))
+            if name == "link":
+                label_args = _STATIC_MACRO_ARGS.fullmatch(args)
+                if (
+                    not label_args
+                    or (label_args["target"] and label_args["target"][1:-1] not in self.names)
+                    or "\\" in label_args["label"]
+                ):
+                    self.regions.append(Region(*match.span(), "dynamic"))
+                else:
+                    start, end = label_args.span("label")
+                    offset = match.start("args")
+                    self.literal(
+                        offset + start + 1, offset + end - 1, "macro_label", label_args["label"][0]
+                    )
+        elif name in {"script", "widget"}:
+            return self.opaque(match.end(), f"<</{name}>>", match.start())
+        elif name in _OUTPUT_MACROS:
+            self.regions.append(Region(*match.span(), "dynamic"))
+        elif name not in _CONTROL:
+            raise ValueError("sugarcube.markup.unsupported_macro")
+        return match.end()
+
+    def opaque(self, start: int, closing: str, origin: int, *, report: bool = True) -> int:
+        end = self.text.find(closing, start)
+        if end < 0:
+            raise ValueError("sugarcube.markup.unclosed_region")
+        end += len(closing)
+        if report:
+            self.regions.append(Region(origin, end, "unsupported"))
+        return end
+
+    def scan(self) -> list[Region]:
+        cursor = 0
+        while (marker := _SYNTAX.search(self.text, cursor)) is not None:
+            start = marker.start()
+            self.body(cursor, start)
+            if self.text.startswith("<!--", start):
+                cursor = self.opaque(start + 4, "-->", start, report=False)
+            elif self.text.startswith("<<", start) and (match := _MACRO.match(self.text, start)):
+                cursor = self.macro(match)
+            elif self.text.startswith("[[", start) and (
+                match := _WIKI_LINK.match(self.text, start)
+            ):
+                self.wiki(match)
+                cursor = match.end()
+            elif (tag := _TAG.match(self.text, start)) and tag["name"].lower() in _PLAIN_TAGS:
+                if tag["name"].lower() == "img" or re.search(
+                    r"\b(?:alt|title|aria-label)\s*=", tag[0], re.I
+                ):
+                    self.regions.append(
+                        Region(start, tag.end(), "asset", detail="sugarcube.markup.html_asset")
+                    )
+                cursor = tag.end()
+            elif tag and tag["name"] in _OPAQUE_TAGS and not self.text.startswith("</", start):
+                cursor = self.opaque(tag.end(), f"</{tag['name']}>", start)
+            else:
+                raise ValueError("sugarcube.markup.unsupported_syntax")
+        self.body(cursor, len(self.text))
+        if self.stack:
+            raise ValueError("sugarcube.markup.unbalanced_macro")
+        return self.regions
+
+
+def passage_regions(passage: Passage, names: set[str]) -> tuple[Region, ...]:
+    """Find source substrings with safe literal spans, reporting unsupported material separately."""
+    raw = passage.raw
+    tags = set(passage.attributes.get("tags", "").lower().split())
+    if tags & _NON_PROSE_TAGS or passage.attributes["name"] in _SPECIAL_PASSAGES:
+        return (Region(0, len(raw), "excluded"),)
+    try:
+        text, ends, shifts = _decode_with_offsets(raw)
+        regions = _MarkupScan(text, names).scan()
+    except ValueError as exc:
+        return (Region(0, len(raw), "unsupported", detail=str(exc)),)
+
+    def position(offset: int) -> int:
+        index = bisect_right(ends, offset)
+        return offset + (shifts[index - 1] if index else 0)
+
+    return tuple(
+        Region(
+            position(region.start),
+            position(region.end),
+            region.kind,
+            region.text,
+            region.quote,
+            region.detail,
+        )
+        for region in regions
+    )
+
+
+def structure_signature(passage: Passage, names: set[str]) -> str:
+    """Mask text but retain all structure, including the target of an implicit wiki link."""
+    pieces = []
+    cursor = 0
+    for region in passage_regions(passage, names):
+        if not region.translatable:
+            continue
+        pieces.extend((passage.raw[cursor : region.start], "\0"))
+        if region.kind == "wiki_bare":
+            pieces.extend(("|", passage.raw[region.start : region.end]))
+        cursor = region.end
+    pieces.append(passage.raw[cursor:])
+    return "".join(pieces)

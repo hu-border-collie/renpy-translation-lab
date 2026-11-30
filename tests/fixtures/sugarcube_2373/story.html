@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Night Watch</title></head>
+<body>
+<script>const decoy = '<tw-storydata format="Other"></tw-storydata>';</script>
+<tw-storydata name="Night Watch" startnode="1" creator="Twine" creator-version="2.11.0"
+  ifid="F68FF727-2E23-4726-8978-B43B17D4B91A" format="SugarCube" format-version="2.37.3" hidden>
+<style role="stylesheet" id="twine-user-stylesheet" type="text/twine-css">p { color: silver }</style>
+<script role="script" id="twine-user-script" type="text/twine-javascript">setup.nightWatch = true;</script>
+<tw-passagedata pid="1" name="Start" tags="" position="10,10" size="100,100">&lt;h1&gt;Night Watch&lt;/h1&gt;
+Salt &amp; wind.
+&lt;&lt;if $signal is "on"&gt;&gt;
+The signal is lit.
+&lt;&lt;if $visits &gt; 0&gt;&gt;You know this route.&lt;&lt;/if&gt;&gt;
+&lt;&lt;if $visits &lt; 1&gt;&gt;This path is new.&lt;&lt;/if&gt;&gt;
+&lt;&lt;elseif $signal is "off"&gt;&gt;
+The signal is dark.
+&lt;&lt;else&gt;&gt;
+You see no signal.
+&lt;&lt;/if&gt;&gt;
+[[Turn left-&gt;Quiet Room][$route = "left"]]
+[[Quiet Room&lt;-Go indoors]]
+[[Continue|Quiet Room]]
+[['Hello there'|Quiet Room]]
+[[Quiet Room][$seen = true]]
+[[window.status|Quiet Room]]
+&lt;&lt;link &quot;Wait here&quot; &quot;Quiet Room&quot;&gt;&gt;&lt;&lt;set $waited to true&gt;&gt;&lt;&lt;/link&gt;&gt;
+&lt;&lt;script&gt;&gt;const internal = "never translate";&lt;&lt;/script&gt;&gt;
+Hello, $player.name.
+&lt;img alt=&quot;The signal tower&quot; src=&quot;tower.png&quot;&gt;
+&lt;!-- invisible comment &lt;/tw-passagedata&gt; --&gt;</tw-passagedata>
+<tw-passagedata pid="2" name="Quiet Room" tags="">The door closes.
+[[Continue|Start]]</tw-passagedata>
+<tw-passagedata pid="3" name="StoryInit" tags="init">&lt;&lt;set $seen to false&gt;&gt;</tw-passagedata>
+<tw-passagedata pid="4" name="Custom Room" tags="">Unknown region &lt;&lt;customWidget &quot;do not extract&quot;&gt;&gt;skip the whole passage.</tw-passagedata>
+<tw-passagedata pid="5" name="Watch Image" tags="Twine.image">data:image/png;base64,AAAA</tw-passagedata>
+</tw-storydata>
+</body></html>

@@ -1,0 +1,217 @@
+from codecs import BOM_UTF8
+from dataclasses import replace
+from html import unescape
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from engine_adapters import (
+    EngineAdapter,
+    InventoryPolicy,
+    ProjectDiscoveryRequest,
+    SugarCubeAdapter,
+    ValidatedTranslation,
+    build_coverage_report,
+    validate_coverage_report_freshness,
+)
+from engine_adapters.sugarcube_markup import read_story
+
+
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "sugarcube_2373" / "story.html"
+
+
+class SugarCubeTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "story.html"
+        self.original = BOM_UTF8 + FIXTURE.read_bytes().replace(b"\r\n", b"\n").replace(
+            b"\n", b"\r\n"
+        )
+        self.path.write_bytes(self.original)
+        self.adapter = SugarCubeAdapter()
+        self.project = self.discover()
+        self.inventory = self.adapter.inventory_candidates(self.project, InventoryPolicy())
+        self.live = self.adapter.read_live_documents(self.project)
+
+    def discover(self):
+        return self.adapter.discover_project(
+            ProjectDiscoveryRequest(str(self.path), "", "schinese")
+        )
+
+    def occurrences(self, *texts):
+        approved = [
+            c.candidate_id
+            for c in self.inventory.candidates
+            if c.unit is not None and c.unit.text in texts
+        ]
+        return self.adapter.extract_occurrences(self.project, self.inventory, approved)
+
+    def translated(self, occurrence, text):
+        return ValidatedTranslation(
+            occurrence, text, self.adapter.validate_translation(occurrence, text)
+        )
+
+    def coverage(self):
+        draft = self.adapter.audit_extraction(self.project, self.inventory)
+        digest = self.adapter.behavior_digest()
+        report = build_coverage_report(
+            self.project, self.inventory, draft, adapter_behavior_digest=digest
+        )
+        return report, digest
+
+    def test_inventory_and_explicit_approval(self):
+        self.assertIsInstance(self.adapter, EngineAdapter)
+        self.assertEqual(self.inventory.files_scanned[0]["passage_count"], 5)
+        found = {c.unit.text for c in self.inventory.candidates if c.unit is not None}
+        self.assertTrue(
+            {
+                "Night Watch",
+                "Salt & wind.",
+                "The signal is lit.",
+                "You know this route.",
+                "The signal is dark.",
+                "You see no signal.",
+                "This path is new.",
+                "Turn left",
+                "Go indoors",
+                "Continue",
+                "Hello there",
+                "Quiet Room",
+                "Wait here",
+                "The door closes.",
+            }.issubset(found)
+        )
+        self.assertFalse(
+            any("never translate" in t or "player.name" in t or "status" in t for t in found)
+        )
+        self.assertNotIn("The signal tower", found)
+        self.assertTrue(
+            any(
+                c.evidence.get("detail") == "sugarcube.markup.html_asset"
+                for c in self.inventory.candidates
+            )
+        )
+        self.assertEqual(len(self.occurrences("Continue")), 2)
+        occurrences = self.occurrences("Turn left")
+        self.assertEqual([row.unit.text for row in occurrences], ["Turn left"])
+        unsupported = next(
+            c for c in self.inventory.candidates if c.classification == "unsupported"
+        )
+        with self.assertRaisesRegex(ValueError, "unavailable_candidate"):
+            self.adapter.extract_occurrences(
+                self.project, self.inventory, [unsupported.candidate_id]
+            )
+        report, digest = self.coverage()
+        self.assertEqual(report.coverage_status, "attention")
+        self.assertFalse(report.invariant_errors)
+        self.assertEqual(
+            validate_coverage_report_freshness(
+                report, self.project, adapter_behavior_digest=digest
+            ).effective_status,
+            "attention",
+        )
+
+    def test_html_round_trip_preserves_targets_setters_and_original_bytes(self):
+        replacement = {
+            "Night Watch": "守夜",
+            "Salt & wind.": "海盐 & 风",
+            "Turn left": "往左转",
+            "Go indoors": "进屋",
+            "Quiet Room": "静室",
+            "Wait here": "在这儿等",
+        }
+        results = [
+            self.translated(o, replacement[o.unit.text]) for o in self.occurrences(*replacement)
+        ]
+        preview = self.adapter.render_html(self.project, results, self.live)
+        self.assertEqual(self.path.read_bytes(), self.original)
+        self.assertTrue(preview.startswith(BOM_UTF8))
+        self.assertEqual(preview.count(b"\r\n"), self.original.count(b"\r\n"))
+        after = read_story(preview.decode("utf-8-sig"))
+        before = read_story(self.original.decode("utf-8-sig"))
+        self.assertEqual(after.attributes, before.attributes)
+        self.assertEqual(
+            [p.attributes for p in after.passages], [p.attributes for p in before.passages]
+        )
+        self.assertEqual([p.raw for p in after.passages[1:]], [p.raw for p in before.passages[1:]])
+        visible = unescape(after.passages[0].raw)
+        for portion in (
+            "<h1>守夜</h1>",
+            "海盐 & 风",
+            '[["往左转"->Quiet Room][$route = "left"]]',
+            '[[Quiet Room<-"进屋"]]',
+            '[["静室"|Quiet Room][$seen = true]]',
+            '<<link "在这儿等" "Quiet Room">><<set $waited to true>><</link>>',
+            "Hello, $player.name.",
+            '<<if $signal is "on">>',
+        ):
+            self.assertIn(portion, visible)
+        self.assertEqual(
+            len(self.adapter.build_writeback_plan(self.project, results, self.live).operations), 6
+        )
+
+    def test_no_work_and_same_text_are_exact_noops(self):
+        (occurrence,) = self.occurrences("Turn left")
+        for results in ([], [self.translated(occurrence, "Turn left")]):
+            self.assertEqual(
+                self.adapter.render_html(self.project, results, self.live), self.original
+            )
+
+    def test_translation_must_preserve_context_and_validation(self):
+        (wiki,) = self.occurrences("Turn left")
+        (macro,) = self.occurrences("Wait here")
+        (body,) = self.occurrences("Salt & wind.")
+        for occurrence, translation in (
+            (wiki, "改变|Start"),
+            (wiki, "改变]]"),
+            (macro, '换个"标签'),
+            (body, "<<print $name>>"),
+            (body, "带有\u2028换行"),
+            (body, "&lt;隐藏标记"),
+            (body, "$name 来了"),
+            (body, "无效\ud800字符"),
+        ):
+            with self.subTest(translation=translation):
+                result = self.translated(occurrence, translation)
+                self.assertEqual(result.validation.status, "block")
+                with self.assertRaisesRegex(ValueError, "stale_or_blocked"):
+                    self.adapter.render_html(self.project, [result], self.live)
+        sound = self.translated(body, "海上的风")
+        with self.assertRaisesRegex(ValueError, "stale_or_blocked"):
+            self.adapter.render_html(
+                self.project, [replace(sound, translated_text="另一段话")], self.live
+            )
+        with self.assertRaisesRegex(ValueError, "duplicate_approval"):
+            self.adapter.render_html(self.project, [sound, sound], self.live)
+        # This only becomes a SugarCube heading in its actual line context.
+        with self.assertRaisesRegex(ValueError, "structure_changed"):
+            self.adapter.render_html(self.project, [self.translated(body, "! 改变")], self.live)
+
+    def test_on_disk_source_drift_and_forged_live_documents_block(self):
+        (occurrence,) = self.occurrences("Night Watch")
+        chosen = self.translated(occurrence, "守夜")
+        forged = replace(self.live[0], content=self.original.replace(b"Salt", b"Gold"))
+        with self.assertRaisesRegex(ValueError, "source.stale"):
+            self.adapter.render_html(self.project, [chosen], (forged,))
+        self.path.write_bytes(forged.content)
+        self.assertEqual(self.coverage()[0].coverage_status, "block")
+        with self.assertRaisesRegex(ValueError, "source.stale"):
+            self.adapter.render_html(self.project, [chosen], self.live)
+        relocation = self.adapter.relocate_occurrences(
+            self.project, (occurrence,), self.adapter.read_live_documents(self.project)
+        )
+        self.assertEqual(relocation.unresolved_occurrence_ids, (occurrence.occurrence_id,))
+
+    def test_unsupported_version_and_invalid_outer_structure(self):
+        for original, replacement, code in (
+            (b"2.37.3", b"2.37.2", "unsupported_format"),
+            (b'creator="Twine"', b'creator="Tweego"', "unsupported_format"),
+            (b'pid="2"', b'pid="1"', "invalid_passage_identity"),
+            (b'startnode="1"', b'startnode="9"', "invalid_passage_identity"),
+            (b"&lt;h1&gt;Night Watch", b"<h1>Night Watch", "unescaped_passage_markup"),
+        ):
+            with self.subTest(code=code):
+                self.path.write_bytes(self.original.replace(original, replacement))
+                with self.assertRaisesRegex(ValueError, code):
+                    self.discover()

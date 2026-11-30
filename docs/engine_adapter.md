@@ -26,6 +26,7 @@ JSON 的声明式语义写回和多 catalog / `lang_set` 完整性门禁。Tyran
 | `engine_adapters/renpy.py` | Ren'Py 项目发现、`.rpy` inventory、分类、source marker、speaker、translate block / occurrence / ordinal、只读 occurrence 提取 |
 | `engine_adapters/tyrano.py` | TyranoScript V600+ `.ks` inventory、原生语言 JSON 对账、occurrence extraction、译文校验与 `json_catalog_set` plan |
 | `engine_adapters/rpgmaker_mv.py`、`project_config.py`、`execution/mv_sync.py` | 显式 MV 材料窗口、独立源／目标、叙事 occurrence 与双快照计划；桥接共享耐久 Sync、结果和写回，不新增调度器或 writer |
+| `engine_adapters/sugarcube.py`、`sugarcube_markup.py` | SugarCube 2.37.3 单文件 HTML 离线发现、覆盖、正文与静态选项提取、声明式写回计划和内存预览 |
 | `engine_adapters/coverage.py` | 独立校验 inventory invariant、生成稳定 digest、导出 coverage/review package、导入并校验人工或 Agent review |
 | `engine_adapters/writeback.py` | 公共 plan schema、source snapshot、相对路径、文件 hash、span / JSON path、冲突和 plan digest 校验；只在内存中渲染，不持有 writer |
 | `engine_adapters/versioning.py` | P3 `GameVersion` / `ProjectSnapshot` / source-only `UnitOccurrenceRecord`、JSON/JSONL 导入导出、只读 reconciliation 与 freshness 校验 |
@@ -45,6 +46,20 @@ source/context evidence 做唯一重定位；content evidence 还需达到最低
 后再次校验 source snapshot、文件 hash、半开 span或 JSON path、目标当前值、相对路径和
 plan digest；旧消费者遇到未知 operation kind 会 fail closed，adapter 没有文件写入权限。keyword、Project Analysis 与 Final Review 的
 独立扫描入口不在本阶段扩大范围。
+
+## SugarCube 离线核心
+
+`SugarCubeAdapter` 实现共享 Engine Adapter 合同。通过 `ProjectDiscoveryRequest` 把原始 `.html`
+路径传入 `project_root`，`localization_root` 留空。用 `inventory_candidates()`、`audit_extraction()`
+和 `behavior_digest()` 的结果调用 `build_coverage_report()`，再向 `extract_occurrences()`
+传入已审阅的 candidate ID。
+`validate_translation()` 校验正文与链接标签。`render_html()` 根据当前源快照和验证结果返回
+完整的译版 HTML 字节，复核段落身份、宏和链接结构，保留原始 BOM 和换行。
+
+首版识别段落中的普通正文、HTML 标题、受限条件宏和静态选项。脚本、图片属性、动态表达式
+和无法解析的语法可在覆盖报告中定位。CLI、GUI、doctor 和耐久 Sync 接入见
+[SugarCube 适配计划](plans/twine-sugarcube-adapter.md)与
+[#613](https://github.com/hu-border-collie/renpy-translation-lab/issues/613)。
 
 ## 扫描与等价性
 

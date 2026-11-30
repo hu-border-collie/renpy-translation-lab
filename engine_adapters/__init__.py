@@ -95,6 +95,7 @@ from .rpgmaker_mv import (
     MvSupportWindow,
     RpgMakerMvAdapter,
 )
+from .sugarcube import SugarCubeAdapter
 
 __all__ = [
     "CANDIDATE_SCHEMA_VERSION",
@@ -116,6 +117,7 @@ __all__ = [
     "MvProjectDiscovery",
     "MvSupportWindow",
     "RpgMakerMvAdapter",
+    "SugarCubeAdapter",
     "UNIT_OCCURRENCE_SCHEMA_VERSION",
     "VALIDATION_SCHEMA_VERSION",
     "WRITEBACK_PLAN_SCHEMA_VERSION",
