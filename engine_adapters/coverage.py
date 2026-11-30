@@ -128,6 +128,14 @@ REVIEW_FINDING_CODES = frozenset(
         "review.invalid_exclusion",
     }
 )
+_SUGARCUBE_REASON_CODES = frozenset({
+    "sugarcube.static_text",
+    "sugarcube.static_choice",
+    "sugarcube.dynamic_text",
+    "sugarcube.unsupported_markup",
+    "sugarcube.non_narrative_passage",
+    "sugarcube.story_asset",
+})
 REPORT_REASON_CODES = frozenset(
     {
         "coverage.inventory.duplicate_candidate",
@@ -199,13 +207,21 @@ def inventory_digest(inventory: CandidateInventory) -> str:
     return digest_json(payload)
 
 
-def classification_rules_digest() -> str:
+def _candidate_reason_codes(engine: str) -> frozenset[str]:
+    # Keep existing engines' persisted coverage and review digests valid.
+    if engine == "sugarcube":
+        return CANDIDATE_REASON_CODES | _SUGARCUBE_REASON_CODES
+    return CANDIDATE_REASON_CODES
+
+
+def classification_rules_digest(engine: str = "") -> str:
+    """Return the classification rules used for the engine's coverage reports."""
     return digest_json(
         {
             "candidate_schema_version": CANDIDATE_SCHEMA_VERSION,
             "classifications": sorted(CLASSIFICATIONS),
             "scopes": sorted(SCOPES),
-            "candidate_reason_codes": sorted(CANDIDATE_REASON_CODES),
+            "candidate_reason_codes": sorted(_candidate_reason_codes(engine)),
         }
     )
 
@@ -280,6 +296,7 @@ def _inventory_invariant_errors(
     report_reasons: Counter[str] = Counter()
     seen_ids: set[str] = set()
     seen_positions: set[str] = set()
+    candidate_reason_codes = _candidate_reason_codes(project.engine)
 
     if project.source_fingerprint != source_fingerprint(project):
         errors.append("Project source fingerprint does not match source documents.")
@@ -352,7 +369,7 @@ def _inventory_invariant_errors(
             invalid = True
         if not candidate.reason_codes:
             invalid = True
-        if any(code not in CANDIDATE_REASON_CODES for code in candidate.reason_codes):
+        if any(code not in candidate_reason_codes for code in candidate.reason_codes):
             invalid = True
         if candidate.locator.engine != inventory.engine:
             invalid = True
@@ -399,7 +416,7 @@ def build_coverage_report(
     )
     audit_reason_codes = tuple(sorted(set(draft.reason_codes)))
     for code in audit_reason_codes:
-        if code not in CANDIDATE_REASON_CODES and code not in REPORT_REASON_CODES:
+        if code not in _candidate_reason_codes(project.engine) and code not in REPORT_REASON_CODES:
             invariant_errors.append(f"Unknown report reason code: {code}")
             report_reasons["coverage.inventory.invalid_candidate"] += 1
         reason_counts[code] += 1
@@ -454,7 +471,7 @@ def build_coverage_report(
         status = "ready"
 
     inv_digest = inventory_digest(inventory)
-    rules_digest = classification_rules_digest()
+    rules_digest = classification_rules_digest(project.engine)
     overrides_digest = extraction_overrides_digest or digest_json([])
     digest_payload = {
         "coverage_digest_schema_version": COVERAGE_DIGEST_SCHEMA_VERSION,
@@ -602,7 +619,7 @@ def validate_coverage_report_freshness(
             "project_snapshot_fingerprint",
             project.project_snapshot_fingerprint,
         ),
-        ("classification_rules_digest", classification_rules_digest()),
+        ("classification_rules_digest", classification_rules_digest(project.engine)),
     )
     for field_name, expected in comparisons:
         if str(payload.get(field_name) or "") != str(expected or ""):
