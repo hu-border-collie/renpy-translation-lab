@@ -142,10 +142,11 @@ _NON_PROSE_TAGS = {"init", "widget", "twine.audio", "twine.image", "twine.video"
 _ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);")
 _VARIABLE = re.compile(r"[$]|(?<![\w_])_[A-Za-z_]")
 _TEMPLATE_START = re.compile(r"\?[A-Za-z]")
-# A template can sit directly after a SugarCube variable or inside translated prose.
+# Template names follow SugarCube's ASCII grammar, including hyphens.
+# Do not backtrack to a prefix when the suffix check rejects a complex form.
 _PLACEHOLDER = re.compile(
     r"(?<![\w$?])\$[A-Za-z][A-Za-z0-9_]*(?![\w$\[]|\.[A-Za-z_])"
-    r"|(?<!\?)\?[A-Za-z][A-Za-z0-9_]*(?![A-Za-z0-9_\[]|\.[A-Za-z_])"
+    r"|(?<!\?)\?[A-Za-z][A-Za-z0-9_-]*+(?!\[|\.[A-Za-z_])"
 )
 _INLINE_MARKUP = re.compile(r"''|//|__|@@|==|\^\^|~~|%%%|&(?:#|[A-Za-z])")
 _SYNTAX = re.compile(

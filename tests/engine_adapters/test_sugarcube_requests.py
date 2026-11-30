@@ -310,13 +310,56 @@ class SugarCubeRequestTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), self.original.encode("utf-8"))
 
     def test_unprotected_template_forms_are_reported_as_dynamic(self):
-        self.inputs(
-            "short_event.html",
-            lambda html: html.replace(
-                "You earned $points points, ?name.", "Score: $points?name.display."
+        for name in ("name", "player-name"):
+            with self.subTest(name=name):
+                self.inputs(
+                    "short_event.html",
+                    lambda html: html.replace(
+                        "You earned $points points, ?name.", f"Score: $points?{name}.display."
+                    ),
+                )
+                matches = [c for c in self.inventory.candidates if "Score:" in c.raw_excerpt]
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(matches[0].classification, "unsupported")
+                self.assertIn("sugarcube.dynamic_text", matches[0].reason_codes)
+
+    def test_hyphenated_templates_preserve_the_full_runtime_name(self):
+        for source, translated, shortened, expected in (
+            (
+                "Welcome, ?player-name.",
+                "欢迎，?player-name。",
+                "欢迎，?player。",
+                ("?player-name",),
             ),
-        )
-        matches = [c for c in self.inventory.candidates if "Score:" in c.raw_excerpt]
-        self.assertEqual(len(matches), 1)
-        self.assertEqual(matches[0].classification, "unsupported")
-        self.assertIn("sugarcube.dynamic_text", matches[0].reason_codes)
+            (
+                "Score: $points?player_name-2-.",
+                "得分：$points?player_name-2-分。",
+                "得分：$points?player_name-2分。",
+                ("$points", "?player_name-2-"),
+            ),
+        ):
+            with self.subTest(source=source):
+                self.inputs(
+                    "short_event.html",
+                    lambda html: html.replace("You earned $points points, ?name.", source),
+                )
+                plan = self.build()
+                row = next(
+                    row for req in plan.requests for row in self.targets(req) if row.text == source
+                )
+                (occurrence,) = self.adapter.extract_occurrences(
+                    self.project, self.inventory, [row.occurrence_id]
+                )
+                self.assertEqual(
+                    self.adapter.validate_translation(occurrence, shortened).status, "block"
+                )
+                self.assertEqual(row.placeholders, expected)
+                validated = ValidatedTranslation(
+                    occurrence,
+                    translated,
+                    self.adapter.validate_translation(occurrence, translated),
+                )
+                preview = self.adapter.render_html(
+                    self.project, [validated], self.adapter.read_live_documents(self.project)
+                )
+                self.assertIn(translated, unescape(preview.decode("utf-8")))
