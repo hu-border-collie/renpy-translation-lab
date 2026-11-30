@@ -1,4 +1,4 @@
-"""Local response receipts for Ren'Py Sync RAG document batches."""
+"""Local response receipts for synchronous RAG document embedding batches."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -16,22 +16,22 @@ from execution.sync_response_checkpoint import (
 
 @dataclass
 class SyncRagRecovery:
-    """Scope one explicit retry to the applied preview and an exact dispatch."""
+    """Scope one explicit retry to the workflow's material and an exact dispatch."""
 
-    preview_fingerprint: str
+    scope_fingerprint: str
     retry_token: str = ''
     matched: bool = False
     attempted: bool = False
 
     def confirmation(self, marker):
-        return digest_json([self.preview_fingerprint, marker['key'], marker['nonce']])
+        return digest_json([self.scope_fingerprint, marker['key'], marker['nonce']])
 
 
 class SyncRagUnknownOutcome(SyncRequestUnknownError):
     """An embedding dispatch may have run without a saved response."""
 
     def __init__(self, confirmation_token=''):
-        super().__init__('A Sync RAG batch was dispatched without a saved response. Reissuing it may incur duplicate charges.')
+        super().__init__('A RAG embedding batch was dispatched without a saved response. Reissuing it may incur duplicate charges.')
         self.confirmation_token = confirmation_token
 
 
@@ -52,7 +52,7 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
             marker = read_record(self._dispatch_path)
             if (not re.fullmatch(r'[0-9a-f]{64}', str(marker.get('key', '')))
                     or not re.fullmatch(r'[0-9a-f]{32}', str(marker.get('nonce', '')))):
-                raise SyncResponseCheckpointError('Sync RAG dispatch marker is invalid.')
+                raise SyncResponseCheckpointError('RAG embedding dispatch marker is invalid.')
             if self._saved_response(marker['key']) is not None:
                 # The process may stop between committing the receipt and retiring the marker.
                 self._dispatch_path.unlink()
@@ -68,16 +68,23 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
             return None
         saved = read_record(path)
         if saved.get('key') != key or not isinstance(saved.get('response'), dict):
-            raise SyncResponseCheckpointError('Sync RAG embedding receipt binding is invalid.')
+            raise SyncResponseCheckpointError('RAG embedding receipt binding is invalid.')
         return saved['response']
 
     @staticmethod
     def has_pending(path):
         return path.exists() or path.with_suffix('.dispatch.json').exists()
 
+    @staticmethod
+    def has_unpublished_responses(path):
+        """Detect recovery work even when an older writer shares the vector journal."""
+        return path.with_suffix('.dispatch.json').exists() or any(
+            path.parent.glob(f'{path.stem}.*.receipt.json')
+        )
+
     def require_no_dispatch(self):
         if self._outstanding is not None:
-            raise SyncResponseCheckpointError('An outstanding Sync RAG dispatch has no matching pending batch.')
+            raise SyncResponseCheckpointError('An outstanding RAG embedding dispatch has no matching pending batch.')
 
     def receive_batch(self, request, build_adapter, *, record_fingerprints):
         """Save safe response fields before decoding, or replay a matching receipt."""
@@ -92,7 +99,7 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
             result = decode_embedding_receipt(request, response)
         except EmbeddingBackendError as exc:
             raise SyncResponseCheckpointError(
-                f'Saved Sync RAG embedding response failed validation ({path.name}). '
+                f'Saved RAG embedding response failed validation ({path.name}). '
                 'Repeating the same update replays this response locally.'
             ) from exc
         if replayed:
@@ -110,7 +117,7 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
                 raise SyncRagUnknownOutcome(confirmation)
             recovery.matched = True
         elif recovery is not None and recovery.retry_token:
-            raise SyncRagRetryDeferred('This batch is outside the confirmed Sync RAG retry.')
+            raise SyncRagRetryDeferred('This batch is outside the confirmed RAG embedding retry.')
 
         # Credential/client errors before the dispatch marker are safe to retry.
         adapter = build_adapter(single_attempt=recovery is not None)

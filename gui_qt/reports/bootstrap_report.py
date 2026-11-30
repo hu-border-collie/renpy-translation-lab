@@ -20,6 +20,7 @@ class BootstrapSummary:
     message: str
     facts: list[str]
     findings: list[str]
+    confirmation_token: str = ""
 
 
 @dataclass(frozen=True)
@@ -512,6 +513,22 @@ def summarize_rag_bootstrap_output(output: str, exit_code: int) -> BootstrapSumm
     findings: list[str] = []
     if values.get("error"):
         findings.append(values["error"])
+
+    status = values.get("status")
+    if status in {"outcome_unknown", "resume_required"}:
+        unknown = status == "outcome_unknown"
+        token = values.get("confirmation_token", "") if unknown else ""
+        return BootstrapSummary(
+            kind="rag",
+            status="warning",
+            heading=BOOTSTRAP_PROGRESS_COPY["batch_history_pending"],
+            message=BOOTSTRAP_PROGRESS_COPY[
+                "batch_history_unknown" if unknown else "batch_history_resume_hint"
+            ],
+            facts=extend_facts_with_notices(facts, findings),
+            findings=findings,
+            confirmation_token=token if re.fullmatch(r"[0-9a-f]{64}", token) else "",
+        )
 
     resume_hint = (
         BOOTSTRAP_PROGRESS_COPY["batch_history_resume_hint"]

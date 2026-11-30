@@ -1129,6 +1129,11 @@ GAMES_REGISTRY_SOURCE_URL_COPY = {
 BOOTSTRAP_PROGRESS_COPY = {
     "batch_history_command": "预建或继续预建 Ren’Py 记忆库",
     "batch_history_resume_hint": "已保存可恢复的向量。再次预建可复用仍匹配的向量。",
+    "batch_history_pending": "记忆库预建待继续",
+    "batch_history_unknown": "有一批已派发但未保存响应。确认可能重复计费后才会重试该批。",
+    "batch_history_retry_command": "确认重试结果未知的 Ren’Py 记忆库批次",
+    "batch_history_retry_title": "确认重试记忆库批次",
+    "batch_history_retry_message": "供应商可能已经处理该批次。仅重试这一批也可能重复计费。是否继续？",
     "source_command": "MV 预建原文索引（分批保存、续建与失败诊断）",
     "history_command": "MV 预建已审阅历史（分批保存、续建与失败诊断）",
     "scanning": "正在扫描原文…",
