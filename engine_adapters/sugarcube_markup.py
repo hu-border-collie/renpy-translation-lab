@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import unescape
 from html.entities import html5
 from html.parser import HTMLParser
@@ -141,6 +141,13 @@ _SPECIAL_PASSAGES = {
 _NON_PROSE_TAGS = {"init", "widget", "twine.audio", "twine.image", "twine.video", "twine.vtt"}
 _ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);")
 _VARIABLE = re.compile(r"[$]|(?<![\w_])_[A-Za-z_]")
+_TEMPLATE_START = re.compile(r"\?[A-Za-z]")
+# Template names follow SugarCube's ASCII grammar, including hyphens.
+# Do not backtrack to a prefix when the suffix check rejects a complex form.
+_PLACEHOLDER = re.compile(
+    r"(?<![\w$?])\$[A-Za-z][A-Za-z0-9_]*(?![\w$\[]|\.[A-Za-z_])"
+    r"|(?<!\?)\?[A-Za-z][A-Za-z0-9_-]*+(?!\[|\.[A-Za-z_])"
+)
 _INLINE_MARKUP = re.compile(r"''|//|__|@@|==|\^\^|~~|%%%|&(?:#|[A-Za-z])")
 _SYNTAX = re.compile(
     r"<<|<|\[\[|\[(?:[<>]?img)\[|/\*|/%|\"\"\"|\{\{\{|"
@@ -154,6 +161,9 @@ _MACRO = re.compile(
     rf"(?P<args>(?:{_DQ}|{_SQ}|[^'\"<>\x60]|>(?!>)|<(?!<))*)>>"
 )
 _STATIC_MACRO_ARGS = re.compile(rf"\s+(?P<label>{_DQ}|{_SQ})(?:\s+(?P<target>{_DQ}|{_SQ}))?\s*")
+_QUOTED_ARGUMENT = re.compile(r"""(['"])([^'"\\\r\n]+)\1""")
+_STATIC_SELECTOR = re.compile(r"#[A-Za-z_][\w-]*")
+_HTML_ID = re.compile(r"""(?i)\s+id\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""")
 _TAG = re.compile(rf"</?(?P<name>[a-zA-Z][\w-]*)(?:\s+(?:{_DQ}|{_SQ}|[^'\"<>])*?)?\s*/?>")
 _WIKI_LINK = re.compile(
     rf"\[\[(?P<body>[^\[\]\r\n]+)"
@@ -166,9 +176,29 @@ _PLAIN_TAGS = set(
     "sub sup table tbody td th thead tr u ul".split()
 )
 _OPAQUE_TAGS = {"code", "nowiki", "pre", "script", "style", "textarea"}
-_CONTAINERS = {"if", "link", "nobr"}
+_CONTAINERS = {"if", "link", "nobr", "replace"}
 _CONTROL = {"-", "=", "goto", "include", "print", "run", "set", "unset"}
 _OUTPUT_MACROS = {"-", "=", "print"}
+
+
+@dataclass(frozen=True)
+class BranchArm:
+    group: int
+    arm: int
+    kind: str
+    condition: str
+    earlier_conditions: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MarkupEvent:
+    offset: int
+    kind: str
+    argument: str
+    branches: tuple[BranchArm, ...]
+    action: int | None
+    selector: str
+    trigger: int | None
 
 
 @dataclass(frozen=True)
@@ -179,14 +209,38 @@ class Region:
     text: str = ""
     quote: str = ""
     detail: str = ""
+    branches: tuple[BranchArm, ...] = ()
+    action: int | None = None
+    selector: str = ""
+    destination: str = ""
+    trigger: int | None = None
 
     @property
     def translatable(self) -> bool:
         return self.kind in {"body", "wiki_label", "wiki_bare", "macro_label"}
 
 
+@dataclass(frozen=True)
+class PassageScan:
+    regions: tuple[Region, ...]
+    events: tuple[MarkupEvent, ...] = ()
+
+
+@dataclass
+class _Frame:
+    name: str
+    offset: int
+    branch: BranchArm | None = None
+    selector: str = ""
+
+
+def placeholders(text: str) -> tuple[str, ...]:
+    """Return supported literal placeholders, in source order."""
+    return tuple(match[0] for match in _PLACEHOLDER.finditer(text))
+
+
 def _literal_issue(text: str) -> str:
-    if _VARIABLE.search(text):
+    if _VARIABLE.search(text) or _TEMPLATE_START.search(text):
         return "dynamic"
     if any(c in "<>[]{}\\\x85\u2028\u2029" or ord(c) < 32 for c in text) or _INLINE_MARKUP.search(
         text
@@ -195,13 +249,16 @@ def _literal_issue(text: str) -> str:
     return ""
 
 
-def safe_translation(text: str, kind: str, quote: str) -> bool:
+def safe_translation(
+    text: str, kind: str, quote: str, expected_placeholders: tuple[str, ...] = ()
+) -> bool:
     """Allow literal replacements only, with the delimiters of each context protected."""
     return (
         bool(text)
         and text == text.strip()
         and any(c.isalpha() for c in text)
-        and not _literal_issue(text)
+        and placeholders(text) == expected_placeholders
+        and not _literal_issue(_PLACEHOLDER.sub(" ", text) if expected_placeholders else text)
         and not (kind.startswith("wiki_") and ('"' in text or "|" in text))
         and not (quote and quote in text)
     )
@@ -230,16 +287,51 @@ class _MarkupScan:
         self.text = text
         self.names = names
         self.regions: list[Region] = []
-        self.stack: list[tuple[str, bool]] = []
+        self.events: list[MarkupEvent] = []
+        self.stack: list[_Frame] = []
+        self.html_ids: set[str] = set()
+        self.replacements: set[str] = set()
 
-    def literal(self, start: int, end: int, kind: str, quote: str = "") -> None:
+    def context(self) -> tuple[tuple[BranchArm, ...], int | None, str, int | None]:
+        branches = tuple(frame.branch for frame in self.stack if frame.branch is not None)
+        actions = [frame.offset for frame in self.stack if frame.name == "link"]
+        selector = next((frame.selector for frame in reversed(self.stack) if frame.selector), "")
+        return branches, actions[0] if actions else None, selector, actions[-1] if actions else None
+
+    def add(self, region: Region) -> None:
+        branches, action, selector, trigger = self.context()
+        self.regions.append(
+            replace(
+                region,
+                branches=branches,
+                action=action if action is not None else region.action,
+                selector=selector,
+                trigger=region.action if region.action is not None else trigger,
+            )
+        )
+
+    def literal(
+        self, start: int, end: int, kind: str, quote: str = "", destination: str = ""
+    ) -> None:
         raw = self.text[start:end]
         left = len(raw) - len(raw.lstrip())
         right = len(raw.rstrip())
         value = raw[left:right]
-        issue = _literal_issue(value)
-        if issue or any(c.isalpha() for c in value):
-            self.regions.append(Region(start + left, start + right, issue or kind, value, quote))
+        # Action result prose may contain a statically delimited variable or
+        # template field. Character properties, expressions and labels stay opaque.
+        prose = _PLACEHOLDER.sub(" ", value) if kind == "body" else value
+        issue = _literal_issue(prose)
+        if issue or any(c.isalpha() for c in prose):
+            self.add(
+                Region(
+                    start + left,
+                    start + right,
+                    issue or kind,
+                    value,
+                    quote,
+                    destination=destination,
+                )
+            )
 
     def body(self, start: int, end: int) -> None:
         for line in re.finditer(r"[^\r\n]+", self.text[start:end]):
@@ -265,10 +357,10 @@ class _MarkupScan:
                 target, label, stop = body[split.end() :].strip(), origin, origin + split.start()
             kind = "wiki_label"
         else:
-            self.regions.append(Region(*match.span(), "dynamic"))
+            self.add(Region(*match.span(), "dynamic"))
             return
         if target not in self.names:
-            self.regions.append(Region(*match.span(), "dynamic"))
+            self.add(Region(*match.span(), "dynamic"))
             return
         raw = self.text[label:stop]
         value = raw.strip()
@@ -277,29 +369,47 @@ class _MarkupScan:
         if kind == "wiki_label" and re.fullmatch(rf"{_DQ}|{_SQ}", value) and "\\" not in value:
             value = value[1:-1]
         elif kind == "wiki_label" and _WIKI_EXPRESSION.search(value):
-            self.regions.append(Region(*match.span(), "dynamic"))
+            self.add(Region(*match.span(), "dynamic"))
             return
         issue = _literal_issue(value)
         if issue or any(c.isalpha() for c in value):
-            self.regions.append(Region(label, stop, issue or kind, value))
+            self.add(
+                Region(label, stop, issue or kind, value, action=match.start(), destination=target)
+            )
 
     def macro(self, match: re.Match[str]) -> int:
         name, args = match["name"], match["args"]
         if match["closing"]:
-            if args.strip() or not self.stack or self.stack.pop()[0] != name:
+            if args.strip() or not self.stack or self.stack.pop().name != name:
                 raise ValueError("sugarcube.markup.unbalanced_macro")
         elif name in {"elseif", "else"}:
+            previous = self.stack[-1].branch if self.stack else None
             if (
-                not self.stack
-                or self.stack[-1] != ("if", False)
+                previous is None
+                or previous.kind == "else"
                 or bool(args.strip()) != (name == "elseif")
             ):
                 raise ValueError("sugarcube.markup.unbalanced_macro")
-            self.stack[-1] = ("if", name == "else")
+            self.stack[-1].branch = BranchArm(
+                previous.group,
+                previous.arm + 1,
+                name,
+                args.strip(),
+                (*previous.earlier_conditions, previous.condition),
+            )
         elif name in _CONTAINERS:
             if name == "if" and not args.strip() or name == "nobr" and args.strip():
                 raise ValueError("sugarcube.markup.invalid_macro_args")
-            self.stack.append((name, False))
+            frame = _Frame(name, match.start())
+            if name == "if":
+                frame.branch = BranchArm(match.start(), 0, name, args.strip())
+            if name == "replace":
+                arg = _QUOTED_ARGUMENT.fullmatch(args.strip())
+                if not arg or not _STATIC_SELECTOR.fullmatch(arg[2]) or self.context()[1] is None:
+                    raise ValueError("sugarcube.markup.unsupported_replace")
+                frame.selector = arg[2]
+                self.replacements.add(arg[2][1:])
+            self.stack.append(frame)
             if name == "link":
                 label_args = _STATIC_MACRO_ARGS.fullmatch(args)
                 if (
@@ -307,19 +417,27 @@ class _MarkupScan:
                     or (label_args["target"] and label_args["target"][1:-1] not in self.names)
                     or "\\" in label_args["label"]
                 ):
-                    self.regions.append(Region(*match.span(), "dynamic"))
+                    self.add(Region(*match.span(), "dynamic"))
                 else:
                     start, end = label_args.span("label")
                     offset = match.start("args")
                     self.literal(
-                        offset + start + 1, offset + end - 1, "macro_label", label_args["label"][0]
+                        offset + start + 1,
+                        offset + end - 1,
+                        "macro_label",
+                        label_args["label"][0],
+                        label_args["target"][1:-1] if label_args["target"] else "",
                     )
         elif name in {"script", "widget"}:
+            self.events.append(MarkupEvent(match.start(), "opaque", "", *self.context()))
             return self.opaque(match.end(), f"<</{name}>>", match.start())
         elif name in _OUTPUT_MACROS:
-            self.regions.append(Region(*match.span(), "dynamic"))
+            self.add(Region(*match.span(), "dynamic"))
+            self.events.append(MarkupEvent(match.start(), "opaque", "", *self.context()))
         elif name not in _CONTROL:
             raise ValueError("sugarcube.markup.unsupported_macro")
+        else:
+            self.events.append(MarkupEvent(match.start(), name, args.strip(), *self.context()))
         return match.end()
 
     def opaque(self, start: int, closing: str, origin: int, *, report: bool = True) -> int:
@@ -328,10 +446,10 @@ class _MarkupScan:
             raise ValueError("sugarcube.markup.unclosed_region")
         end += len(closing)
         if report:
-            self.regions.append(Region(origin, end, "unsupported"))
+            self.add(Region(origin, end, "unsupported"))
         return end
 
-    def scan(self) -> list[Region]:
+    def scan(self) -> None:
         cursor = 0
         while (marker := _SYNTAX.search(self.text, cursor)) is not None:
             start = marker.start()
@@ -346,50 +464,76 @@ class _MarkupScan:
                 self.wiki(match)
                 cursor = match.end()
             elif (tag := _TAG.match(self.text, start)) and tag["name"].lower() in _PLAIN_TAGS:
+                if attr := _HTML_ID.search(tag[0]):
+                    self.html_ids.add(next(value for value in attr.groups() if value is not None))
                 if tag["name"].lower() == "img" or re.search(
                     r"\b(?:alt|title|aria-label)\s*=", tag[0], re.I
                 ):
-                    self.regions.append(
+                    self.add(
                         Region(start, tag.end(), "asset", detail="sugarcube.markup.html_asset")
                     )
                 cursor = tag.end()
             elif tag and tag["name"] in _OPAQUE_TAGS and not self.text.startswith("</", start):
+                if tag["name"] == "script":
+                    self.events.append(MarkupEvent(start, "opaque", "", *self.context()))
                 cursor = self.opaque(tag.end(), f"</{tag['name']}>", start)
             else:
                 raise ValueError("sugarcube.markup.unsupported_syntax")
         self.body(cursor, len(self.text))
         if self.stack:
             raise ValueError("sugarcube.markup.unbalanced_macro")
-        return self.regions
+        if self.replacements - self.html_ids:
+            raise ValueError("sugarcube.markup.replace_target_unresolved")
 
 
-def passage_regions(passage: Passage, names: set[str]) -> tuple[Region, ...]:
-    """Find source substrings with safe literal spans, reporting unsupported material separately."""
+def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
+    """Index safe spans and static structure with offsets in the original passage."""
     raw = passage.raw
     tags = set(passage.attributes.get("tags", "").lower().split())
     if tags & _NON_PROSE_TAGS or passage.attributes["name"] in _SPECIAL_PASSAGES:
-        return (Region(0, len(raw), "excluded"),)
+        return PassageScan((Region(0, len(raw), "excluded"),))
     try:
         text, ends, shifts = _decode_with_offsets(raw)
-        regions = _MarkupScan(text, names).scan()
+        scan = _MarkupScan(text, names)
+        scan.scan()
     except ValueError as exc:
-        return (Region(0, len(raw), "unsupported", detail=str(exc)),)
+        return PassageScan((Region(0, len(raw), "unsupported", detail=str(exc)),))
 
     def position(offset: int) -> int:
         index = bisect_right(ends, offset)
         return offset + (shifts[index - 1] if index else 0)
 
-    return tuple(
-        Region(
-            position(region.start),
-            position(region.end),
-            region.kind,
-            region.text,
-            region.quote,
-            region.detail,
-        )
-        for region in regions
+    def branch_offsets(branches: tuple[BranchArm, ...]) -> tuple[BranchArm, ...]:
+        return tuple(replace(arm, group=position(arm.group)) for arm in branches)
+
+    return PassageScan(
+        tuple(
+            replace(
+                region,
+                start=position(region.start),
+                end=position(region.end),
+                action=position(region.action) if region.action is not None else None,
+                trigger=position(region.trigger) if region.trigger is not None else None,
+                branches=branch_offsets(region.branches),
+            )
+            for region in scan.regions
+        ),
+        tuple(
+            replace(
+                event,
+                offset=position(event.offset),
+                action=position(event.action) if event.action is not None else None,
+                trigger=position(event.trigger) if event.trigger is not None else None,
+                branches=branch_offsets(event.branches),
+            )
+            for event in scan.events
+        ),
     )
+
+
+def passage_regions(passage: Passage, names: set[str]) -> tuple[Region, ...]:
+    """Find source substrings with safe literal spans, reporting unsupported material separately."""
+    return scan_passage(passage, names).regions
 
 
 def structure_signature(passage: Passage, names: set[str]) -> str:
