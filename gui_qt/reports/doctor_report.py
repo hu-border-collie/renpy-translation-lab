@@ -708,12 +708,17 @@ def _summarize_doctor_parsed(
         coverage = parsed.get('coverage') or {}
         issues = engine.get('issues') or []
         blocked = exit_code != 0 or engine.get('status') != 'ready'
-        needs_review = any(issue.get('code') == 'engine.sugarcube.scope_review_required' for issue in issues)
+        codes = {issue.get('code') for issue in issues}
+        if 'engine.sugarcube.relative_resources' in codes:
+            message = SUGARCUBE_PROJECT_COPY['relative_resources']
+        elif 'engine.sugarcube.scope_review_required' in codes:
+            message = SUGARCUBE_PROJECT_COPY['review_required']
+        else:
+            message = str(issues[0].get('message')) if issues else SUGARCUBE_PROJECT_COPY['ready_message']
         return DoctorSummary(
             status='blocked' if blocked else 'ready', mode=mode,
             heading=SUGARCUBE_PROJECT_COPY['blocked_heading' if blocked else 'ready_heading'],
-            message=(SUGARCUBE_PROJECT_COPY['review_required'] if needs_review else
-                     str(issues[0].get('message')) if issues else SUGARCUBE_PROJECT_COPY['ready_message']),
+            message=message,
             facts=[f"引擎：SugarCube {info['format_version']}"] if info.get('format_version') else [],
             detail_facts=[*format_coverage_detail_facts(coverage),
                           *[str(info[key]) for key in ('source_html', 'output_html') if info.get(key)]],

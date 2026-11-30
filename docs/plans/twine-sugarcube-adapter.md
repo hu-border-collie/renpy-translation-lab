@@ -6,7 +6,7 @@
 
 ## 首版支持范围
 
-- **输入和输出。** 输入须能从 `tw-storydata` 和 `tw-passagedata` 解析出故事格式、版本、入口和段落清单。首版以导出的 HTML 为输入，在独立输出路径生成完整 HTML。Twee 源文件、其他 SugarCube 版本、Harlowe 和 Chapbook 延后评估。 [SugarCube 2.37.3 发行记录](https://github.com/tmedwards/sugarcube-2/releases/tag/v2.37.3)
+- **输入和输出。** 输入须能从 `tw-storydata` 和 `tw-passagedata` 解析出故事格式、版本、入口和段落清单。首版以资源已内嵌的导出 HTML 为输入，在独立输出路径生成完整 HTML。对搬移后会失效的静态 HTML 和 CSS 相对资源路径，启动、检查和写回均阻断。Twee 源文件、其他 SugarCube 版本、Harlowe 和 Chapbook 延后评估。 [SugarCube 2.37.3 发行记录](https://github.com/tmedwards/sugarcube-2/releases/tag/v2.37.3)
 - **正文与选项。** 提取能确定是玩家可见的静态正文、标题、纯文本链接标签和 `<<link>>` 的静态标签。支持条件分支中的正文。对于同时用作显示文字和目标的 `[[目标]]`，须先通过夹具验证能拆成中文标签和原目标，并保留可能存在的 setter，再开放写回。 [SugarCube 链接语法](https://www.motoslave.net/sugarcube/2/docs/#markup-link) · [链接宏](https://www.motoslave.net/sugarcube/2/docs/#macros-macro-link)
 - **结构与覆盖。** 保留 passage 名称、ID、标签、入口、链接目标、变量、setter、表达式和宏结构。静态可识别的动态文本来源、脚本生成 UI、自定义宏、样式和图片文字进入覆盖清单，记录排除或待审理由。未识别的语法按最小可定位范围隔离，隔离范围不参与翻译和写回。
 

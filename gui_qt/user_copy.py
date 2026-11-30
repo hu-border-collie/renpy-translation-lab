@@ -1855,6 +1855,7 @@ SUGARCUBE_PROJECT_COPY = {
     "blocked_heading": "SugarCube 项目需要检查",
     "ready_message": "可以在同步翻译页启动任务，并在检查通过后打开 HTML 预览。",
     "review_required": "请导出覆盖报告，完成并导入当前 HTML 的覆盖审阅。",
+    "relative_resources": "原始 HTML 使用了相对资源路径。请先提供资源已内嵌的单文件导出。",
     "preview_label": "在浏览器打开 HTML 预览",
 }
 

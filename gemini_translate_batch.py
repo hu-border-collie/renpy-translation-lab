@@ -24000,6 +24000,9 @@ def _collect_sugarcube_doctor():
         }
         count = info['selected_count']
         coverage = summarize_coverage_for_doctor(snapshot, review_path=resolve_coverage_review_path())
+        if snapshot.relocation_error:
+            issues.append({'code': 'engine.sugarcube.relative_resources', 'severity': 'error',
+                           'message': snapshot.relocation_error})
         if snapshot.review_error:
             issues.append({'code': 'engine.sugarcube.scope_review_required', 'severity': 'error',
                            'message': snapshot.review_error})
@@ -24053,11 +24056,11 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
         plan_build = None
         if resume_store is None:
             capabilities = routing.capabilities.get(route.profile_id)
-            window = (getattr(capabilities, 'context_limit_tokens', None)
-                      or getattr(capabilities, 'context_budget_tokens', None) or 32768)
+            window = getattr(capabilities, 'context_limit_tokens', None) or 32768
             plan_build = snapshot.sync.build_plan(
                 context_window_tokens=window,
                 max_output_tokens=min(legacy.SYNC_MAX_OUTPUT_TOKENS, max(1, window // 2)),
+                input_budget_tokens=getattr(capabilities, 'context_budget_tokens', None),
                 scene_budget=SugarCubeRequestBudget(legacy.MAX_ITEMS, legacy.MAX_CHARS),
                 model_profile_snapshot=profile,
             )
@@ -25137,6 +25140,10 @@ def _run_translate_preflight(args):
 
     risks = []
     if sugarcube_mode:
+        if context.adapter_snapshot.relocation_error:
+            risks.append(_preflight_risk(
+                'SUGARCUBE_RELATIVE_RESOURCES', 'error', context.adapter_snapshot.relocation_error,
+            ))
         if context.adapter_snapshot.review_error:
             risks.append(_preflight_risk(
                 'SUGARCUBE_SCOPE_REVIEW_REQUIRED', 'error', '请先完成并导入当前 HTML 的覆盖审阅。',

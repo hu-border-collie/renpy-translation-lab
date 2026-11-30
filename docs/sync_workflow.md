@@ -190,6 +190,8 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 在 `translator_config.json` 选择 `engine: "sugarcube"`，设置项目的 `game_root`，并填写 `sugarcube.source_html` 和 `sugarcube.output_html`。两条路径都在项目目录内，相对路径以 `game_root` 为基准。输出路径应指向新的独立 HTML。可选的 `sugarcube.candidate_ids` 使用覆盖清单中的候选 ID 限定试译范围，留空时使用经覆盖审阅的可译候选。
 
+请使用资源已内嵌的单文件导出。检查会拦截搬移后会失效的静态 HTML 和 CSS 相对资源路径，例如 `href="theme.css"`。运行前可以用 `doctor` 查看拦截原因。模型配置的 `context_budget_tokens` 限制每个请求的输入估算，请求还要在模型总窗口内留出输出空间。单条文本仍超限时，启动会在调用模型前报错。
+
 ```powershell
 python gemini_translate_batch.py doctor
 python gemini_translate_batch.py coverage-status --export-dir <COVERAGE_DIR>

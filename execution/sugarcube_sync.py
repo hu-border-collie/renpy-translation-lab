@@ -72,14 +72,12 @@ def _bounded_payload(payload, expected_ids, instruction, input_limit):
     return selected
 
 
-def _fit_scene(payload, expected_ids, instruction, context_window_tokens, max_output_tokens):
+def _fit_scene(payload, expected_ids, instruction, input_limit, max_output_tokens):
     expected = set(expected_ids)
     targets = [row for row in payload["texts"] if row["occurrence_id"] in expected]
     output = _output_estimate(targets)
     if output <= max_output_tokens:
-        selected = _bounded_payload(
-            payload, expected_ids, instruction, context_window_tokens - max_output_tokens
-        )
+        selected = _bounded_payload(payload, expected_ids, instruction, input_limit)
         if selected is not None:
             yield selected, output
             return
@@ -96,7 +94,7 @@ def _fit_scene(payload, expected_ids, instruction, context_window_tokens, max_ou
     if boundaries:
         mid = min(boundaries, key=lambda index: abs(index - mid))
     for group in (expected_ids[:mid], expected_ids[mid:]):
-        yield from _fit_scene(payload, group, instruction, context_window_tokens, max_output_tokens)
+        yield from _fit_scene(payload, group, instruction, input_limit, max_output_tokens)
 
 
 def _fingerprint(request):
@@ -176,16 +174,22 @@ class SugarCubeSync:
         *,
         context_window_tokens: int,
         max_output_tokens: int,
+        input_budget_tokens: int | None = None,
         scene_budget: SugarCubeRequestBudget = SugarCubeRequestBudget(),
         model_profile_snapshot: Mapping[str, Any] | None = None,
     ) -> plans.PlanBuild:
-        """Freeze bounded scene prompts and an exact, non-overlapping target partition."""
+        """Freeze scene prompts under both the input budget and the total window."""
         if (
             type(context_window_tokens) is not int
             or type(max_output_tokens) is not int
             or not 0 < max_output_tokens < context_window_tokens
+            or (input_budget_tokens is not None
+                and (type(input_budget_tokens) is not int or input_budget_tokens <= 0))
         ):
             raise ValueError("sugarcube.sync.invalid_token_budget")
+        input_limit = context_window_tokens - max_output_tokens
+        if input_budget_tokens is not None:
+            input_limit = min(input_limit, input_budget_tokens)
         preview = build_sugarcube_request_preview(
             self.adapter, self.project, self.inventory, self.approved_ids, budget=scene_budget
         )
@@ -206,6 +210,8 @@ class SugarCubeSync:
             "max_output_tokens": max_output_tokens,
             "scene_budget": asdict(scene_budget),
         }
+        if input_budget_tokens is not None:
+            policy["input_budget_tokens"] = input_budget_tokens
         profile = plans.redact_sensitive(dict(model_profile_snapshot or {}))
         config_fingerprint = plans.short_fingerprint(plans.canonical_json(policy))
         plan_id = "sugarcube:" + plans.short_fingerprint(plans.canonical_json([
@@ -222,7 +228,7 @@ class SugarCubeSync:
             for row in payload["texts"]:
                 row.pop("role")
             for selected, output_estimate in _fit_scene(
-                payload, scene.expected_ids, instruction, context_window_tokens, max_output_tokens
+                payload, scene.expected_ids, instruction, input_limit, max_output_tokens
             ):
                 expected = selected["expected_ids"]
                 units = [self.occurrences[item].unit for item in expected]

@@ -15,6 +15,7 @@ from engine_adapters import (
     validate_coverage_report_freshness,
 )
 from engine_adapters.sugarcube_markup import read_story
+from engine_adapters.sugarcube_resources import relative_resource_kinds
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "sugarcube_2373" / "story.html"
@@ -59,6 +60,29 @@ class SugarCubeTests(unittest.TestCase):
             self.project, self.inventory, draft, adapter_behavior_digest=digest
         )
         return report, digest
+
+    def test_relocation_detects_static_resources_and_ignores_macro_text(self):
+        html = FIXTURE.with_name("short_event.html").read_text(encoding="utf-8")
+        head = (
+            '<link rel="stylesheet" href="https://example.test/theme.css">'
+            '<style>/* url(comment.png) */ a::after { content: "url(text.png)" }'
+            'svg { mask: url(#icon) }</style>'
+        )
+        macro = '&lt;&lt;set $markup to \'&lt;img src="macro.png"&gt;\'&gt;&gt;'
+        inlined = html.replace("</head>", head + "</head>", 1).replace(
+            "</tw-passagedata>", macro + "</tw-passagedata>", 1
+        )
+        self.assertEqual(relative_resource_kinds(inlined), ())
+        with_resources = inlined.replace(
+            "</head>", '<style>@import "palette.css"; a { background: url(bg.png) }</style></head>', 1
+        ).replace(
+            "</tw-passagedata>",
+            '&lt;img srcset="data:image/png;base64,AA 1x, card.png 2x"&gt;</tw-passagedata>',
+            1,
+        )
+        self.assertEqual(relative_resource_kinds(with_resources), (
+            "export <style>", "passage <img> srcset",
+        ))
 
     def test_inventory_and_explicit_approval(self):
         self.assertIsInstance(self.adapter, EngineAdapter)

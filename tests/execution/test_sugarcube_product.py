@@ -1,6 +1,7 @@
 """Original short event through the public SugarCube CLI and durable artifacts."""
 
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from io import StringIO
 import json
 from pathlib import Path
@@ -82,6 +83,54 @@ class SugarCubeProductTests(unittest.TestCase):
         _, started = self.cli('sync-start')
         self.assertEqual(started['status'], 'completed', started)
         return started['result']['run_id']
+
+    def test_context_budget_limits_input_when_provider_window_is_larger(self):
+        self.approve()
+        freeze = runtime.freeze_translation_routing_plan
+
+        def freeze_with_budget(*args, **kwargs):
+            plan = freeze(*args, **kwargs)
+            return replace(plan, capabilities={
+                key: replace(value, context_limit_tokens=100_000, context_budget_tokens=1_000)
+                for key, value in plan.capabilities.items()
+            })
+
+        with mock.patch.object(runtime, 'freeze_translation_routing_plan', side_effect=freeze_with_budget):
+            _, started = self.cli('sync-start')
+        self.assertFalse(started['ok'], started)
+        self.assertIn('target_exceeds_token_budget', started['error']['message'])
+        self.model.assert_not_called()
+
+    def test_relative_stylesheet_blocks_relocated_html_before_dispatch(self):
+        self.source.write_bytes(self.original.replace(
+            b'</head>', b'<link rel="stylesheet" href="theme.css"></head>', 1,
+        ))
+        (self.root / 'theme.css').write_text('body { color: navy; }', encoding='utf-8')
+        self.approve()
+        _, doctor = self.cli('doctor')
+        self.assertEqual(doctor['result']['engine_status']['status'], 'blocked', doctor)
+        self.assertIn('engine.sugarcube.relative_resources', [
+            issue['code'] for issue in doctor['result']['engine_status']['issues']
+        ])
+        _, started = self.cli('sync-start')
+        self.assertFalse(started['ok'], started)
+        self.assertIn('relative resource', started['error']['message'])
+        self.model.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+        # Simulate a run and allowing check created before relocation was validated.
+        with mock.patch('execution.sugarcube_product.relative_resource_kinds', return_value=()):
+            _, legacy_run = self.cli('sync-start')
+            self.assertEqual(legacy_run['status'], 'completed', legacy_run)
+            run = legacy_run['result']['run_id']
+            self.check(run)
+        _, denied_apply = self.cli('apply', run, '--force')
+        self.assertFalse(denied_apply['ok'], denied_apply)
+        self.assertIn('relative resource', denied_apply['error']['message'])
+        _, checked = self.cli('check', run)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'deny', checked)
+        self.assertNotIn('preview_html', checked['artifacts'])
+        self.assertFalse(self.output.exists())
 
     def check(self, run):
         _, checked = self.cli('check', run)

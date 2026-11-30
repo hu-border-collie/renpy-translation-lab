@@ -12,6 +12,7 @@ from engine_adapters.coverage import (
     load_review_record, validate_review_record,
 )
 from engine_adapters.project_config import SugarCubeProjectConfig, read_sugarcube_project_config
+from engine_adapters.sugarcube_resources import relative_resource_kinds
 from execution.sugarcube_sync import SugarCubeSync
 from execution.sync_run_contracts import RunStatus, payload_sha256
 from foundation import atomic_io, cli_contract
@@ -31,6 +32,7 @@ class SugarCubeSnapshot:
     report: CoverageReport
     sync: SugarCubeSync
     review_error: str
+    relocation_error: str
 
 
 def build_snapshot(config, config_file, *, language="schinese", require_review=True):
@@ -38,6 +40,13 @@ def build_snapshot(config, config_file, *, language="schinese", require_review=T
     settings = read_sugarcube_project_config(config, config_file)
     adapter = SugarCubeAdapter()
     project = adapter.discover_project(ProjectDiscoveryRequest(str(settings.source_html), "", language))
+    relative = relative_resource_kinds(project.source_documents[0].text())
+    relocation_error = (
+        "SugarCube HTML has relative resource URLs that would break in a relocated preview or output: "
+        + ", ".join(relative) if relative else ""
+    )
+    if require_review and relocation_error:
+        raise ValueError(relocation_error)
     inventory = adapter.inventory_candidates(project, InventoryPolicy())
     report = build_coverage_report(
         project, inventory, adapter.audit_extraction(project, inventory),
@@ -65,7 +74,7 @@ def build_snapshot(config, config_file, *, language="schinese", require_review=T
         "coverage_digest": report.coverage_digest,
         "review_digest": review_digest,
     })
-    return SugarCubeSnapshot(settings, project, inventory, report, sync, review_error)
+    return SugarCubeSnapshot(settings, project, inventory, report, sync, review_error, relocation_error)
 
 
 def _error(reason, *, code="STALE_CHECK"):
