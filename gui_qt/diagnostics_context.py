@@ -523,6 +523,13 @@ def build_cli_commands(
                 python_exe, batch_script_path, ['apply', '<RUN>']
             ),
         ),
+        DiagnosticsCommand(
+            label=DURABLE_SYNC_RUN_COPY['rag_retry_command'],
+            command=format_cli_command(
+                python_exe, batch_script_path,
+                ['apply', '<RUN>', '--retry-unknown-rag', '<CONFIRMATION_TOKEN>'],
+            ),
+        ),
         *(
             DiagnosticsCommand(
                 label=VERSION_ASSET_COPY[label],

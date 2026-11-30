@@ -13,7 +13,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from context_engine.embedding_backend import EmbeddingUsage
+from context_engine.embedding_backend import EmbeddingBackendError, EmbeddingErrorCategory, EmbeddingUsage
 from execution.durable_sync_executor import ProviderOutcome, TranslationPlanDerivedRequestBuilder
 import gemini_translate_batch as batch
 from execution.sync_run_contracts import ErrorCode, SyncRunError, build_run_id, canonical_json
@@ -801,6 +801,156 @@ with _runtime_fixture(root, rag_enabled=True), patch.object(runtime, 'embed_text
             provider.assert_called_once()
             self.assertEqual(runtime.JsonRagStore(root / 'rag').count_history(), 1)
 
+    def test_apply_requires_fresh_confirmation_to_retry_only_the_unknown_rag_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tl_dir, store = self._rag_run(root, {'a': 33})
+            target = tl_dir / 'a.rpy'
+            untranslated = target.read_bytes()
+            with (
+                _runtime_fixture(root, rag_enabled=True),
+                mock.patch.object(runtime, 'build_live_embedding_adapter') as build,
+                self.assertRaisesRegex(SystemExit, 'history recovery state is missing'),
+            ):
+                batch.apply_durable_sync_results(store, retry_rag_token='0' * 64)
+            build.assert_not_called()
+            self.assertEqual(target.read_bytes(), untranslated)
+
+            child = subprocess.run(
+                [sys.executable, '-B', '-c', """
+import os
+import sys
+from pathlib import Path
+from unittest import mock
+
+from execution.sync_run_store import SyncRunStore
+from tests.execution.test_durable_sync_workflow import _runtime_fixture, batch, runtime
+
+root = Path(sys.argv[1])
+store = SyncRunStore(root / 'logs' / 'sync_runs', sys.argv[2])
+client = mock.Mock()
+
+def provider(*, contents, **_kwargs):
+    if client.models.embed_content.call_count == 2:
+        os._exit(75)
+    return {'embeddings': [{'values': [1.0, 0.0, 0.0]} for _ in contents]}
+
+client.models.embed_content.side_effect = provider
+with (_runtime_fixture(root, rag_enabled=True), mock.patch.object(runtime, 'create_genai_client', return_value=client)):
+    batch.apply_durable_sync_results(store)
+""", tmp, store.run_id], cwd=Path(__file__).resolve().parents[2], capture_output=True,
+                text=True, encoding='utf-8', errors='replace', timeout=30,
+            )
+            self.assertEqual(child.returncode, 75, msg=child.stdout + child.stderr)
+            written = target.read_bytes()
+            self.assertIn('你好'.encode(), written)
+            rag_root = root / 'rag'
+            [marker] = (rag_root / '.sync-rag-checkpoints').glob('*.dispatch.json')
+            self.assertNotIn('a source', marker.read_text(encoding='utf-8'))
+            self.assertEqual(runtime.JsonRagStore(rag_root).count_history(), 0)
+
+            parser = batch.build_arg_parser()
+
+            def apply(*flags):
+                args = parser.parse_args(['apply', store.run_id, '--output', 'json', '--strict-exit-codes', *flags])
+                with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()):
+                    code = batch.run_machine_command(parser, args)
+                return code, json.loads(stdout.getvalue())
+
+            def valid_receipt(request):
+                receipt = _saved_query_receipt(request)
+                receipt['response_payload']['rows'] = [
+                    {'index': index, 'vector': [0.0, 1.0, 0.0]}
+                    for index, _ in enumerate(request.inputs)
+                ]
+                return receipt
+
+            adapter = mock.Mock(receive=mock.Mock(side_effect=valid_receipt))
+            with (
+                _runtime_fixture(root, rag_enabled=True),
+                mock.patch.object(runtime, 'build_live_embedding_adapter', return_value=adapter) as build,
+                mock.patch.object(runtime.sync_translation_preview, 'atomic_write_many_lines') as write,
+            ):
+                code, blocked = apply('--force')
+                self.assertEqual(code, cli_contract.EXIT_NEEDS_ACTION)
+                self.assertEqual(blocked['status'], 'already_applied')
+                rag = blocked['result']['apply']['rag_recovery']
+                self.assertEqual((rag['pending_files'], rag['unknown_batches']), (1, 1))
+                token = rag['confirmation_token']
+                self.assertRegex(token, r'^[0-9a-f]{64}$')
+                self.assertEqual(apply()[1]['result']['apply']['rag_recovery']['confirmation_token'], token)
+                build.assert_not_called()
+
+                code, stale = apply('--retry-unknown-rag', '0' * 64)
+                self.assertEqual(code, cli_contract.EXIT_INVALID_STATE)
+                self.assertEqual(stale['error']['code'], 'SYNC_RAG_RETRY_CONFIRMATION_STALE')
+                build.assert_not_called()
+
+                target.write_bytes(written + b'\n# edited after apply\n')
+                self.assertFalse(apply('--retry-unknown-rag', token)[1]['ok'])
+                build.assert_not_called()
+                target.write_bytes(written)
+
+                adapter.receive.side_effect = EmbeddingBackendError(EmbeddingErrorCategory.TIMEOUT, retryable=True)
+                code, unanswered = apply('--retry-unknown-rag', token)
+                self.assertEqual(code, cli_contract.EXIT_NEEDS_ACTION)
+                fresh_token = unanswered['result']['apply']['rag_recovery']['confirmation_token']
+                self.assertNotEqual(fresh_token, token)
+                adapter.receive.assert_called_once()
+                self.assertEqual(len(adapter.receive.call_args.args[0].inputs), 16)
+                self.assertTrue(build.call_args.kwargs['single_attempt'])
+                self.assertEqual(apply('--retry-unknown-rag', token)[1]['error']['code'],
+                                 'SYNC_RAG_RETRY_CONFIRMATION_STALE')
+                adapter.receive.assert_called_once()
+
+                adapter.receive.side_effect = valid_receipt
+                adapter.receive.reset_mock()
+                code, retried = apply('--retry-unknown-rag', fresh_token)
+                self.assertEqual(code, cli_contract.EXIT_OK)
+                adapter.receive.assert_called_once()
+                self.assertIn('a source 16', adapter.receive.call_args.args[0].inputs[0])
+                self.assertFalse(marker.exists())
+                self.assertEqual(retried['result']['apply']['rag_recovery']['pending_files'], 1)
+                self.assertEqual(runtime.JsonRagStore(rag_root).count_history(), 0)
+
+                adapter.receive.reset_mock()
+                self.assertEqual(apply('--retry-unknown-rag', fresh_token)[1]['error']['code'],
+                                 'SYNC_RAG_RETRY_CONFIRMATION_STALE')
+                adapter.receive.assert_not_called()
+                code, completed = apply()
+                self.assertEqual(code, cli_contract.EXIT_OK)
+                self.assertEqual(completed['result']['apply']['rag_recovery'], {
+                    'pending_files': 0, 'resumed_embeddings': 32,
+                })
+                adapter.receive.assert_called_once()
+                self.assertIn('a source 32', adapter.receive.call_args.args[0].inputs[0])
+                write.assert_not_called()
+            self.assertEqual(target.read_bytes(), written)
+            self.assertEqual(runtime.JsonRagStore(rag_root).count_history(), 33)
+            self.assertEqual(store.verify_integrity(), [])
+
+    def test_rag_embedding_disables_litellm_transport_retries_for_recorded_dispatch(self):
+        settings = runtime.embedding_runtime.EmbeddingRuntimeSettings(
+            backend=runtime.embedding_runtime.BACKEND_OPENAI_COMPATIBLE, provider='openai',
+            model='openai/test-embedding', output_dimension=3, endpoint='', timeout_seconds=7,
+        )
+        transport = mock.Mock(return_value={'data': [{'index': 0, 'embedding': [1.0, 0.0, 0.0]}]})
+        with (
+            mock.patch.object(runtime, '_litellm_embedding_transport', return_value=transport),
+            mock.patch.object(runtime, '_resolve_embedding_api_key', return_value=None),
+        ):
+            def receive(request, build_adapter):
+                adapter = build_adapter(single_attempt=True)
+                return adapter.embed(request).vectors
+
+            vectors = runtime.embed_texts(
+                ['fixture'], settings.native_document_task_type, settings=settings, receive_batch=receive,
+            )
+        self.assertEqual(vectors, ((1.0, 0.0, 0.0),))
+        transport.assert_called_once()
+        self.assertEqual(transport.call_args.kwargs['num_retries'], 0)
+        self.assertEqual(transport.call_args.kwargs['max_retries'], 0)
+
     def test_apply_replays_saved_rag_response_after_exit_before_validation(self):
         for dimension in (3, 2):
             with self.subTest(dimension=dimension), tempfile.TemporaryDirectory() as tmp:
@@ -820,7 +970,7 @@ from tests.execution.test_durable_sync_workflow import _runtime_fixture, batch, 
 root = Path(sys.argv[1])
 store = SyncRunStore(root / 'logs' / 'sync_runs', sys.argv[2])
 dimension = int(sys.argv[3])
-decode = sync_rag_embedding.decode_embedding_receipt
+write_record = sync_rag_embedding.write_record
 
 def provider(*, contents, **_kwargs):
     vector = [1.0, 0.0, 0.0] if len(contents) == 16 else [1.0] * dimension
@@ -830,16 +980,16 @@ def provider(*, contents, **_kwargs):
         'headers': {'authorization': 'must-not-be-saved'},
     }
 
-def stop_before_second_decode(request, response):
-    if len(request.inputs) == 1:
+def stop_after_second_receipt(path, record):
+    write_record(path, record)
+    if path.name.endswith('.receipt.json') and len(record['response']['response_payload']['rows']) == 1:
         os._exit(74)
-    return decode(request, response)
 
 client = mock.Mock()
 client.models.embed_content.side_effect = provider
 with (_runtime_fixture(root, rag_enabled=True),
       mock.patch.object(runtime, 'create_genai_client', return_value=client),
-      mock.patch.object(sync_rag_embedding, 'decode_embedding_receipt', side_effect=stop_before_second_decode)):
+      mock.patch.object(sync_rag_embedding, 'write_record', side_effect=stop_after_second_receipt)):
     batch.apply_durable_sync_results(store)
 """, tmp, store.run_id, str(dimension)],
                     cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
@@ -852,6 +1002,7 @@ with (_runtime_fixture(root, rag_enabled=True),
                 self.assertIn('你好'.encode(), translated)
                 history_path = root / 'rag'
                 self.assertEqual(runtime.JsonRagStore(history_path).count_history(), 0)
+                [dispatch_marker] = (history_path / '.sync-rag-checkpoints').glob('*.dispatch.json')
                 receipts = list((history_path / '.sync-rag-checkpoints').glob('*.receipt.json'))
                 self.assertEqual(len(receipts), 2)
                 by_usage = {}
@@ -884,6 +1035,7 @@ with (_runtime_fixture(root, rag_enabled=True),
                         self.assertEqual(runtime.JsonRagStore(history_path).count_history(), 17)
                         self.assertFalse(any(path.exists() for path in receipts))
                     self.assertEqual(result['last_apply_result'], 'already_applied')
+                    self.assertFalse(dispatch_marker.exists())
                     build_adapter.assert_not_called()
                     write.assert_not_called()
                 self.assertEqual(target.read_bytes(), translated)

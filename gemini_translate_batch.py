@@ -14059,7 +14059,12 @@ def _verify_durable_sync_run_for_apply(store):
         )
 
 
-def apply_durable_sync_results(store):
+def apply_durable_sync_results(store, *, retry_rag_token=''):
+    if retry_rag_token and not re.fullmatch(r'[0-9a-f]{64}', retry_rag_token):
+        raise cli_contract.MachineContractError(
+            'The Sync RAG confirmation token is invalid. Run apply again to obtain a valid token.',
+            code_name='SYNC_RAG_RETRY_CONFIRMATION_STALE', suggested_action='refresh_sync_rag_recovery',
+        )
     with _durable_sync_writeback_lock(store):
         _verify_durable_sync_run_for_apply(store)
         preview = _verified_store_artifact(store, 'preview_manifest')
@@ -14077,6 +14082,7 @@ def apply_durable_sync_results(store):
             preview['path'],
             allow_durable=True,
             history_recovery_only=history_recovery_only,
+            retry_rag_token=retry_rag_token,
         )
 
 
@@ -15456,7 +15462,7 @@ def _finish_mv_batch_apply(manifest, receipt):
     return manifest
 
 
-def apply_results(target=None, force=False, export_only=None, export_dir=None):
+def apply_results(target=None, force=False, export_only=None, export_dir=None, *, retry_rag_token=''):
     if export_only is not None and export_dir is not None:
         raise cli_contract.MachineContractError(
             'Apply options --export-only and --export-dir are mutually exclusive.',
@@ -15475,7 +15481,13 @@ def apply_results(target=None, force=False, export_only=None, export_dir=None):
             _reject_export_option_unsupported(durable_target=True, option=option_label)
         # Durable Sync always applies through its bound preview.  ``force``
         # intentionally cannot bypass check/source/artifact predicates.
-        return apply_durable_sync_results(durable_store)
+        return apply_durable_sync_results(durable_store, retry_rag_token=retry_rag_token)
+    if retry_rag_token:
+        raise cli_contract.MachineContractError(
+            '--retry-unknown-rag requires a Ren\'Py Durable Sync run ID or directory.',
+            code_name='SYNC_RAG_RETRY_REQUIRES_RUN', suggested_action='pass_durable_sync_run_id',
+            semantic_exit_code=cli_contract.EXIT_USAGE,
+        )
     manifest = load_manifest(target)
     if external_translation_work.is_work_manifest(manifest):
         if export_requested:
@@ -23476,6 +23488,11 @@ def build_arg_parser():
             'structure gates, and export-directory conflicts still apply.'
         ),
     )
+    apply_parser.add_argument(
+        '--retry-unknown-rag', default='', metavar='CONFIRMATION_TOKEN',
+        help='Resume a Ren\'Py Durable Sync history update after accepting possible duplicate billing. '
+             'Use the token reported by apply to retry only the matching embedding dispatch.',
+    )
     export_group = apply_parser.add_mutually_exclusive_group()
     export_group.add_argument(
         '--export-only',
@@ -25968,6 +25985,7 @@ def dispatch_command(parser, args):
             force=args.force,
             export_only=args.export_only,
             export_dir=args.export_dir,
+            **({'retry_rag_token': args.retry_unknown_rag} if getattr(args, 'retry_unknown_rag', '') else {}),
         )
 
     if command == 'export-keywords':

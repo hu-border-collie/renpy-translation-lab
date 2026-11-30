@@ -409,6 +409,35 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                     self.assertEqual(self.runner.calls, [])
                     self.assertIsNone(self.window._workflow)
 
+    def test_rag_batch_retry_requires_workbench_confirmation(self) -> None:
+        token = "b" * 64
+        output = envelope("apply", status="already_applied", result={
+            "apply": {
+                "last_apply_result": "already_applied",
+                "rag_recovery": {"pending_files": 1, "unknown_batches": 1, "confirmation_token": token},
+            },
+        })
+        page = self.window.sync_translation_page
+        for answer in ("no", "yes"):
+            with self.subTest(answer=answer):
+                self.window._workflow = SyncTranslationWorkflow.apply_run(RUN_ID)
+                self.runner.calls.clear()
+                with mock.patch("gui_qt.app.message_box_question", return_value=answer) as confirm:
+                    self._finish_step(output, exit_code=cli_contract.EXIT_NEEDS_ACTION)
+                    QApplication.processEvents()
+                confirm.assert_called_once()
+                self.assertEqual(confirm.call_args.kwargs["default"], "no")
+                self.assertIn("重复计费", confirm.call_args.args[2])
+                if answer == "yes":
+                    self.assertEqual(self.runner.calls[0][1], [
+                        "apply", RUN_ID, "--retry-unknown-rag", token, "--output", "json", "--non-interactive",
+                    ])
+                else:
+                    self.assertEqual(self.runner.calls, [])
+                    self.assertIsNone(self.window._workflow)
+                    self.assertTrue(page.history_recovery_pending)
+                    self.assertEqual(page.apply_btn.text(), "继续更新历史库")
+
     def test_completed_start_chains_check_and_exposes_preview(self) -> None:
         self.window._on_start_translation()
         self._finish_preflight()

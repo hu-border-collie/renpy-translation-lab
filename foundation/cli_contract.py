@@ -305,6 +305,12 @@ def strict_exit_code(envelope: Mapping[str, Any]) -> int:
         if status in {"blocked", "stale"}:
             return EXIT_BLOCKED
         return EXIT_INVALID_STATE
+    if command == "apply":
+        result = envelope.get("result")
+        applied = result.get("apply") if isinstance(result, Mapping) else None
+        rag = applied.get("rag_recovery") if isinstance(applied, Mapping) else None
+        if isinstance(rag, Mapping) and rag.get("unknown_batches"):
+            return EXIT_NEEDS_ACTION
     if command in {"submit", "status"} and status in {
         "failed",
         "cancelled",

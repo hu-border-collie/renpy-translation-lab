@@ -1916,6 +1916,8 @@ DURABLE_SYNC_RUN_COPY = {
         "SYNC_PLAN_QUERY_OUTCOME_UNKNOWN": "同步计划有结果未知的检索请求，确认可能重复计费后才会重发。",
         "SYNC_PLAN_QUERY_INVALID_RESPONSE": "检索响应已保存，但向量或用量校验失败。若确需再次调用供应商，请从诊断命令使用新令牌重新建计划。",
         "SYNC_PLAN_QUERY_FAILED": "检索查询失败，已保存的向量仍可复用。修复问题后重新点击「开始」。",
+        "SYNC_RAG_RETRY_CONFIRMATION_STALE": "历史库重试确认已失效。请重新点击「继续更新历史库」查看当前状态。",
+        "SYNC_RAG_RETRY_REQUIRES_RUN": "历史库重试确认仅适用于原 Ren’Py 耐久同步运行。",
         "SYNC_RUN_ID_FILE_FAILED": "未能写入同步运行 ID 文件，任务尚未执行。请查看诊断日志后重试。",
         "SYNC_RUN_FRESHNESS_MISMATCH": (
             "项目、源文件或配置已变化，不能继续复用该运行；请重新启动同步翻译。"
@@ -1990,7 +1992,13 @@ DURABLE_SYNC_RUN_COPY = {
     "rag_recovery_running": "正在恢复同步 RAG 历史库",
     "rag_recovery_running_message": "正在复核已写回的译文并复用已保存的向量。",
     "rag_resumed_fact": "已从本地恢复 {count} 条历史向量",
+    "rag_unknown_fact": "历史库结果未知的批次：{count}",
+    "rag_unknown_message": "历史库有已请求但未保存响应的批次。确认可能重复计费后才会重试对应批次。",
+    "rag_retry_title": "确认重试历史库批次",
+    "rag_retry_message": "该批次可能已在供应商侧执行。重试可能重复计费，本次只重发与当前确认匹配的批次。是否继续？",
+    "rag_retry_confirm": "确认重试该批次",
     "rag_apply_command": "写回同步预览或续接历史库更新",
+    "rag_retry_command": "确认重试结果未知的历史库批次",
     "rag_check_command": "检查同步结果或查找待恢复的历史库更新",
 }
 

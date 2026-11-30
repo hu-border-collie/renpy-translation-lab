@@ -339,6 +339,10 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
             for item in commands
         ))
         self.assertTrue(any(
+            'apply <RUN> --retry-unknown-rag <CONFIRMATION_TOKEN>' in item.command
+            for item in commands
+        ))
+        self.assertTrue(any(
             'sync-start --client-token <NEW_TOKEN>' in item.command for item in commands
         ))
         self.assertIn(

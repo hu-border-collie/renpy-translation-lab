@@ -78,7 +78,9 @@ from providers import model_usage_ledger
 from context_engine import prompt_context
 from context_engine import story_memory
 from execution import sync_translation_preview
-from execution.sync_rag_embedding import SyncRagEmbeddingCheckpoint
+from execution.sync_rag_embedding import (
+    SyncRagEmbeddingCheckpoint, SyncRagRecovery, SyncRagRetryDeferred, SyncRagUnknownOutcome,
+)
 from execution.sync_run_contracts import SyncRunError
 from quality_review import translation_core
 from quality_review import translation_plan
@@ -3458,7 +3460,7 @@ def _litellm_embedding_transport():
     return litellm.embedding
 
 
-def build_live_embedding_adapter(settings=None):
+def build_live_embedding_adapter(settings=None, *, single_attempt=False):
     """Build an adapter from the current runtime, injecting live transports."""
 
     settings = settings or current_sync_embedding_settings()
@@ -3467,9 +3469,12 @@ def build_live_embedding_adapter(settings=None):
             settings,
             gemini_client=create_genai_client(),
         )
+    transport = _litellm_embedding_transport()
+    if single_attempt:
+        transport = partial(transport, num_retries=0, max_retries=0)
     return embedding_runtime.build_embedding_adapter(
         settings,
-        openai_transport=_litellm_embedding_transport(),
+        openai_transport=transport,
         api_key=_resolve_embedding_api_key(settings),
     )
 
@@ -3553,7 +3558,7 @@ def _require_sync_embedding_binding_for_retrieval():
 def embed_texts(contents, task_type, *, settings=None, receive_batch=None):
     """Embed with bounded Gemini retries and optional local response retention.
 
-    A receipt handler receives the frozen request and a lazy dispatch. Replaying
+    A receipt handler receives the frozen request and a lazy adapter factory. Replaying
     a saved response does not initialize the client or resolve provider credentials.
     """
 
@@ -3572,10 +3577,10 @@ def embed_texts(contents, task_type, *, settings=None, receive_batch=None):
         try:
             if receive_batch is not None:
                 request = EmbeddingBatchRequest(
-                    identity=settings.identity(embedding_runtime.semantic_task_type(task_type)),
+                    identity=settings.request_identity(embedding_runtime.semantic_task_type(task_type)),
                     inputs=tuple(contents), timeout_seconds=settings.timeout_seconds,
                 )
-                return receive_batch(request, lambda: build_live_embedding_adapter(settings).receive(request))
+                return receive_batch(request, partial(build_live_embedding_adapter, settings))
             adapter = build_live_embedding_adapter(settings)
             return embedding_runtime.embed_texts(
                 adapter,
@@ -4950,7 +4955,9 @@ def embed_sync_history_records(records, *, checkpoint, settings):
     ], resumed + checkpoint.replayed_embeddings
 
 
-def upsert_sync_rag_records(store, records, *, checkpoint_path, obsolete_ids=(), source_snapshot=None):
+def upsert_sync_rag_records(
+    store, records, *, checkpoint_path, obsolete_ids=(), source_snapshot=None, recovery=None,
+):
     """Publish one complete Sync RAG update under the caller's store write session."""
     settings = current_sync_embedding_settings()
     pending_records = []
@@ -4973,7 +4980,8 @@ def upsert_sync_rag_records(store, records, *, checkpoint_path, obsolete_ids=(),
         "resumed_embeddings": 0,
         "pruned": 0,
     }
-    if not (pending_records or obsolete_ids or checkpoint_path.exists()):
+    has_checkpoint = SyncRagEmbeddingCheckpoint.has_pending(checkpoint_path)
+    if not (pending_records or obsolete_ids or has_checkpoint):
         return stats
 
     identity_status = _attach_store_document_identity(store, settings)
@@ -4996,6 +5004,7 @@ def upsert_sync_rag_records(store, records, *, checkpoint_path, obsolete_ids=(),
     embedded_records = []
     if pending_records:
         _require_sync_embedding_binding_for_retrieval()
+    if pending_records or has_checkpoint:
         checkpoint = SyncRagEmbeddingCheckpoint(
             checkpoint_path,
             digest_json({
@@ -5004,10 +5013,13 @@ def upsert_sync_rag_records(store, records, *, checkpoint_path, obsolete_ids=(),
                 "document_task_type": settings.native_document_task_type,
             }),
             settings.output_dimension,
+            recovery=recovery,
         )
-        embedded_records, stats["resumed_embeddings"] = embed_sync_history_records(
-            pending_records, checkpoint=checkpoint, settings=settings,
-        )
+        if pending_records:
+            embedded_records, stats["resumed_embeddings"] = embed_sync_history_records(
+                pending_records, checkpoint=checkpoint, settings=settings,
+            )
+        checkpoint.require_no_dispatch()
 
     if source_snapshot is not None:
         source_path, expected_sha256 = source_snapshot
@@ -5056,7 +5068,7 @@ def sync_rag_store_for_tasks(file_path, tasks, quality_state=None):
     return stats
 
 
-def sync_rag_store_for_file(file_path, quality_state=None, *, resume_only=False, expected_sha256=None):
+def sync_rag_store_for_file(file_path, quality_state=None, *, resume_only=False, expected_sha256=None, recovery=None):
     if quality_state is None:
         quality_state = SYNC_RAG_QUALITY_STATE
     if not SYNC_RAG_ENABLED or not SYNC_RAG_UPDATE_ON_SUCCESS:
@@ -5066,7 +5078,7 @@ def sync_rag_store_for_file(file_path, quality_state=None, *, resume_only=False,
         os.path.abspath(SYNC_RAG_STORE_DIR or get_default_sync_rag_store_dir()),
         file_rel_path, quality_state, "file_scan",
     )
-    if resume_only and not checkpoint_path.is_file():
+    if resume_only and not SyncRagEmbeddingCheckpoint.has_pending(checkpoint_path):
         return {"enabled": True}
     stats = {
         "enabled": True,
@@ -5082,9 +5094,9 @@ def sync_rag_store_for_file(file_path, quality_state=None, *, resume_only=False,
         store = get_sync_rag_store()
         if store is None:
             return {**stats, "error": "RAG store unavailable",
-                    "checkpoint_pending": checkpoint_path.is_file()}
+                    "checkpoint_pending": SyncRagEmbeddingCheckpoint.has_pending(checkpoint_path)}
         with store.write_session("sync_rag_file"):
-            if resume_only and not checkpoint_path.is_file():
+            if resume_only and not SyncRagEmbeddingCheckpoint.has_pending(checkpoint_path):
                 return stats
             current_digest = _sync_rag_file_digest(file_path) if file_path else None
             if expected_sha256 is not None and current_digest != expected_sha256:
@@ -5102,20 +5114,24 @@ def sync_rag_store_for_file(file_path, quality_state=None, *, resume_only=False,
             ]
             stats.update(upsert_sync_rag_records(
                 store, base_records, checkpoint_path=checkpoint_path, obsolete_ids=obsolete_ids,
-                source_snapshot=source_snapshot,
+                source_snapshot=source_snapshot, recovery=recovery,
             ))
             stats["history_records_after"] = store.count_history()
+    except SyncRagUnknownOutcome as exc:
+        stats.update(error=str(exc), outcome_unknown=True, confirmation_token=exc.confirmation_token)
+    except SyncRagRetryDeferred:
+        pass  # The file remains pending until the regular recovery path is resumed.
     except Exception as exc:
         print(f"Warning: Failed to update sync RAG store: {exc}")
         stats["error"] = str(exc)
         if store is not None:
             stats["history_records_after"] = store.count_history()
-    stats["checkpoint_pending"] = checkpoint_path.is_file()
+    stats["checkpoint_pending"] = SyncRagEmbeddingCheckpoint.has_pending(checkpoint_path)
     return stats
 
 
 def maybe_update_sync_rag_store(
-    file_path, tasks=None, full_file=False, *, resume_only=False, expected_sha256=None,
+    file_path, tasks=None, full_file=False, *, resume_only=False, expected_sha256=None, recovery=None,
 ):
     if current_project_engine() == 'rpgmaker_mv':
         # Structural writeback approval is not an independent semantic review.
@@ -5127,7 +5143,7 @@ def maybe_update_sync_rag_store(
         if full_file:
             summary = sync_rag_store_for_file(
                 file_path, quality_state=SYNC_RAG_QUALITY_STATE, resume_only=resume_only,
-                expected_sha256=expected_sha256,
+                expected_sha256=expected_sha256, recovery=recovery,
             )
         else:
             summary = sync_rag_store_for_tasks(file_path, tasks or [], quality_state=SYNC_RAG_QUALITY_STATE)
@@ -7773,7 +7789,9 @@ def collect_tasks(lines, skip_translated=True):
     tasks, _progress = collect_tasks_with_progress(lines, skip_translated=skip_translated)
     return tasks
 
-def apply_sync_translation_preview(manifest_path, *, allow_durable=False, history_recovery_only=False):
+def apply_sync_translation_preview(
+    manifest_path, *, allow_durable=False, history_recovery_only=False, retry_rag_token='',
+):
     """Apply a generated sync preview after validating every source file.
 
     Durable previews additionally require run-store freshness validation, so
@@ -7784,12 +7802,14 @@ def apply_sync_translation_preview(manifest_path, *, allow_durable=False, histor
     load_translator_settings()
     is_mv = current_project_engine() == 'rpgmaker_mv'
     rag_recovery = {"pending_files": 0, "resumed_embeddings": 0}
+    recovery = None
 
     def record_history(entry, *, resume_only=False):
         translated_path = os.path.join(TL_DIR, *entry["relative_path"].split("/"))
         summary = maybe_update_sync_rag_store(
             translated_path, full_file=True, resume_only=resume_only,
             expected_sha256=entry["preview_sha256"],
+            **({"recovery": recovery} if recovery is not None else {}),
         )
         if not isinstance(summary, dict):
             return False
@@ -7797,6 +7817,10 @@ def apply_sync_translation_preview(manifest_path, *, allow_durable=False, histor
         if not durable:
             rag_recovery["pending_files"] += int(pending)
         rag_recovery["resumed_embeddings"] += int(summary.get("resumed_embeddings") or 0)
+        if summary.get("outcome_unknown"):
+            rag_recovery["unknown_batches"] = rag_recovery.get("unknown_batches", 0) + 1
+            if summary.get("confirmation_token"):
+                rag_recovery.setdefault("confirmation_token", summary["confirmation_token"])
         return bool(summary.get("enabled")) and not (pending or summary.get("error"))
 
     def record_progress(entry):
@@ -7818,6 +7842,15 @@ def apply_sync_translation_preview(manifest_path, *, allow_durable=False, histor
             '`gemini_translate_batch.py apply <RUN>` so the complete source '
             'snapshot is revalidated.'
         )
+    if retry_rag_token and (not durable or is_mv):
+        raise cli_contract.MachineContractError(
+            'Sync RAG retry confirmation requires a Ren\'Py Durable Sync run.',
+            code_name='SYNC_RAG_RETRY_REQUIRES_RUN', suggested_action='pass_durable_sync_run_id',
+        )
+    if durable and not is_mv:
+        recovery = SyncRagRecovery(manifest['preview_fingerprint'], retry_rag_token)
+    # Confirmation permits only post-write work on an already applied preview.
+    history_recovery_only = history_recovery_only or bool(retry_rag_token)
     active_quality_policy = None
     if not history_recovery_only:
         prompt_context = manifest.get("prompt_context") or {}
@@ -7853,10 +7886,19 @@ def apply_sync_translation_preview(manifest_path, *, allow_durable=False, histor
     except ValueError as exc:
         raise SystemExit(f"Sync apply blocked: {exc}") from exc
 
+    if retry_rag_token and not recovery.matched:
+        raise cli_contract.MachineContractError(
+            'The confirmation no longer matches a pending Sync RAG dispatch. Run apply again without it.',
+            code_name='SYNC_RAG_RETRY_CONFIRMATION_STALE', suggested_action='refresh_sync_rag_recovery',
+        )
     if durable:
         pending = manifest.pop("_pending_history_files", 0)
         rag_recovery["pending_files"] = pending
-        if pending:
+        if token := rag_recovery.get("confirmation_token"):
+            print(f"Sync RAG has {rag_recovery['unknown_batches']} batch(es) with unknown outcomes. "
+                  f"Repeat apply for the same run with --retry-unknown-rag {token} "
+                  "only after accepting possible duplicate charges.")
+        elif pending:
             print(f"Sync RAG history pending for {pending} file(s). Repeat apply for the same run.")
     if any(rag_recovery.values()):
         manifest["_sync_rag_recovery"] = rag_recovery
