@@ -93,6 +93,24 @@ class GuiShellNavDelegateTests(unittest.TestCase):
             delegate.sizeHint(option, nav.indexFromItem(route)).height(),
             ShellNavItemDelegate.ROUTE_ITEM_HEIGHT,
         )
+        self.assertEqual(
+            ShellNavItemDelegate.FIRST_SECTION_HEIGHT,
+            ShellNavItemDelegate.COMPACT_FIRST_SECTION_HEIGHT,
+        )
+        self.assertEqual(
+            ShellNavItemDelegate.SECTION_HEIGHT,
+            ShellNavItemDelegate.COMPACT_SECTION_HEIGHT,
+        )
+
+        expanded_icon_rect = ShellNavItemDelegate.icon_rect(QRect(0, 52, 208, 36))
+        compact_icon_rect = ShellNavItemDelegate.icon_rect(QRect(0, 52, 40, 36))
+        self.assertEqual(expanded_icon_rect, compact_icon_rect)
+
+        self.assertEqual(ShellNavItemDelegate.text_opacity_for_width(40), 0.0)
+        mid_opacity = ShellNavItemDelegate.text_opacity_for_width(88)
+        self.assertGreater(mid_opacity, 0.0)
+        self.assertLess(mid_opacity, 1.0)
+        self.assertEqual(ShellNavItemDelegate.text_opacity_for_width(208), 1.0)
         nav.deleteLater()
 
     def test_paints_active_indicator_pill_and_section_headers_across_themes(self) -> None:

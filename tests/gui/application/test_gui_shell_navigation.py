@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 try:
-    from PySide6.QtCore import QSize, Qt
+    from PySide6.QtCore import QPoint, QSize, Qt, QVariantAnimation
     from PySide6.QtWidgets import QApplication
 
     from gui_qt.app import MainWindow
@@ -516,7 +516,17 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertFalse(self.window.sidebar_brand_subtitle.isHidden())
         self.assertEqual(self.window.sidebar_collapse_btn.toolTip(), "收起侧边栏 (Ctrl+B)")
 
+        btn_pos_before = self.window.sidebar_collapse_btn.pos()
+        brand_pos_before = self.window.sidebar_brand_icon.mapTo(
+            self.window.app_sidebar, QPoint(0, 0)
+        )
+        route_tops_before = {
+            route: self.window.shell_nav.visualItemRect(self._route_item(route)).top()
+            for route in self.window._shell_nav_rows
+        }
+
         self.window.sidebar_collapse_btn.click()
+        self.window._finish_sidebar_animation()
         self._app.processEvents()
 
         self.assertTrue(self.window._sidebar_compact)
@@ -525,6 +535,19 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertTrue(self.window.sidebar_brand_title.isHidden())
         self.assertTrue(self.window.sidebar_brand_subtitle.isHidden())
         self.assertEqual(self.window.sidebar_collapse_btn.toolTip(), "展开侧边栏 (Ctrl+B)")
+
+        # Fixed margins & fixed-height brand row lock icons horizontally and vertically.
+        self.assertEqual(self.window.sidebar_collapse_btn.pos(), btn_pos_before)
+        self.assertEqual(
+            self.window.sidebar_brand_icon.mapTo(self.window.app_sidebar, QPoint(0, 0)),
+            brand_pos_before,
+        )
+        for route, expected_top in route_tops_before.items():
+            self.assertEqual(
+                self.window.shell_nav.visualItemRect(self._route_item(route)).top(),
+                expected_top,
+                route,
+            )
 
         # Compact icon rail still switches routes cleanly and keeps tooltips.
         settings_item = self._route_item("settings")
@@ -535,10 +558,16 @@ class GuiShellNavigationTests(unittest.TestCase):
 
         # Ctrl+B restores expanded state.
         self.window._toggle_sidebar_shortcut.activated.emit()
+        self.window._finish_sidebar_animation()
         self._app.processEvents()
         self.assertFalse(self.window._sidebar_compact)
         self.assertEqual(self.window.app_sidebar.width(), 224)
         self.assertFalse(self.window.sidebar_brand_title.isHidden())
+        self.assertEqual(self.window.sidebar_collapse_btn.pos(), btn_pos_before)
+        self.assertEqual(
+            self.window.sidebar_brand_icon.mapTo(self.window.app_sidebar, QPoint(0, 0)),
+            brand_pos_before,
+        )
 
     def test_sidebar_auto_compact_under_breakpoint_and_manual_override_wins(self) -> None:
         self.window.show()
@@ -561,6 +590,7 @@ class GuiShellNavigationTests(unittest.TestCase):
 
         # Manual collapse persists across subsequent window resizes.
         self.window.sidebar_collapse_btn.click()
+        self.window._finish_sidebar_animation()
         self._app.processEvents()
         self.assertTrue(self.window._sidebar_compact)
         self.window.resize(1400, 900)
@@ -570,12 +600,39 @@ class GuiShellNavigationTests(unittest.TestCase):
 
         # Manual expand also persists across narrow resizes.
         self.window.sidebar_collapse_btn.click()
+        self.window._finish_sidebar_animation()
         self._app.processEvents()
         self.assertFalse(self.window._sidebar_compact)
         self.window.resize(980, 640)
         self._app.processEvents()
         self.assertFalse(self.window._sidebar_compact)
         self.assertEqual(self.window.app_sidebar.width(), 224)
+
+    def test_sidebar_toggle_animation_interpolates_and_reverses_cleanly(self) -> None:
+        self.window.show()
+        self._app.processEvents()
+
+        self.window._set_sidebar_compact(True, user_initiated=True, animate=True)
+        anim = self.window._sidebar_anim
+        self.assertIsNotNone(anim)
+        assert anim is not None
+        self.assertEqual(anim.state(), QVariantAnimation.State.Running)
+        anim.setCurrentTime(anim.duration() // 2)
+        self._app.processEvents()
+        mid_width = self.window.app_sidebar.width()
+        self.assertGreater(mid_width, 56)
+        self.assertLess(mid_width, 224)
+
+        # Reversing mid-flight stops the running animation cleanly and finishes at 224px.
+        self.window._set_sidebar_compact(False, user_initiated=True, animate=True)
+        self.assertIsNotNone(self.window._sidebar_anim)
+        self.assertFalse(self.window._sidebar_brand_text.isHidden())
+        self.window._finish_sidebar_animation()
+        self._app.processEvents()
+        self.assertIsNone(self.window._sidebar_anim)
+        self.assertEqual(self.window.app_sidebar.width(), 224)
+        self.assertFalse(self.window.sidebar_brand_title.isHidden())
+        self.assertFalse(self.window.sidebar_brand_subtitle.isHidden())
 
 
 if __name__ == "__main__":
