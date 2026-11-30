@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import (
+    QEasingCurve,
     QEvent,
     QProcess,
     QProcessEnvironment,
@@ -34,6 +35,7 @@ from PySide6.QtCore import (
     QThreadPool,
     QTimer,
     QUrl,
+    QVariantAnimation,
 )
 from PySide6.QtGui import (
     QBrush,
@@ -572,6 +574,7 @@ _SHELL_ROUTE_ICONS: dict[str, str] = {
 _SIDEBAR_EXPANDED_WIDTH = 224
 _SIDEBAR_COMPACT_WIDTH = 56
 _SIDEBAR_AUTO_COMPACT_BREAKPOINT = 1008
+_SIDEBAR_ANIMATION_DURATION_MS = 167
 
 
 
@@ -807,6 +810,8 @@ class MainWindow(QMainWindow):
         self._shell_nav_dispatching = False
         self._sidebar_compact = False
         self._sidebar_user_override: bool | None = None
+        self._sidebar_anim: QVariantAnimation | None = None
+        self._sidebar_animation_duration_ms = _SIDEBAR_ANIMATION_DURATION_MS
         self._shell_special_route: str | None = None
         self._shell_task_status_index: int | None = None
         self._last_main_tab_index = 0
@@ -1233,8 +1238,8 @@ class MainWindow(QMainWindow):
         self.app_sidebar = sidebar
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(14, 14, 14, 12)
-        layout.setSpacing(12)
+        layout.setContentsMargins(8, 12, 8, 12)
+        layout.setSpacing(10)
         self._app_sidebar_layout = layout
 
         self.sidebar_collapse_btn = QPushButton("")
@@ -1246,25 +1251,54 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.sidebar_collapse_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
         brand = QWidget()
-        brand_copy_layout = QVBoxLayout(brand)
-        brand_copy_layout.setContentsMargins(0, 0, 0, 0)
-        brand_copy_layout.setSpacing(0)
-        self._sidebar_brand_layout = brand_copy_layout
+        brand.setFixedHeight(40)
+        brand_row = QHBoxLayout(brand)
+        brand_row.setContentsMargins(4, 4, 0, 4)
+        brand_row.setSpacing(8)
+        brand_row.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._sidebar_brand_layout = brand_row
         self.sidebar_brand_icon = QLabel()
         self.sidebar_brand_icon.setObjectName("sidebar_brand_icon")
-        self.sidebar_brand_icon.setFixedSize(40, 40)
+        self.sidebar_brand_icon.setFixedSize(32, 32)
         self.sidebar_brand_icon.setAccessibleName(APP_BRAND_COPY["icon_accessible_name"])
         self.sidebar_brand_icon.setPixmap(
-            self.windowIcon().pixmap(QSize(40, 40), self.devicePixelRatioF())
+            self.windowIcon().pixmap(QSize(32, 32), self.devicePixelRatioF())
         )
-        brand_copy_layout.addWidget(self.sidebar_brand_icon)
-        brand_copy_layout.addSpacing(8)
+        brand_row.addWidget(
+            self.sidebar_brand_icon,
+            0,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+        )
+
+        self._sidebar_brand_text = QWidget()
+        self._sidebar_brand_text.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Preferred,
+        )
+        brand_copy_layout = QVBoxLayout(self._sidebar_brand_text)
+        brand_copy_layout.setContentsMargins(0, 0, 0, 0)
+        brand_copy_layout.setSpacing(1)
         self.sidebar_brand_title = QLabel(APP_BRAND_COPY["name"])
         self.sidebar_brand_title.setObjectName("sidebar_brand_title")
+        self.sidebar_brand_title.setWordWrap(False)
+        self.sidebar_brand_title.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Preferred,
+        )
         self.sidebar_brand_subtitle = QLabel(APP_BRAND_COPY["subtitle"])
         self.sidebar_brand_subtitle.setObjectName("sidebar_brand_subtitle")
+        self.sidebar_brand_subtitle.setWordWrap(False)
+        self.sidebar_brand_subtitle.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Preferred,
+        )
         brand_copy_layout.addWidget(self.sidebar_brand_title)
         brand_copy_layout.addWidget(self.sidebar_brand_subtitle)
+        brand_row.addWidget(
+            self._sidebar_brand_text,
+            1,
+            Qt.AlignmentFlag.AlignVCenter,
+        )
         layout.addWidget(brand)
 
         self.shell_nav = QListWidget()
@@ -1289,8 +1323,65 @@ class MainWindow(QMainWindow):
         self.shell_nav.currentRowChanged.connect(self._on_shell_nav_row_changed)
         layout.addWidget(self.shell_nav, 1)
 
-        self._set_sidebar_compact(False, user_initiated=False, force=True)
+        self._set_sidebar_compact(
+            False,
+            user_initiated=False,
+            force=True,
+            animate=False,
+        )
         return sidebar
+
+    def _should_animate_sidebar(self) -> bool:
+        """Return whether Fluent width transition should animate on this window."""
+        if (
+            not self.isVisible()
+            or self._sidebar_animation_duration_ms <= 0
+            or QApplication.platformName() in {"offscreen", "minimal"}
+        ):
+            return False
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                enabled = ctypes.c_int(1)
+                if ctypes.windll.user32.SystemParametersInfoW(
+                    0x1042, 0, ctypes.byref(enabled), 0
+                ):
+                    return bool(enabled.value)
+            except Exception:
+                pass
+        return True
+
+    def _stop_sidebar_animation(self) -> None:
+        anim = getattr(self, "_sidebar_anim", None)
+        if anim is not None:
+            anim.stop()
+            self._sidebar_anim = None
+
+    def _finalize_sidebar_width(self, compact: bool) -> None:
+        sidebar = getattr(self, "app_sidebar", None)
+        if sidebar is not None:
+            sidebar.setFixedWidth(
+                _SIDEBAR_COMPACT_WIDTH if compact else _SIDEBAR_EXPANDED_WIDTH
+            )
+        if hasattr(self, "sidebar_brand_title"):
+            self.sidebar_brand_title.setVisible(not compact)
+        if hasattr(self, "sidebar_brand_subtitle"):
+            self.sidebar_brand_subtitle.setVisible(not compact)
+        if hasattr(self, "_sidebar_brand_text"):
+            self._sidebar_brand_text.setVisible(not compact)
+        nav = getattr(self, "shell_nav", None)
+        if nav is not None:
+            nav.viewport().update()
+        sync_timer = getattr(self, "_layout_sync_timer", None)
+        if sync_timer is not None:
+            sync_timer.start()
+
+    def _finish_sidebar_animation(self) -> None:
+        """Complete any in-flight sidebar transition immediately (used in tests)."""
+        if getattr(self, "_sidebar_anim", None) is not None:
+            self._stop_sidebar_animation()
+            self._finalize_sidebar_width(self._sidebar_compact)
 
     def _set_sidebar_compact(
         self,
@@ -1298,49 +1389,19 @@ class MainWindow(QMainWindow):
         *,
         user_initiated: bool = False,
         force: bool = False,
+        animate: bool | None = None,
     ) -> None:
         """Toggle between the 224px expanded rail and 56px compact icon rail."""
         if user_initiated:
             self._sidebar_user_override = compact
         if not force and self._sidebar_compact == compact:
             return
+        self._stop_sidebar_animation()
         self._sidebar_compact = compact
-
-        sidebar = getattr(self, "app_sidebar", None)
-        if sidebar is not None:
-            sidebar.setFixedWidth(_SIDEBAR_COMPACT_WIDTH if compact else _SIDEBAR_EXPANDED_WIDTH)
-        sidebar_layout = getattr(self, "_app_sidebar_layout", None)
-        if sidebar_layout is not None:
-            if compact:
-                sidebar_layout.setContentsMargins(8, 12, 8, 12)
-            else:
-                sidebar_layout.setContentsMargins(14, 14, 14, 12)
-
-        if hasattr(self, "sidebar_brand_title"):
-            self.sidebar_brand_title.setVisible(not compact)
-        if hasattr(self, "sidebar_brand_subtitle"):
-            self.sidebar_brand_subtitle.setVisible(not compact)
-        brand_icon = getattr(self, "sidebar_brand_icon", None)
-        if brand_icon is not None:
-            icon_dim = 32 if compact else 40
-            brand_icon.setFixedSize(icon_dim, icon_dim)
-            brand_icon.setPixmap(
-                self.windowIcon().pixmap(QSize(icon_dim, icon_dim), self.devicePixelRatioF())
-            )
-            brand_layout = getattr(self, "_sidebar_brand_layout", None)
-            if brand_layout is not None:
-                brand_layout.setAlignment(
-                    brand_icon,
-                    Qt.AlignmentFlag.AlignHCenter if compact else Qt.AlignmentFlag.AlignLeft,
-                )
 
         delegate = getattr(self, "_shell_nav_delegate", None)
         if delegate is not None:
             delegate.set_compact(compact)
-        nav = getattr(self, "shell_nav", None)
-        if nav is not None:
-            nav.doItemsLayout()
-            nav.viewport().update()
 
         collapse_btn = getattr(self, "sidebar_collapse_btn", None)
         if collapse_btn is not None:
@@ -1351,9 +1412,52 @@ class MainWindow(QMainWindow):
                 "展开侧边栏" if compact else "收起侧边栏"
             )
 
-        sync_timer = getattr(self, "_layout_sync_timer", None)
-        if sync_timer is not None:
-            sync_timer.start()
+        use_animation = (
+            bool(user_initiated and not force and self._should_animate_sidebar())
+            if animate is None
+            else bool(animate)
+        )
+        sidebar = getattr(self, "app_sidebar", None)
+        target_width = _SIDEBAR_COMPACT_WIDTH if compact else _SIDEBAR_EXPANDED_WIDTH
+        start_width = sidebar.width() if sidebar is not None else 0
+        if start_width <= 0:
+            start_width = (
+                _SIDEBAR_EXPANDED_WIDTH if compact else _SIDEBAR_COMPACT_WIDTH
+            )
+
+        if use_animation and sidebar is not None and start_width != target_width:
+            if not compact:
+                if hasattr(self, "_sidebar_brand_text"):
+                    self._sidebar_brand_text.setVisible(True)
+                if hasattr(self, "sidebar_brand_title"):
+                    self.sidebar_brand_title.setVisible(True)
+                if hasattr(self, "sidebar_brand_subtitle"):
+                    self.sidebar_brand_subtitle.setVisible(True)
+
+            anim = QVariantAnimation(self)
+            anim.setDuration(self._sidebar_animation_duration_ms)
+            anim.setStartValue(start_width)
+            anim.setEndValue(target_width)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+            def _on_step(value: object) -> None:
+                sidebar.setFixedWidth(int(value))
+                nav = getattr(self, "shell_nav", None)
+                if nav is not None:
+                    nav.viewport().update()
+
+            def _on_finished() -> None:
+                if getattr(self, "_sidebar_anim", None) is anim:
+                    self._sidebar_anim = None
+                self._finalize_sidebar_width(compact)
+
+            anim.valueChanged.connect(_on_step)
+            anim.finished.connect(_on_finished)
+            self._sidebar_anim = anim
+            anim.start()
+            return
+
+        self._finalize_sidebar_width(compact)
 
     def _toggle_sidebar_compact(self) -> None:
         self._set_sidebar_compact(not self._sidebar_compact, user_initiated=True)
@@ -4807,6 +4911,7 @@ class MainWindow(QMainWindow):
             # event-loop turn. Re-check before accepting the terminal close.
             active_labels = coordinator.active_labels() if coordinator is not None else ()
             if not active_labels:
+                self._stop_sidebar_animation()
                 super().closeEvent(event)
                 return
             self._shutdown_close_ready = False
@@ -4825,6 +4930,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         if coordinator is None:
+            self._stop_sidebar_animation()
             super().closeEvent(event)
             return
         active_labels = coordinator.active_labels()
@@ -4842,6 +4948,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(APP_SHUTDOWN_COPY["stopping"], 0)
             coordinator.begin(timeout_ms=10_000)
             return
+        self._stop_sidebar_animation()
         super().closeEvent(event)
 
     def _on_find_renpy_sdk_dir(self, line_edit: QLineEdit) -> None:

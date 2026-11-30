@@ -310,6 +310,7 @@ class SettingsEntryTests(unittest.TestCase):
                 # Expanding the sidebar at 960px drops below SettingsMasterDetail's threshold
                 # and verifies vertical stacked reflow still preserves edits and selection.
                 self.window.sidebar_collapse_btn.click()
+                self.window._finish_sidebar_animation()
                 self.process()
                 self.assertEqual(self.window.app_sidebar.width(), 224)
                 list_pos = page.profiles_group.mapTo(page.body, QPoint(0, 0))

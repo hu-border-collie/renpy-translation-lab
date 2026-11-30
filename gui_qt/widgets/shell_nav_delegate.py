@@ -9,29 +9,32 @@ from gui_qt.appearance.theme import current_theme_tokens, qcolor_from_token
 
 
 class ShellNavItemDelegate(QStyledItemDelegate):
-    """Paint Fluent section headers and the 3x16px active indicator pill."""
+    """Paint Fluent section headers, labels, and the 3x16px active indicator pill."""
 
     INDICATOR_WIDTH = 3.0
     INDICATOR_HEIGHT = 16.0
     INDICATOR_RADIUS = 1.5
     INDICATOR_LEFT_INSET = 3.0
     ROUTE_ITEM_HEIGHT = 36
-    FIRST_SECTION_HEIGHT = 26
-    SECTION_HEIGHT = 34
-    COMPACT_FIRST_SECTION_HEIGHT = 4
-    COMPACT_SECTION_HEIGHT = 14
-    COMPACT_ICON_SIZE = 20
+    FIRST_SECTION_HEIGHT = 24
+    SECTION_HEIGHT = 28
+    COMPACT_FIRST_SECTION_HEIGHT = FIRST_SECTION_HEIGHT
+    COMPACT_SECTION_HEIGHT = SECTION_HEIGHT
+    ICON_SIZE = 20
+    COMPACT_ICON_SIZE = ICON_SIZE
+    ICON_LEFT_INSET = 10
+    TEXT_LEFT_INSET = 40
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._compact = False
 
     def is_compact(self) -> bool:
-        """Return whether the navigation rail is currently rendered in compact mode."""
+        """Return whether the navigation rail is currently targeting compact mode."""
         return self._compact
 
     def set_compact(self, compact: bool) -> None:
-        """Switch between expanded (icon + label) and compact (icon-only) rendering."""
+        """Switch between expanded (icon + label) and compact (icon-only) modes."""
         self._compact = bool(compact)
 
     @staticmethod
@@ -49,29 +52,30 @@ class ShellNavItemDelegate(QStyledItemDelegate):
             cls.INDICATOR_HEIGHT,
         )
 
+    @classmethod
+    def icon_rect(cls, item_rect: QRect) -> QRect:
+        """Return the fixed-inset 20x20px icon box inside *item_rect*."""
+        return QRect(
+            item_rect.left() + cls.ICON_LEFT_INSET,
+            item_rect.top() + (item_rect.height() - cls.ICON_SIZE) // 2,
+            cls.ICON_SIZE,
+            cls.ICON_SIZE,
+        )
+
+    @staticmethod
+    def text_opacity_for_width(item_width: int) -> float:
+        """Compute label opacity ramp from compact (<=48px) to expanded (>=128px)."""
+        return max(0.0, min(1.0, (float(item_width) - 48.0) / 80.0))
+
     def sizeHint(  # noqa: N802
         self,
         option: QStyleOptionViewItem,
         index: QModelIndex,
     ) -> QSize:
         if self.is_section_index(index):
-            if self._compact:
-                height = (
-                    self.COMPACT_FIRST_SECTION_HEIGHT
-                    if index.row() == 0
-                    else self.COMPACT_SECTION_HEIGHT
-                )
-            else:
-                height = (
-                    self.FIRST_SECTION_HEIGHT
-                    if index.row() == 0
-                    else self.SECTION_HEIGHT
-                )
+            height = self.FIRST_SECTION_HEIGHT if index.row() == 0 else self.SECTION_HEIGHT
             return QSize(0, height)
-        if self._compact:
-            return QSize(0, self.ROUTE_ITEM_HEIGHT)
-        hint = super().sizeHint(option, index)
-        return QSize(hint.width(), self.ROUTE_ITEM_HEIGHT)
+        return QSize(0, self.ROUTE_ITEM_HEIGHT)
 
     def _paint_indicator(
         self,
@@ -90,12 +94,53 @@ class ShellNavItemDelegate(QStyledItemDelegate):
         )
         painter.restore()
 
-    def _paint_compact_route(
+    def _paint_section(
         self,
         painter: QPainter,
         option: QStyleOptionViewItem,
         index: QModelIndex,
         tokens: dict[str, str],
+        opacity: float,
+    ) -> None:
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        if opacity > 0.01 and text:
+            painter.save()
+            painter.setOpacity(opacity)
+            painter.setClipRect(option.rect.adjusted(0, 0, -6, 0))
+            font = QFont(option.font)
+            font.setPixelSize(12)
+            font.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(font)
+            painter.setPen(qcolor_from_token(tokens["fg_secondary"]))
+            top_pad = 4 if index.row() == 0 else 8
+            text_rect = option.rect.adjusted(self.ICON_LEFT_INSET, top_pad, -8, -2)
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignVCenter
+                | Qt.TextFlag.TextSingleLine,
+                text,
+            )
+            painter.restore()
+
+        divider_opacity = 1.0 - opacity
+        if index.row() > 0 and divider_opacity > 0.01:
+            painter.save()
+            painter.setOpacity(divider_opacity)
+            pen = QPen(qcolor_from_token(tokens["border_light"]))
+            pen.setWidth(1)
+            painter.setPen(pen)
+            y = option.rect.center().y()
+            painter.drawLine(option.rect.left() + 6, y, option.rect.right() - 6, y)
+            painter.restore()
+
+    def _paint_route(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex,
+        tokens: dict[str, str],
+        opacity: float,
     ) -> None:
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
@@ -126,15 +171,49 @@ class ShellNavItemDelegate(QStyledItemDelegate):
                 if not enabled
                 else (QIcon.Mode.Selected if selected else QIcon.Mode.Normal)
             )
-            icon_x = option.rect.left() + (option.rect.width() - self.COMPACT_ICON_SIZE) // 2
-            icon_y = option.rect.top() + (option.rect.height() - self.COMPACT_ICON_SIZE) // 2
             icon.paint(
                 painter,
-                QRect(icon_x, icon_y, self.COMPACT_ICON_SIZE, self.COMPACT_ICON_SIZE),
+                self.icon_rect(option.rect),
                 Qt.AlignmentFlag.AlignCenter,
                 mode,
                 QIcon.State.Off,
             )
+
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        if opacity > 0.01 and text:
+            painter.save()
+            painter.setOpacity(opacity)
+            painter.setClipRect(option.rect.adjusted(0, 0, -8, 0))
+            font = QFont(option.font)
+            font.setPixelSize(13)
+            font.setWeight(
+                QFont.Weight.DemiBold if selected else QFont.Weight.Normal
+            )
+            painter.setFont(font)
+            text_color = (
+                tokens["fg_disabled"]
+                if not enabled
+                else (
+                    tokens["fg_primary"]
+                    if (selected or hovered)
+                    else tokens["fg_body"]
+                )
+            )
+            painter.setPen(qcolor_from_token(text_color))
+            text_rect = QRect(
+                option.rect.left() + self.TEXT_LEFT_INSET,
+                option.rect.top(),
+                max(0, option.rect.width() - (self.TEXT_LEFT_INSET + 8)),
+                option.rect.height(),
+            )
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignLeft
+                | Qt.AlignmentFlag.AlignVCenter
+                | Qt.TextFlag.TextSingleLine,
+                text,
+            )
+            painter.restore()
 
         if selected:
             self._paint_indicator(painter, option.rect, tokens["nav_indicator"])
@@ -146,44 +225,8 @@ class ShellNavItemDelegate(QStyledItemDelegate):
         index: QModelIndex,
     ) -> None:
         tokens = current_theme_tokens(option.widget)
+        opacity = self.text_opacity_for_width(option.rect.width())
         if self.is_section_index(index):
-            if self._compact:
-                if index.row() > 0:
-                    painter.save()
-                    pen = QPen(qcolor_from_token(tokens["border_light"]))
-                    pen.setWidth(1)
-                    painter.setPen(pen)
-                    y = option.rect.center().y()
-                    painter.drawLine(option.rect.left() + 6, y, option.rect.right() - 6, y)
-                    painter.restore()
-                return
-
-            text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
-            if not text:
-                return
-            painter.save()
-            font = QFont(option.font)
-            font.setPixelSize(12)
-            font.setWeight(QFont.Weight.DemiBold)
-            painter.setFont(font)
-            painter.setPen(qcolor_from_token(tokens["fg_secondary"]))
-            top_pad = 6 if index.row() == 0 else 12
-            text_rect = option.rect.adjusted(12, top_pad, -8, -2)
-            painter.drawText(
-                text_rect,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                text,
-            )
-            painter.restore()
+            self._paint_section(painter, option, index, tokens, opacity)
             return
-
-        if self._compact:
-            self._paint_compact_route(painter, option, index, tokens)
-            return
-
-        opt = QStyleOptionViewItem(option)
-        opt.state &= ~QStyle.StateFlag.State_HasFocus
-        super().paint(painter, opt, index)
-
-        if bool(option.state & QStyle.StateFlag.State_Selected):
-            self._paint_indicator(painter, option.rect, tokens["nav_indicator"])
+        self._paint_route(painter, option, index, tokens, opacity)
