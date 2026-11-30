@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Crossing</title></head><body>
+<tw-storydata name="Crossing" startnode="1" creator="Twine" creator-version="2.11.0"
+    ifid="4D934A2B-9981-4A74-A263-F607F1A22B00" format="SugarCube" format-version="2.37.3" hidden>
+<tw-passagedata pid="1" name="Canal Crossing" tags="">
+The ferry is ready to leave.
+&lt;div id="board"&gt;&lt;/div&gt;
+&lt;&lt;link "Secure the ramp"&gt;&gt;
+&lt;&lt;set $points to 2&gt;&gt;
+&lt;&lt;replace "#board"&gt;&gt;
+You secure the ramp.
+&lt;&lt;if $helper&gt;&gt;The pilot thanks you.&lt;&lt;else&gt;&gt;Nobody notices.&lt;&lt;/if&gt;&gt;
+&lt;&lt;include "Trip Record"&gt;&gt;
+&lt;&lt;/replace&gt;&gt;&lt;&lt;/link&gt;&gt;
+&lt;&lt;link "Ignore the ramp"&gt;&gt;
+&lt;&lt;set $points = -1&gt;&gt;
+&lt;&lt;replace "#board"&gt;&gt;
+The ramp comes loose.
+&lt;&lt;include "Trip Record"&gt;&gt;
+&lt;&lt;/replace&gt;&gt;&lt;&lt;/link&gt;&gt;
+</tw-passagedata>
+<tw-passagedata pid="2" name="Trip Record" tags="">
+&lt;&lt;if $points gt 0&gt;&gt;You earned $points points, ?name.&lt;&lt;else&gt;&gt;Your score decreased.&lt;&lt;/if&gt;&gt;
+The log is updated.
+</tw-passagedata>
+</tw-storydata>
+</body></html>

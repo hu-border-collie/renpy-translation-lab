@@ -38,6 +38,7 @@ from .sugarcube_markup import (
     FORMAT_VERSION,
     Story,
     passage_regions,
+    placeholders,
     read_story,
     safe_translation,
     structure_signature,
@@ -46,7 +47,7 @@ from .writeback import render_writeback_plan, source_snapshot_fingerprint
 
 
 ENGINE = "sugarcube"
-ADAPTER_VERSION = "1"
+ADAPTER_VERSION = "2"
 _MODE = LocalizationMode.SOURCE_EXTRACTION
 _CANDIDATE_ROLES = {
     "body": ("translatable", "include", "static_text"),
@@ -375,10 +376,11 @@ class SugarCubeAdapter:
         except UnicodeEncodeError:
             reason = "sugarcube.translation.encoding"
         else:
+            expected = placeholders(occurrence.unit.text) if kind == "body" else ()
             reason = (
                 ""
                 if translated_text == occurrence.unit.text
-                or safe_translation(translated_text, kind, quote)
+                or safe_translation(translated_text, kind, quote, expected)
                 else "sugarcube.translation.syntax"
             )
         return ValidationResult(

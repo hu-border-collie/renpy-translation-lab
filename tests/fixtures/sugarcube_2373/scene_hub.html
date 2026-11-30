@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Station Hub</title></head><body>
+<tw-storydata name="Station Hub" startnode="20" creator="Twine" creator-version="2.11.0"
+    ifid="6AA558A2-B6D1-414A-916E-5CED000A1E1B" format="SugarCube" format-version="2.37.3" hidden>
+<tw-passagedata pid="20" name="Landing" tags="">
+Welcome to the station.
+&lt;&lt;set $draw to random(1, 2)&gt;&gt;
+&lt;&lt;if $firstVisit&gt;&gt;
+The caretaker offers a map.
+[[Read the station notice|Notice]]
+&lt;&lt;elseif $draw is 1&gt;&gt;
+Jun checks the antenna.
+&lt;&lt;if $visitedRoof&gt;&gt;Jun waves again.&lt;&lt;else&gt;&gt;Jun introduces herself.&lt;&lt;/if&gt;&gt;
+[[Follow Jun|Roof]]
+&lt;&lt;else&gt;&gt;
+Lee checks the workshop.
+[[Follow Lee|Workshop]]
+&lt;&lt;/if&gt;&gt;
+&lt;&lt;include "Navigation"&gt;&gt;
+</tw-passagedata>
+<tw-passagedata pid="21" name="Notice" tags="">Take a map at the entrance.</tw-passagedata>
+<tw-passagedata pid="22" name="Roof" tags="">The antenna is above the roof.</tw-passagedata>
+<tw-passagedata pid="23" name="Workshop" tags="">Tools hang next to the bench.</tw-passagedata>
+<tw-passagedata pid="24" name="Navigation" tags="">[[Return to the landing|Landing]]</tw-passagedata>
+</tw-storydata>
+</body></html>
