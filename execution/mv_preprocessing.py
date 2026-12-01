@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from dataclasses import replace
@@ -16,12 +17,17 @@ from datetime import datetime
 from typing import Any
 
 from context_engine import advanced_context, embedding_runtime
-from context_engine.embedding_backend import check_persisted_store_query_compatibility
+from context_engine.embedding_backend import EmbeddingBatchRequest, check_persisted_store_query_compatibility
 from context_engine.embedding_checkpoint import EmbeddingCheckpoint
 from context_engine.rag_memory import JsonRagStore, JsonSourceIndexStore
 from engine_adapters.coverage import digest_json
 from engine_adapters.project_config import read_mv_project_config, _load_json, _unique_object, _reject_constant
 from execution.mv_sync import material_identity, live_material_identity, require_material_fresh
+from execution.sync_rag_embedding import (
+    SyncRagDispatchScopeChanged, SyncRagEmbeddingCheckpoint, SyncRagInvalidResponse,
+    SyncRagRecovery, SyncRagRetryDeferred, SyncRagStaleConfirmation, SyncRagUnknownOutcome,
+)
+from foundation import cli_contract
 from quality_review import translation_core
 
 
@@ -285,12 +291,22 @@ def keyword_material_checker(runtime, manifest, *, snapshot=None):
     return check
 
 
-def bootstrap(runtime, kind: str, *, seed_jsonl=(), prune=True, execution='sync', embedding_source=None) -> dict:
+def _stale_history_confirmation():
+    return cli_contract.MachineContractError(
+        'The confirmation no longer matches a pending MV history batch. Run bootstrap-rag with its original inputs and strategy.',
+        code_name='MV_RAG_RETRY_CONFIRMATION_STALE', suggested_action='refresh_mv_rag_bootstrap',
+    )
+
+
+def bootstrap(runtime, kind: str, *, seed_jsonl=(), prune=True, execution='sync', embedding_source=None,
+              retry_token='') -> dict:
     """Resume durable MV batches, publishing only after all inputs pass validation."""
     batch = execution == 'gemini_batch'
     source = (embedding_source or runtime) if batch else runtime
     enabled = ((source.RAG_ENABLED if kind == 'history' else source.SOURCE_INDEX_ENABLED) if batch
                else (runtime.SYNC_RAG_ENABLED if kind == 'history' else runtime.SYNC_SOURCE_INDEX_ENABLED))
+    if retry_token and (kind != 'history' or not enabled or not re.fullmatch(r'[0-9a-f]{64}', retry_token)):
+        raise _stale_history_confirmation()
     if not enabled:
         return {'enabled': False, 'status': 'disabled', 'prepared': False}
     if batch:
@@ -309,49 +325,84 @@ def bootstrap(runtime, kind: str, *, seed_jsonl=(), prune=True, execution='sync'
         records, history = read_reviewed_history(snapshot, history_paths(runtime, seed_jsonl))
         summary.update(history)
         if history['status'] != 'ready':
+            if retry_token:
+                raise _stale_history_confirmation()
             return summary
     directory = store_paths(_load_json(Path(runtime.TRANSLATOR_CONFIG)), runtime.TRANSLATOR_CONFIG,
                             execution=execution)[kind]
     store = JsonRagStore(directory) if kind == 'history' else JsonSourceIndexStore(directory)
+
+    def build_adapter(*, single_attempt):
+        if batch:
+            return source.build_live_batch_embedding_adapter(settings, single_attempt=single_attempt)
+        if settings.backend == embedding_runtime.BACKEND_GEMINI:
+            runtime._require_gemini_api_key()
+        return runtime.build_live_embedding_adapter(settings, single_attempt=single_attempt)
+
     with store.write_session('mv_bootstrap'):
         return _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store, prune,
-                                embed_texts=source.embed_texts)
+                                embed_texts=source.embed_texts, build_adapter=build_adapter,
+                                execution=execution, retry_token=retry_token)
 
 
-def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store, prune, *, embed_texts=None):
+def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store, prune, *,
+                     embed_texts, build_adapter, execution, retry_token):
     started = phase_started = time.monotonic()
     failure_stage = 'store_load'
     batch_info = {}
+    history = kind == 'history'
+    preparation_started = False
+    recovery = None
 
     def enter_stage(name):
         nonlocal failure_stage, phase_started
         failure_stage, phase_started = name, time.monotonic()
 
+    def failure_details(exc):
+        now = time.monotonic()
+        return dict(embedding_runtime.public_error_diagnostics(exc), failure_stage=failure_stage, **batch_info,
+            phase_elapsed_seconds=round(now - phase_started, 3), elapsed_seconds=round(now - started, 3))
+
     summary.update(store_dir=store.store_dir, scanned=len(records))
     try:
         store.load()
         enter_stage('store_identity')
-        embedding_runtime.ensure_store_document_identity(store, settings.document_identity(), rebuild=True)
-        data_file = Path(store.history_path if kind == 'history' else store.segments_path)
-        if not data_file.exists():
-            store.rebuild_document_identity(settings.document_identity())
+        document_identity = settings.document_identity()
+        data_file = Path(store.history_path if history else store.segments_path)
+        replace_history = history and (
+            not data_file.exists() or not store.embedding_compatibility(settings.query_identity()).compatible
+        )
+        if not history:
+            embedding_runtime.ensure_store_document_identity(store, document_identity, rebuild=True)
+            if not data_file.exists():
+                store.rebuild_document_identity(document_identity)
         previous_preparation = store.metadata.get('mv_preparation') or {}
-        trusted_previous = (previous_preparation.get('status') == 'ready'
+        trusted_previous = (not replace_history and previous_preparation.get('status') == 'ready'
             and previous_preparation.get('data_sha256') == hashlib.sha256(data_file.read_bytes()).hexdigest())
-        previous = store.history if kind == 'history' else store.segments
-        upsert = store.upsert_history if kind == 'history' else store.upsert_segments
-        remove = store.delete_history if kind == 'history' else store.delete_segments
-        id_key = 'memory_id' if kind == 'history' else 'source_id'
+        previous = store.history if history else store.segments
+        upsert = store.upsert_history if history else store.upsert_segments
+        remove = store.delete_history if history else store.delete_segments
+        id_key = 'memory_id' if history else 'source_id'
         summary['history_records_before'] = len(previous)
         expected = material_identity(snapshot)
         enter_stage('checkpoint_load')
-        checkpoint = EmbeddingCheckpoint(Path(store.store_dir) / 'mv_embedding_checkpoint.jsonl',
-            digest_json({'kind': kind, 'binding': source_binding(snapshot),
-                'source_root': snapshot.project.project_root, 'target_root': snapshot.project.localization_root,
-                'embedding_identity': settings.document_identity().to_dict(),
-                'history_inputs': summary.get('input_files', {}),
-                'history_selection': snapshot.reviewed_history_selection if kind == 'history' else None}),
-            settings.output_dimension)
+        checkpoint_path = Path(store.store_dir) / 'mv_embedding_checkpoint.jsonl'
+        checkpoint_binding = digest_json({'kind': kind, 'binding': source_binding(snapshot),
+            'source_root': snapshot.project.project_root, 'target_root': snapshot.project.localization_root,
+            'embedding_identity': document_identity.to_dict(),
+            'history_inputs': summary.get('input_files', {}),
+            'history_selection': snapshot.reviewed_history_selection if history else None})
+        if history:
+            request_identity = settings.request_identity(
+                embedding_runtime.semantic_task_type(settings.native_document_task_type))
+            recovery = SyncRagRecovery(
+                digest_json([checkpoint_binding, execution, request_identity.fingerprint, settings.timeout_seconds]),
+                retry_token=retry_token,
+            )
+            checkpoint = SyncRagEmbeddingCheckpoint(
+                checkpoint_path, checkpoint_binding, settings.output_dimension, recovery=recovery, scope_dispatch=True)
+        else:
+            checkpoint = EmbeddingCheckpoint(checkpoint_path, checkpoint_binding, settings.output_dimension)
         enter_stage('checkpoint_selection')
         ready, pending, preserved = [], [], []
         fingerprints = {record[id_key]: digest_json(record) for record in records}
@@ -382,6 +433,7 @@ def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store,
         summary['checkpointed_embeddings'] = len(ready)
         enter_stage('metadata_write')
         store.set_metadata(mv_preparation={'status': 'building'})
+        preparation_started = True
         summary['embedding_pending'] = len(pending)
         print(f"MV context preparation: {len(records)} segments, "
               f"{summary['reused_embeddings']} reused, {len(pending)} pending.", flush=True)
@@ -395,8 +447,18 @@ def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store,
             require_material_fresh(expected, live_material_identity(snapshot,
                 _load_json(Path(runtime.TRANSLATOR_CONFIG)), runtime.TRANSLATOR_CONFIG))
             enter_stage('embedding_request')
-            print(f"MV context embedding request: {start + 1}-{start + len(batch)}/{len(pending)}.", flush=True)
-            vectors = (embed_texts or runtime.embed_texts)([row['source_text'] for row in batch], settings.native_document_task_type)
+            action = 'batch' if history else 'request'
+            print(f"MV context embedding {action}: {start + 1}-{start + len(batch)}/{len(pending)}.", flush=True)
+            texts = [row['source_text'] for row in batch]
+            replayed = 0
+            if history:
+                request = EmbeddingBatchRequest(request_identity, tuple(texts), settings.timeout_seconds)
+                before = checkpoint.replayed_embeddings
+                vectors = checkpoint.receive_batch(request, build_adapter, record_fingerprints=[
+                    (row[id_key], fingerprints[row[id_key]]) for row in batch])
+                replayed = checkpoint.replayed_embeddings - before
+            else:
+                vectors = embed_texts(texts, settings.native_document_task_type)
             enter_stage('embedding_response_validation')
             if len(vectors) != len(batch):
                 raise ValueError('MV document embedding count mismatch.')
@@ -407,16 +469,22 @@ def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store,
                 completed.append({**row, 'embedding': vector, 'embedding_metadata': {
                     'embedding_model': settings.model, 'embedding_task_type': settings.native_document_task_type,
                     'embedding_dim': settings.output_dimension}})
-            summary['embedded'] += len(batch)
+            summary['embedded'] += len(completed) - replayed
+            summary['resumed_embeddings'] += replayed
+            summary['reused_embeddings'] += replayed
             enter_stage('checkpoint_save')
             checkpoint.save([{'id': row[id_key], 'fingerprint': fingerprints[row[id_key]],
                               'embedding': row['embedding']} for row in completed])
             ready.extend(completed)
             summary['checkpointed_embeddings'] += len(completed)
-            print(f"MV context embedding progress: {summary['embedded']}/{len(pending)}", flush=True)
+            print(f"MV context embedding progress: {start + len(batch)}/{len(pending)}", flush=True)
             print(f"MV context checkpoint progress: {summary['checkpointed_embeddings']}/{len(records)} saved, "
                   f"{summary['resumed_embeddings']} resumed.", flush=True)
         batch_info = {}
+        if history:
+            if retry_token and not recovery.matched:
+                raise SyncRagStaleConfirmation()
+            checkpoint.require_no_dispatch()
         enter_stage('material_validation')
         print('MV context validation started.', flush=True)
         require_material_fresh(expected, live_material_identity(snapshot,
@@ -426,11 +494,15 @@ def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store,
                 raise ValueError('MV reviewed history changed during bootstrap.')
         enter_stage('store_write')
         print('MV context persistence started.', flush=True)
-        summary['upserted'] = upsert(ready)
         stale = set(previous) - {row[id_key] for row in ready}
         summary['stale_count'] = len(stale)
-        if prune and stale:
-            summary['pruned'] = remove(stale)
+        if replace_history:
+            summary['upserted'] = store.replace_history_for_identity(
+                ready, identity=document_identity, metadata={'mv_preparation': {'status': 'building'}})
+        else:
+            summary['upserted'] = upsert(ready)
+            if prune and stale:
+                summary['pruned'] = remove(stale)
         binding = source_binding(snapshot)
         preparation = {'status': 'ready', 'kind': kind, 'binding': binding,
             'binding_digest': digest_json(binding), 'record_count': len(records),
@@ -442,12 +514,29 @@ def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store,
         summary.update(prepared=True, status='ready', current_records=len(records),
             history_records_after=len(store.history if kind == 'history' else store.segments))
         print(f'MV context preparation complete: {len(records)} segments.', flush=True)
+    except SyncRagStaleConfirmation as exc:
+        raise _stale_history_confirmation() from exc
+    except SyncRagUnknownOutcome as exc:
+        diagnostics = failure_details(exc.__cause__) if exc.__cause__ is not None else dict(batch_info)
+        diagnostics['retryable'] = False
+        if exc.receipt_save_failed:
+            diagnostics['failure_stage'] = 'receipt_save'
+        summary.update(status='outcome_unknown', unknown_batches=1, confirmation_token=exc.confirmation_token,
+                       error=str(exc), **diagnostics)
+    except SyncRagRetryDeferred as exc:
+        if not recovery.matched:
+            raise _stale_history_confirmation() from exc
+        summary.update(status='resume_required', **batch_info)
     except Exception as exc:
-        diagnostics = embedding_runtime.public_error_diagnostics(exc)
-        now = time.monotonic()
-        diagnostics.update(failure_stage=failure_stage, **batch_info,
-            phase_elapsed_seconds=round(now - phase_started, 3), elapsed_seconds=round(now - started, 3))
+        diagnostics = failure_details(exc)
+        if isinstance(exc, SyncRagInvalidResponse):
+            diagnostics.update(failure_stage='embedding_response_validation', failure_reason='saved_response_invalid',
+                               receipt_name=exc.receipt_name)
+        elif isinstance(exc, SyncRagDispatchScopeChanged):
+            diagnostics.update(failure_reason='outstanding_dispatch_scope_changed')
         summary.update(status='failed', error=diagnostics.get('failure_reason') or 'context_prepare_failed', **diagnostics)
+        if history and not preparation_started:
+            return summary
         try:
             store.set_metadata(mv_preparation={'status': 'failed',
                 'checkpointed_embeddings': summary['checkpointed_embeddings'], **diagnostics})
@@ -458,7 +547,10 @@ def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store,
                 write_exc).get('exception_type', 'unknown')
     else:
         try:
-            checkpoint.clear()
+            if history:
+                checkpoint.clear_published(checkpoint_path)
+            else:
+                checkpoint.clear()
         except OSError:
             print('Warning: completed MV embedding checkpoint could not be removed.', flush=True)
     return summary
@@ -476,7 +568,7 @@ def inspect_store(snapshot, directory, settings, kind: str, *, enabled=True) -> 
         return {**result, 'status': 'disabled', 'reason': 'disabled'}
     meta = Path(directory) / ('metadata.json' if kind == 'history' else 'source_metadata.json')
     data = Path(directory) / ('history.jsonl' if kind == 'history' else 'source_segments.jsonl')
-    if not meta.is_file() or not data.is_file():
+    if not meta.is_file() or (kind == 'source' and not data.is_file()):
         return {**result, 'status': 'missing', 'reason': 'missing_store'}
     try:
         metadata = _load_json(meta)
@@ -484,6 +576,8 @@ def inspect_store(snapshot, directory, settings, kind: str, *, enabled=True) -> 
         if state.get('status') != 'ready':
             return {**result, 'status': 'failed' if state.get('status') == 'failed' else 'missing',
                     'reason': 'preparation_not_complete'}
+        if not data.is_file():
+            return {**result, 'status': 'missing', 'reason': 'missing_store'}
         if state.get('binding_digest') != digest_json(state.get('binding')):
             return {**result, 'status': 'failed', 'reason': 'store_binding_changed'}
         if state.get('kind') != kind or state.get('binding') != source_binding(snapshot):

@@ -1586,12 +1586,13 @@ class GuiTaskPageTests(unittest.TestCase):
     def test_context_bootstrap_unknown_batch_only_retries_after_confirmation(self) -> None:
         self.window._set_work_mode(WorkMode.BOOTSTRAP_RAG, refresh_manifest_writeback=False)
         token = "a" * 64
-        for answer in ("no", "yes"):
+        for answer, mv_batch in (("no", False), ("yes", False), ("no", True), ("yes", True)):
             with (
-                self.subTest(answer=answer),
+                self.subTest(answer=answer, mv_batch=mv_batch),
                 mock.patch.object(self.window.state, "get_game_root", return_value="C:/original-fixture/work"),
                 mock.patch.object(self.window, "_confirm_unsaved_config_before_workflow", return_value=True),
-                mock.patch.object(self.window, "_saved_batch_context_flags", return_value={"rag_enabled": True}),
+                mock.patch.object(self.window, "_saved_batch_context_flags",
+                                  return_value={"rag_enabled": True, "mv_batch_context": mv_batch}),
                 mock.patch.object(self.window.runner, "run", return_value=True) as run,
                 mock.patch("gui_qt.app.message_box_question", return_value=answer) as confirm,
             ):
@@ -1600,14 +1601,19 @@ class GuiTaskPageTests(unittest.TestCase):
                     "RAG bootstrap summary:", "- status: outcome_unknown",
                     f"- confirmation_token: {token}", "- checkpointed_embeddings: 16",
                 ]
+                if mv_batch:
+                    self.window._bootstrap_output_lines.append("- prepared: False")
                 self.window._on_finished(3)
                 confirm.assert_called_once()
                 self.assertEqual(confirm.call_args.kwargs["default"], "no")
                 self.assertIn("重复计费", confirm.call_args.args[2])
                 if answer == "yes":
+                    args = ["bootstrap-rag", "--skip-prepare", "--retry-unknown-rag", token]
+                    if mv_batch:
+                        args.extend(["--strategy", "gemini_batch"])
                     run.assert_called_once_with(
                         self.window.state.get_batch_script_path(),
-                        ["bootstrap-rag", "--skip-prepare", "--retry-unknown-rag", token],
+                        args,
                     )
                 else:
                     run.assert_not_called()

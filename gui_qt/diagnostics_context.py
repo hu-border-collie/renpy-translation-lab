@@ -1439,6 +1439,10 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
         ('确认重试结果未知的关键词请求', ['sync-keywords', '--resume', '<MANIFEST>', '--retry-unknown']),
         (BOOTSTRAP_PROGRESS_COPY['source_command'], ['bootstrap-source-index', '--skip-prepare', '--output', 'json']),
         (BOOTSTRAP_PROGRESS_COPY['history_command'], ['bootstrap-rag', '--skip-prepare', '--output', 'json']),
+        (BOOTSTRAP_PROGRESS_COPY['mv_history_retry_command'], [
+            'bootstrap-rag', '--strategy', '<sync|gemini_batch>', '--retry-unknown-rag',
+            '<CONFIRMATION_TOKEN>', '--output', 'json',
+        ]),
         ('MV Batch 预建原文索引', ['bootstrap-source-index', '--strategy', 'gemini_batch', '--output', 'json']),
         ('MV Batch 预建已审阅历史', ['bootstrap-rag', '--strategy', 'gemini_batch', '--output', 'json']),
     ]

@@ -59,7 +59,7 @@ _SOURCE_INDEX_EMBEDDING_PROGRESS_RE = re.compile(
 _MV_PREPARATION_RE = re.compile(
     r"MV context preparation:\s*(\d+) segments,\s*(\d+) reused,\s*(\d+) pending\."
 )
-_MV_EMBEDDING_REQUEST_RE = re.compile(r"MV context embedding request:\s*\d+-\d+/(\d+)")
+_MV_EMBEDDING_BATCH_RE = re.compile(r"MV context embedding (?:request|batch):\s*\d+-\d+/(\d+)")
 _MV_EMBEDDING_PROGRESS_RE = re.compile(r"MV context embedding progress:\s*(\d+)/(\d+)")
 _MV_CHECKPOINT_PROGRESS_RE = re.compile(r"MV context checkpoint progress:\s*(\d+)/(\d+) saved,\s*(\d+) resumed\.")
 _MV_PREPARATION_COMPLETE_RE = re.compile(r"MV context preparation complete:\s*(\d+) segments\.")
@@ -179,7 +179,7 @@ def update_bootstrap_progress_from_line(
                        total_segments=int(match.group(1)), reused_embeddings=int(match.group(2)),
                        embedding_total=pending)
 
-    match = _MV_EMBEDDING_REQUEST_RE.search(text)
+    match = _MV_EMBEDDING_BATCH_RE.search(text)
     if match:
         return replace(state, phase="mv_embedding", embedding_total=int(match.group(1)))
 
@@ -350,7 +350,8 @@ def format_bootstrap_progress_bar_label(
     remaining_seconds: int | None = None,
 ) -> str:
     if state.phase.startswith("mv_"):
-        return BOOTSTRAP_PROGRESS_COPY[state.phase].format(done=state.embedding_done, total=state.embedding_total)
+        key = "mv_history_embedding" if state.kind == "rag" and state.phase == "mv_embedding" else state.phase
+        return BOOTSTRAP_PROGRESS_COPY[key].format(done=state.embedding_done, total=state.embedding_total)
     if state.total_segments <= 0 and state.stored_segments <= 0:
         return BOOTSTRAP_PROGRESS_COPY["empty_done" if state.phase == "done" else "scanning"]
 
@@ -384,9 +385,8 @@ def format_bootstrap_progress_facts(state: BootstrapProgressState) -> list[str]:
             f"入库进度：{state.stored_segments}/{state.total_segments} 片段（{percent}%）"
         )
     if state.embedding_total > 0:
-        facts.append(
-            f"本轮向量生成：{state.embedding_done}/{state.embedding_total}"
-        )
+        key = "mv_history_vector_progress" if state.kind == "rag" and state.phase.startswith("mv_") else "vector_progress"
+        facts.append(BOOTSTRAP_PROGRESS_COPY[key].format(done=state.embedding_done, total=state.embedding_total))
     if state.reused_embeddings > 0 and (
         state.phase.startswith("mv_")
         or (state.embedding_total <= 0 and state.phase in {"reusing", "embedding", "starting"})
@@ -467,8 +467,14 @@ def _mv_preparation_summary(values, kind, exit_code):
     message = MV_PREPARATION_COPY.get(message_key, MV_PREPARATION_COPY['missing'])
     findings = _bootstrap_failure_findings(values) if failed else []
     if failed:
-        reason = BOOTSTRAP_FAILURE_REASONS.get(values.get('error_category'), BOOTSTRAP_FAILURE_COPY['unknown'])
-        message = reason + message
+        recovery_error = values.get('error')
+        if kind == 'rag' and recovery_error in {'saved_response_invalid', 'outstanding_dispatch_scope_changed'}:
+            message = MV_PREPARATION_COPY[recovery_error]
+            if values.get('receipt_name'):
+                findings.append(BOOTSTRAP_PROGRESS_COPY['saved_receipt'].format(name=values['receipt_name']))
+        else:
+            reason = BOOTSTRAP_FAILURE_REASONS.get(values.get('error_category'), BOOTSTRAP_FAILURE_COPY['unknown'])
+            message = reason + message
     facts = _format_fact_values(values, ('store_dir', 'scanned', 'embedded', 'reused_embeddings',
                                        'resumed_embeddings', 'checkpointed_embeddings', 'upserted'))
     return BootstrapSummary(kind, 'ready' if ready else ('failed' if failed else 'warning'),
@@ -491,9 +497,11 @@ def summarize_rag_bootstrap_output(output: str, exit_code: int) -> BootstrapSumm
         )
 
     values = _parse_summary_values(output, RAG_SUMMARY_HEADER)
-    preparation = _mv_preparation_summary(values, 'rag', exit_code)
-    if preparation is not None:
-        return preparation
+    status = values.get("status")
+    if status not in {"outcome_unknown", "resume_required"}:
+        preparation = _mv_preparation_summary(values, 'rag', exit_code)
+        if preparation is not None:
+            return preparation
     facts = _format_fact_values(
         values,
         (
@@ -514,10 +522,11 @@ def summarize_rag_bootstrap_output(output: str, exit_code: int) -> BootstrapSumm
     if values.get("error"):
         findings.append(values["error"])
 
-    status = values.get("status")
     if status in {"outcome_unknown", "resume_required"}:
         unknown = status == "outcome_unknown"
         token = values.get("confirmation_token", "") if unknown else ""
+        if "prepared" in values and values.get("failure_stage"):
+            findings.extend(_bootstrap_failure_findings(values))
         return BootstrapSummary(
             kind="rag",
             status="warning",

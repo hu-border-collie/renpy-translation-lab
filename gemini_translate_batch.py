@@ -17304,7 +17304,7 @@ def print_rag_bootstrap_summary(summary):
     print('RAG bootstrap summary:')
     for key in (
         'status', 'prepared', 'reason', 'reviewed_records', 'unreviewed_records',
-        'unknown_batches', 'confirmation_token',
+        'unknown_batches', 'confirmation_token', 'receipt_name',
         'store_dir',
         'scan_scope',
         'files_scanned',
@@ -17333,6 +17333,10 @@ def print_rag_bootstrap_summary(summary):
     if summary.get('confirmation_token'):
         print('Repeat bootstrap-rag with the same inputs and --retry-unknown-rag '
               f"{summary['confirmation_token']} only after accepting possible duplicate charges.")
+    if summary.get('error') == 'outstanding_dispatch_scope_changed':
+        print('Resolve the outstanding history dispatch using its original inputs, strategy and embedding settings.')
+    if summary.get('receipt_name'):
+        print('The saved response failed validation. Repeating this bootstrap replays it locally.')
 
 
 def embed_source_segments(records):
@@ -17575,17 +17579,17 @@ def _stale_batch_rag_confirmation():
 
 def bootstrap_rag_store(skip_prepare=False, seed_jsonl_paths=None, strategy='', *, retry_token=''):
     engine = legacy.current_project_engine()
-    if retry_token and engine != 'renpy':
+    if retry_token and engine not in {'renpy', 'rpgmaker_mv'}:
         raise cli_contract.MachineContractError(
-            '--retry-unknown-rag is only supported for Ren\'Py history bootstrap.',
-            code_name='BATCH_RAG_RETRY_UNSUPPORTED', suggested_action='use_renpy_history_bootstrap',
+            '--retry-unknown-rag is supported for Ren\'Py and RPG Maker MV history bootstrap.',
+            code_name='BATCH_RAG_RETRY_UNSUPPORTED', suggested_action='use_supported_history_bootstrap',
             semantic_exit_code=cli_contract.EXIT_USAGE,
         )
     if engine == 'rpgmaker_mv':
         from execution.mv_preprocessing import bootstrap, context_execution
         summary = bootstrap(legacy, 'history', seed_jsonl=seed_jsonl_paths or (),
             execution=context_execution(_read_translator_config_object(), strategy),
-            embedding_source=sys.modules[__name__])
+            embedding_source=sys.modules[__name__], retry_token=retry_token)
         print_rag_bootstrap_summary(summary)
         return summary
     if strategy and strategy != 'gemini_batch':
@@ -22835,8 +22839,8 @@ def build_arg_parser():
         'bootstrap-rag',
         description=(
             'Prebuild the history store. This saves each validated embedding batch locally and '
-            'resumes matching checkpoints on rerun. Ren\'Py also saves provider receipts before validation '
-            'and requires confirmation to retry an unknown dispatch. In either engine only a fully validated store '
+            'resumes matching checkpoints on rerun. Ren\'Py and MV save provider receipts before validation '
+            'and require confirmation to retry an unknown dispatch. In either engine only a fully validated store '
             'becomes ready. MV failures include safe exception, stage and batch diagnostics.'
         ),
         help=(
@@ -22862,8 +22866,8 @@ def build_arg_parser():
     )
     bootstrap_rag_parser.add_argument(
         '--retry-unknown-rag', default='', metavar='CONFIRMATION_TOKEN',
-        help='Confirm possible duplicate billing and retry only the matching Ren\'Py bootstrap batch. '
-             'Use the same source inputs and embedding settings.',
+        help='Confirm possible duplicate billing and retry only the matching history bootstrap batch. '
+             'Use the same inputs, execution strategy and embedding settings.',
     )
     add_machine_output_argument(bootstrap_rag_parser)
 
