@@ -51,7 +51,7 @@ def count_line(report: Mapping[str, object] | None, *, preflight: bool = False) 
             counts.get("files_with_pending") if preflight else data.get("pending_file_count")
         ),
         files=_count(project.get("file_count") if preflight else counts.get(
-            'json_files' if data.get('mode') == 'mv_narrative' else 'rpy_files')),
+            {'mv_narrative': 'json_files', 'sugarcube_html': 'html_files'}.get(data.get('mode'), 'rpy_files'))),
     )
 
 
@@ -121,7 +121,7 @@ def doctor_overview(
             ):
                 settings.append("project")
         message = READINESS_COPY.get(summary.status, summary.message)
-        if summary.mode in {"can_generate_template", 'mv_setup_required', 'mv_narrative'}:
+        if summary.mode in {"can_generate_template", 'mv_setup_required', 'mv_narrative', 'sugarcube_html'}:
             message = summary.message
         if summary.status == "blocked":
             if not review_only:

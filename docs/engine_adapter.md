@@ -57,8 +57,9 @@ plan digest；旧消费者遇到未知 operation kind 会 fail closed，adapter 
 完整的译版 HTML 字节，复核段落身份、宏和链接结构，保留原始 BOM 和换行。
 
 首版识别段落中的普通正文、HTML 标题、受限条件宏和静态选项。脚本、图片属性、动态表达式
-和无法解析的语法可在覆盖报告中定位。耐久 Sync 核心可冻结场景请求、恢复定点重试并校验内存 HTML 预览。
-CLI、GUI、doctor 和正式检查及写回的接入顺序见
+和无法解析的语法可在覆盖报告中定位。CLI 与 GUI 使用耐久 Sync 核心冻结场景请求、恢复定点重试，
+经正式检查和 HTML 预览后写入独立译版。操作见 [SugarCube 同步流程](sync_workflow.md#sugarcube-单文件-html)。
+验收范围见
 [SugarCube 适配计划](plans/twine-sugarcube-adapter.md)与
 [#613](https://github.com/hu-border-collie/renpy-translation-lab/issues/613)。
 

@@ -178,6 +178,8 @@ rag_needs_bootstrap
 
 ## 引擎与写回检查块
 
+SugarCube 使用 `sugarcube_html` 模式。独立 HTML 源、覆盖审阅、可译候选和目标路径均就绪时，`engine_status.status` 为 `ready`。源格式错误、搬移后会失效的静态相对资源、覆盖审阅缺失或过期、无可译目标、输出已存在时显示相应阻断。实际写回仍以该运行的当前 `check` 决定为准。 [SugarCube 同步流程](sync_workflow.md#sugarcube-单文件-html)
+
 adapter / schema / snapshot / 写回前置检查不复用「建议」结构，而是输出
 `doctor.engine_status`（#424 P6 Slice 3b）：
 

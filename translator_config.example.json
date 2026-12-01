@@ -7,6 +7,11 @@
     "display_fields": [],
     "reviewed_history_file": ""
   },
+  "sugarcube": {
+    "source_html": "",
+    "output_html": "",
+    "candidate_ids": []
+  },
   "workspace_root": "",
   "game_root": "C:/games/Game_Example/work",
   "glossary_file": "glossary.json",

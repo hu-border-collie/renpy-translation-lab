@@ -536,6 +536,11 @@ def passage_regions(passage: Passage, names: set[str]) -> tuple[Region, ...]:
     return scan_passage(passage, names).regions
 
 
+def passage_html_for_resource_scan(passage: Passage) -> str:
+    """Expose static HTML while excluding resource-like text in macro arguments."""
+    return _MACRO.sub(" ", unescape(passage.raw))
+
+
 def structure_signature(passage: Passage, names: set[str]) -> str:
     """Mask text but retain all structure, including the target of an implicit wiki link."""
     pieces = []

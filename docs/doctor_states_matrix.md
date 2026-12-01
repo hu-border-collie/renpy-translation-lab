@@ -128,6 +128,12 @@ doctor 会检查完整计划以便提前暴露配置问题；真正启动任务�
 
 ## 7. 维度七：引擎、schema 与写回前置状态 (`engine_status`)
 
+| SugarCube `sugarcube_html` 状态 | 用户可见结果 |
+| --- | --- |
+| 支持的源版本、当前覆盖审阅、已选目标、新的独立输出路径 | `ready`，可启动耐久 Sync |
+| 源或路径无效、含静态相对资源、审阅缺失或过期、无目标、输出已存在 | `blocked`，显示具体准备项 |
+| 已完成的运行 | 执行 `check` 获取当前写回决定和绑定的 HTML 预览 |
+
 `doctor.engine_status` 是只读的 adapter / schema / snapshot / 写回前置快照。每次 doctor
 最多复用一次 live adapter 扫描（`_collect_doctor_translation_progress` 返回的 snapshot），
 不再二次扫描 TL；它不调用模型、不写回文件。`status` 取 `ok` / `attention` / `blocked`，

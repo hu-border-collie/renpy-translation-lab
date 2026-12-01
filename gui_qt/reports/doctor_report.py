@@ -549,6 +549,7 @@ def doctor_report_to_parsed(report: dict[str, Any]) -> dict[str, object]:
         "generation_target": str(report.get("generation_target") or ""),
         "generation_target_supported": report.get("generation_target_supported"),
         "mode": str(report.get("mode") or ""),
+        "sugarcube": dict(report.get("sugarcube") or {}),
         "layout_status": str(report.get("layout_status") or ""),
         "is_work_root": report.get("is_work_root"),
         "workflow_state": str(report.get("workflow_state") or ""),
@@ -572,7 +573,7 @@ def doctor_report_to_parsed(report: dict[str, Any]) -> dict[str, object]:
 
     if (
         report.get("tl_exists")
-        and (int(counts.get("rpy_files") or 0) > 0 or report.get('mode') == 'mv_narrative')
+        and (int(counts.get("rpy_files") or 0) > 0 or report.get('mode') in {'mv_narrative', 'sugarcube_html'})
         and (
             "pending_task_count" in report
             or "pending_file_count" in report
@@ -700,6 +701,29 @@ def _summarize_doctor_parsed(
             findings=[] if review_only and not warnings else [str(issue.get('message') or '') for issue in issues] + warnings,
             mode=mode,
             detail_facts=[*format_coverage_detail_facts(coverage), *filter(None, review_details), *operation_details])
+    if mode == 'sugarcube_html':
+        from gui_qt.user_copy import SUGARCUBE_PROJECT_COPY
+
+        info = parsed.get('sugarcube') or {}
+        coverage = parsed.get('coverage') or {}
+        issues = engine.get('issues') or []
+        blocked = exit_code != 0 or engine.get('status') != 'ready'
+        codes = {issue.get('code') for issue in issues}
+        if 'engine.sugarcube.relative_resources' in codes:
+            message = SUGARCUBE_PROJECT_COPY['relative_resources']
+        elif 'engine.sugarcube.scope_review_required' in codes:
+            message = SUGARCUBE_PROJECT_COPY['review_required']
+        else:
+            message = str(issues[0].get('message')) if issues else SUGARCUBE_PROJECT_COPY['ready_message']
+        return DoctorSummary(
+            status='blocked' if blocked else 'ready', mode=mode,
+            heading=SUGARCUBE_PROJECT_COPY['blocked_heading' if blocked else 'ready_heading'],
+            message=message,
+            facts=[f"引擎：SugarCube {info['format_version']}"] if info.get('format_version') else [],
+            detail_facts=[*format_coverage_detail_facts(coverage),
+                          *[str(info[key]) for key in ('source_html', 'output_html') if info.get(key)]],
+            findings=[str(issue.get('message') or '') for issue in issues],
+        )
     layout_status = parsed.get("layout_status") if isinstance(parsed.get("layout_status"), str) else ""
 
     workflow_state = (

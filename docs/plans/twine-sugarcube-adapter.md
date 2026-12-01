@@ -6,7 +6,7 @@
 
 ## 首版支持范围
 
-- **输入和输出。** 输入须能从 `tw-storydata` 和 `tw-passagedata` 解析出故事格式、版本、入口和段落清单。首版以导出的 HTML 为输入，在独立输出路径生成完整 HTML。Twee 源文件、其他 SugarCube 版本、Harlowe 和 Chapbook 延后评估。 [SugarCube 2.37.3 发行记录](https://github.com/tmedwards/sugarcube-2/releases/tag/v2.37.3)
+- **输入和输出。** 输入须能从 `tw-storydata` 和 `tw-passagedata` 解析出故事格式、版本、入口和段落清单。首版以资源已内嵌的导出 HTML 为输入，在独立输出路径生成完整 HTML。对搬移后会失效的静态 HTML 和 CSS 相对资源路径，启动、检查和写回均阻断。Twee 源文件、其他 SugarCube 版本、Harlowe 和 Chapbook 延后评估。 [SugarCube 2.37.3 发行记录](https://github.com/tmedwards/sugarcube-2/releases/tag/v2.37.3)
 - **正文与选项。** 提取能确定是玩家可见的静态正文、标题、纯文本链接标签和 `<<link>>` 的静态标签。支持条件分支中的正文。对于同时用作显示文字和目标的 `[[目标]]`，须先通过夹具验证能拆成中文标签和原目标，并保留可能存在的 setter，再开放写回。 [SugarCube 链接语法](https://www.motoslave.net/sugarcube/2/docs/#markup-link) · [链接宏](https://www.motoslave.net/sugarcube/2/docs/#macros-macro-link)
 - **结构与覆盖。** 保留 passage 名称、ID、标签、入口、链接目标、变量、setter、表达式和宏结构。静态可识别的动态文本来源、脚本生成 UI、自定义宏、样式和图片文字进入覆盖清单，记录排除或待审理由。未识别的语法按最小可定位范围隔离，隔离范围不参与翻译和写回。
 
@@ -84,6 +84,8 @@
 - 项目设置接受原始 HTML 和独立输出路径，`doctor` 报告格式、版本、覆盖、输入及输出状态。CLI 与 GUI 使用同一项目配置、引擎能力和覆盖报告。同步更新配置示例、设置 schema、用户文案、CLI 帮助和工作流文档。 [项目配置](../../engine_adapters/project_config.py)
 - 将已验证的 SugarCube 计划与耐久 Sync 核心接入 `sync-start → check → 审阅绑定预览 → apply`。绑定正式检查与预览成果，待恢复、过期或结构不一致的成果沿用写回门禁。 [TranslationPlan](../../quality_review/translation_plan.py) · [耐久 Sync 流程](../sync_workflow.md)
 - `apply` 复核源 HTML、结果、预览和目标状态，只在当前检查允许时生成译版。输出使用原子落盘。重复操作复核既有成果，目标被外部修改、与输入指向同一文件或超出核准输出路径时触发阻断。首个产品切片以耐久 Sync 验收，Gemini Batch 和高级预处理根据首轮覆盖数据后续评估。
+
+原创短事件通过公开 CLI 的覆盖审阅、启动、检查、预览和写回回归。GUI 使用同一机器输出展示 HTML 预览及写回状态。单条结构失败可派生补译，并复用同一冻结请求中经复核的译文。真实模型对照、私有游戏的浏览器路径和存读档仍按首版验收清单记录。 [CLI 与 GUI 操作](../sync_workflow.md#sugarcube-单文件-html)
 
 ## 首版验收条件
 

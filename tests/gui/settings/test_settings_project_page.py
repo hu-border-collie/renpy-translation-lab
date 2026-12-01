@@ -115,7 +115,7 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         self.assertIsInstance(engine_widget, QComboBox)
         self.assertEqual(
             [engine_widget.itemData(i) for i in range(engine_widget.count())],
-            ["renpy", "rpgmaker_mv"],
+            ["renpy", "rpgmaker_mv", "sugarcube"],
         )
 
         self.page.load({"engine": "godot", "mv_display_fields": ["database"]})
@@ -132,6 +132,10 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         self.page.field_widgets["mv_display_fields"].setPlainText("system_terms")
         self.assertEqual(self.page.collect()["engine"], "rpgmaker_mv")
         self.assertEqual(self.page.collect()["mv_display_fields"], "system_terms")
+        self.assertEqual(self.page.validate(), [])
+
+        engine_widget.setCurrentIndex(engine_widget.findData("sugarcube"))
+        self.assertEqual(self.page.collect()["engine"], "sugarcube")
         self.assertEqual(self.page.validate(), [])
 
     def test_explicit_null_engine_preserves_none_and_blocks_until_selected(self) -> None:

@@ -783,20 +783,8 @@ class ProductionSyncBackendAdapter:
         return False
 
 
-def build_production_backend_adapter(
-    routing_plan,
-    route,
-    item_resolver: Callable[[Mapping[str, Any], Sequence[str]], Sequence[Mapping]],
-    *,
-    request_runtime=None,
-    translation_validator: Callable[[Mapping, str], tuple[bool, str]] | None = None,
-) -> ProductionSyncBackendAdapter:
-    """Bind shared request execution to one-call durable attempts.
-
-    ``request_runtime`` optionally supplies already-assembled runtime settings
-    and credential callbacks. The default reads the existing runtime service,
-    never the CLI entry module.
-    """
+def build_production_generate_once(routing_plan, route, *, request_runtime=None):
+    """Bind the shared provider request to one call per durable attempt."""
     from execution import sync_request
 
     if request_runtime is None:
@@ -824,8 +812,20 @@ def build_production_backend_adapter(
             timeout_seconds=timeout_seconds,
         )
 
+    return generate_once
+
+
+def build_production_backend_adapter(
+    routing_plan,
+    route,
+    item_resolver: Callable[[Mapping[str, Any], Sequence[str]], Sequence[Mapping]],
+    *,
+    request_runtime=None,
+    translation_validator: Callable[[Mapping, str], tuple[bool, str]] | None = None,
+) -> ProductionSyncBackendAdapter:
+    """Bind one-call production execution and the shared response validator."""
     return ProductionSyncBackendAdapter(
-        generate_once,
+        build_production_generate_once(routing_plan, route, request_runtime=request_runtime),
         item_resolver,
         translation_validator=translation_validator,
     )

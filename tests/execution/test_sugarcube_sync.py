@@ -102,6 +102,18 @@ class SugarCubeSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_token_budget"):
             self.plan(sync, context=2_000, output=2_000)
 
+    def test_input_budget_is_separate_from_the_reserved_output(self):
+        sync = self.fixture("short_event.html")
+        build = sync.build_plan(
+            context_window_tokens=50_000, max_output_tokens=3_000, input_budget_tokens=2_000,
+        )
+        self.assertCountEqual(
+            [item for request in build.requests for item in request.expected_ids], sync.occurrences,
+        )
+        for request in build.requests:
+            self.assertLessEqual(request.capability_requirements["context_budget_tokens"], 2_000)
+            self.assertEqual(request.generation_config["max_output_tokens"], 3_000)
+
     def test_partial_settlement_resumes_from_frozen_context_and_renders(self):
         sync = self.fixture("short_event.html")
         plan = self.plan(sync)

@@ -1963,15 +1963,17 @@ def resolve_configured_game_roots(config, engine, config_file):
     if not configured_root:
         return "", "", ""
     root_path = Path(configured_root)
-    if engine == "rpgmaker_mv" and not root_path.is_absolute():
+    if engine in {"rpgmaker_mv", "sugarcube"} and not root_path.is_absolute():
         root_path = Path(config_file).resolve().parent / root_path
     original_root = _canonical_abs_path(root_path)
-    effective_root = original_root if engine == "rpgmaker_mv" else resolve_effective_game_root(original_root)
+    effective_root = original_root if engine in {"rpgmaker_mv", "sugarcube"} else resolve_effective_game_root(original_root)
     return configured_root, original_root, effective_root
 
 
 def resolve_configured_tl_dir(config, engine, base_dir):
     """Return the translation subdirectory and its canonical, project-bound path."""
+    if engine == "sugarcube":
+        return "", base_dir
     tl_subdir = None if engine == "rpgmaker_mv" else config.get("tl_subdir")
     try:
         subdir = normalize_tl_subdir(
