@@ -30,22 +30,43 @@ class SyncRagRecovery:
 class SyncRagUnknownOutcome(SyncRequestUnknownError):
     """An embedding dispatch may have run without a saved response."""
 
-    def __init__(self, confirmation_token=''):
+    def __init__(self, confirmation_token='', *, receipt_save_failed=False):
         super().__init__('A RAG embedding batch was dispatched without a saved response. Reissuing it may incur duplicate charges.')
         self.confirmation_token = confirmation_token
+        self.receipt_save_failed = receipt_save_failed
 
 
 class SyncRagRetryDeferred(SyncResponseCheckpointError):
     """A confirmed retry does not authorize other embedding dispatches."""
 
 
+class SyncRagStaleConfirmation(SyncResponseCheckpointError):
+    """The supplied token does not match an outstanding dispatch in this scope."""
+
+
+class SyncRagDispatchScopeChanged(SyncResponseCheckpointError):
+    """An outstanding dispatch must be resolved using its original scope."""
+
+
+class SyncRagInvalidResponse(SyncResponseCheckpointError):
+    """A persisted receipt failed business validation."""
+
+    def __init__(self, receipt_name):
+        super().__init__(
+            f'Saved RAG embedding response failed validation ({receipt_name}). '
+            'Repeating the same update replays this response locally.'
+        )
+        self.receipt_name = receipt_name
+
+
 class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
     """Retain receipts and validated vectors under the existing RAG store lock."""
 
-    def __init__(self, path, binding, dimension, *, recovery=None):
-        super().__init__(path, binding, dimension)
+    def __init__(self, path, binding, dimension, *, recovery=None, scope_dispatch=False):
+        self.path = path
         self.replayed_embeddings = 0
         self.recovery = recovery
+        self._dispatch_scope = recovery.scope_fingerprint if scope_dispatch else None
         self._dispatch_path = path.with_suffix('.dispatch.json')
         self._outstanding = None
         if self._dispatch_path.exists():
@@ -58,6 +79,16 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
                 self._dispatch_path.unlink()
             else:
                 self._outstanding = marker
+        if scope_dispatch:
+            if recovery.retry_token and (
+                self._outstanding is None
+                or recovery.retry_token != recovery.confirmation(self._outstanding)
+                or self._outstanding.get('scope') != self._dispatch_scope
+            ):
+                raise SyncRagStaleConfirmation()
+            if self._outstanding is not None and self._outstanding.get('scope') != self._dispatch_scope:
+                raise SyncRagDispatchScopeChanged()
+        super().__init__(path, binding, dimension)
 
     def _receipt_path(self, key):
         return self.path.with_name(f'{self.path.stem}.{key}.receipt.json')
@@ -88,7 +119,10 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
 
     def receive_batch(self, request, build_adapter, *, record_fingerprints):
         """Save safe response fields before decoding, or replay a matching receipt."""
-        key = digest_json([self.header, request.fingerprint, record_fingerprints])
+        parts = [self.header, request.fingerprint, record_fingerprints]
+        if self._dispatch_scope is not None:
+            parts.append(self._dispatch_scope)
+        key = digest_json(parts)
         path = self._receipt_path(key)
         response = self._saved_response(key)
         replayed = response is not None
@@ -98,10 +132,7 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
         try:
             result = decode_embedding_receipt(request, response)
         except EmbeddingBackendError as exc:
-            raise SyncResponseCheckpointError(
-                f'Saved RAG embedding response failed validation ({path.name}). '
-                'Repeating the same update replays this response locally.'
-            ) from exc
+            raise SyncRagInvalidResponse(path.name) from exc
         if replayed:
             self.replayed_embeddings += len(result.vectors)
         return [list(vector) for vector in result.vectors]
@@ -123,6 +154,8 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
         adapter = build_adapter(single_attempt=recovery is not None)
         if recovery is not None:
             marker = {'key': key, 'nonce': uuid4().hex}
+            if self._dispatch_scope is not None:
+                marker['scope'] = self._dispatch_scope
             write_record(self._dispatch_path, marker)
             self._outstanding = marker
             if previous is not None:
@@ -133,7 +166,12 @@ class SyncRagEmbeddingCheckpoint(EmbeddingCheckpoint):
             if recovery is not None:
                 raise SyncRagUnknownOutcome(recovery.confirmation(marker)) from exc
             raise
-        write_record(path, {'key': key, 'response': response})
+        try:
+            write_record(path, {'key': key, 'response': response})
+        except SyncResponseCheckpointError as exc:
+            if self._dispatch_scope is not None and not path.exists():
+                raise SyncRagUnknownOutcome(recovery.confirmation(marker), receipt_save_failed=True) from exc
+            raise
         if recovery is not None:
             self._dispatch_path.unlink()
             self._outstanding = None

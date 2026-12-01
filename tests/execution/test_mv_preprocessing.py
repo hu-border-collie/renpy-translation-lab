@@ -1,8 +1,10 @@
 """Original MV preprocessing and frozen retrieval without real providers."""
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -10,6 +12,7 @@ from unittest import mock
 
 from context_engine import embedding_runtime
 from context_engine.embedding_adapters import OpenAICompatibleEmbeddingAdapter
+from foundation import cli_contract
 from gui_qt.reports.bootstrap_report import summarize_source_index_bootstrap_output
 
 import gemini_translate_batch as batch
@@ -74,6 +77,19 @@ class MvPreprocessingTests(unittest.TestCase):
         self.real_embed = runtime.embed_texts
         self.embed = self.stack.enter_context(mock.patch.object(runtime, 'embed_texts',
             side_effect=lambda texts, *_args: [[1.0, 0.5, 0.25] for _ in texts]))
+        self.history_adapter = mock.Mock(receive=mock.Mock(side_effect=lambda request: self.receipt(
+            self.embed(list(request.inputs), 'RETRIEVAL_DOCUMENT'))))
+        self.build_history = self.stack.enter_context(mock.patch.object(
+            runtime, 'build_live_embedding_adapter', return_value=self.history_adapter))
+
+    @staticmethod
+    def receipt(vectors):
+        return {
+            'response_payload': {'schema_version': 1, 'invalid_usage': False, 'rows': [
+                {'index': index, 'vector': vector} for index, vector in enumerate(vectors)
+            ]},
+            'usage_metadata': {'input_tokens': 21, 'total_tokens': 21, 'metadata': {}},
+        }
 
     def configure(self):
         self.file.write_text(json.dumps(self.config), encoding='utf-8')
@@ -109,11 +125,17 @@ class MvPreprocessingTests(unittest.TestCase):
         }
         self.configure()
         self.embed.reset_mock()
-        with mock.patch.object(batch, 'embed_texts', side_effect=lambda texts, *_args: [[1.0, 0.5, 0.25] for _ in texts]) as embed:
+        adapter = mock.Mock(receive=mock.Mock(side_effect=lambda request: self.receipt(
+            [[1.0, 0.5, 0.25] for _ in request.inputs])))
+        with (
+            mock.patch.object(batch, 'embed_texts', side_effect=lambda texts, *_args: [[1.0, 0.5, 0.25] for _ in texts]) as embed,
+            mock.patch.object(batch, 'build_live_batch_embedding_adapter', return_value=adapter) as build,
+        ):
             source = batch.bootstrap_source_index(skip_prepare=True, strategy='gemini_batch')
             history = batch.bootstrap_rag_store(skip_prepare=True, strategy='gemini_batch')
             self.assertTrue(source['prepared'], source)
             self.assertTrue(history['prepared'], history)
+            build.assert_called_once_with(batch.current_batch_embedding_settings(), single_attempt=True)
             hits, stats = mv.retrieve(batch, self.snapshot, [{'text': 'Same words.'}], 'source',
                                      execution='gemini_batch', config_file=self.file)
             self.assertTrue(hits, stats)
@@ -146,12 +168,12 @@ class MvPreprocessingTests(unittest.TestCase):
         self.assertFalse(stats['prepared'])
         query.assert_not_called()
 
-    def expand_checkpoint_project(self):
+    def expand_checkpoint_project(self, count=20):
         for root in (self.source, self.target):
             path = root / 'data/Map001.json'
             payload = json.loads(path.read_text(encoding='utf-8'))
             commands = payload['events'][1]['pages'][0]['list']
-            for number in range(20):
+            for number in range(count):
                 commands[-1:-1] = [
                     {'code': 101, 'indent': 0, 'parameters': ['', 0, 0, 2]},
                     {'code': 401, 'indent': 0, 'parameters': [f'Checkpoint fixture line {number}.']},
@@ -398,8 +420,8 @@ class MvPreprocessingTests(unittest.TestCase):
         self.assertEqual(result['resumed_embeddings'], 14)
         self.embed.assert_not_called()
 
-    def test_history_batches_resume_but_changed_reviewed_input_cannot_reuse_a_checkpoint(self):
-        self.expand_checkpoint_project()
+    def expand_history(self, count=20):
+        self.expand_checkpoint_project(count)
         rows = []
         for row in self.snapshot.selected_occurrences:
             if row.unit.source_text.startswith('Checkpoint fixture'):
@@ -413,20 +435,221 @@ class MvPreprocessingTests(unittest.TestCase):
                                'reviewer': {'type': 'agent', 'id': 'original-checkpoint-fixture'}}})
         self.history.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
         self.configure()
-        self.fail_second_embedding_batch()
-        failed = batch.bootstrap_rag_store(skip_prepare=True)
-        self.assertEqual(failed['checkpointed_embeddings'], 16)
-        self.embed.side_effect = lambda texts, *_args: [[1., .5, .25] for _ in texts]
+
+    def test_history_batches_resume_but_changed_reviewed_input_cannot_reuse_a_checkpoint(self):
+        self.expand_history()
         from context_engine.rag_memory import JsonRagStore
-        with mock.patch.object(JsonRagStore, 'upsert_history', side_effect=OSError('fixture disk failure')):
+        from execution.sync_rag_embedding import SyncRagEmbeddingCheckpoint
+        original_save = SyncRagEmbeddingCheckpoint.save
+
+        def fail_second_save(checkpoint, entries):
+            if len(entries) == 4:
+                raise OSError('fixture disk failure')
+            return original_save(checkpoint, entries)
+
+        with mock.patch.object(SyncRagEmbeddingCheckpoint, 'save', fail_second_save):
             failed = batch.bootstrap_rag_store(skip_prepare=True)
-        self.assertEqual((failed['resumed_embeddings'], failed['embedded']), (16, 4))
+        self.assertEqual(failed['checkpointed_embeddings'], 16)
+        self.build_history.reset_mock()
+        with mock.patch.object(JsonRagStore, 'replace_history_for_identity', side_effect=OSError('fixture disk failure')):
+            failed = batch.bootstrap_rag_store(skip_prepare=True)
+        self.assertEqual((failed['resumed_embeddings'], failed['embedded']), (20, 0))
+        self.build_history.assert_not_called()
         self.history.write_bytes(self.history.read_bytes() + b'\n')
         self.configure()
         result = batch.bootstrap_rag_store(skip_prepare=True)
         self.assertTrue(result['prepared'], result)
         self.assertEqual(result['resumed_embeddings'], 0)
         self.assertEqual(result['embedded'], 20)
+
+    def interrupt_history_process(self, strategy, interruption):
+        child = subprocess.run(
+            [sys.executable, '-B', '-c', """
+import os
+from pathlib import Path
+import sys
+from unittest import mock
+
+from execution import sync_rag_embedding
+from tests.execution.test_mv_preprocessing import batch, embedding_runtime, runtime
+
+config_file, strategy, interruption = sys.argv[1:]
+runtime.TRANSLATOR_CONFIG = config_file
+runtime.LOG_DIR = str(Path(config_file).parent / 'logs')
+runtime.load_translator_settings()
+batch.load_batch_settings()
+calls = 0
+
+def provider(*, input, **kwargs):
+    global calls
+    calls += 1
+    if interruption == 'dispatch' and calls == 2:
+        os._exit(73)
+    vector = [1.0] if interruption == 'invalid_receipt' else [1.0, 0.5, 0.25]
+    return {
+        'data': [{'index': index, 'embedding': vector} for index in range(len(input))],
+        'usage': {'prompt_tokens': 17, 'total_tokens': 19},
+        'private_field': 'original-private-fixture',
+    }
+
+def build_adapter(settings, *, single_attempt):
+    assert single_attempt
+    return embedding_runtime.build_embedding_adapter(
+        settings, openai_transport=provider, api_key='original-fixture')
+
+write_record = sync_rag_embedding.write_record
+def persist(path, data):
+    write_record(path, data)
+    if interruption != 'dispatch' and path.name.endswith('.receipt.json'):
+        os._exit(73)
+
+with (
+    mock.patch.object(runtime, 'build_live_embedding_adapter', side_effect=build_adapter),
+    mock.patch.object(batch, 'build_live_batch_embedding_adapter', side_effect=build_adapter),
+    mock.patch.object(sync_rag_embedding, 'write_record', side_effect=persist),
+):
+    batch.bootstrap_rag_store(skip_prepare=True, strategy=strategy)
+""", str(self.file), strategy, interruption],
+            cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=30,
+        )
+        self.assertEqual(child.returncode, 73, (child.stdout, child.stderr))
+
+    def run_history_machine(self, *flags):
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(io.StringIO()):
+            code = batch.main(['bootstrap-rag', '--skip-prepare', '--output', 'json', '--strict-exit-codes', *flags])
+        return code, json.loads(output.getvalue())
+
+    def test_history_unknown_batch_requires_current_confirmation_and_retries_once(self):
+        self.expand_history(33)
+        self.config['batch'] = {'rag': dict(self.config['sync']['rag'])}
+        self.configure()
+        directory = self.root / 'history'
+        self.interrupt_history_process('sync', 'dispatch')
+        [marker] = directory.glob('*.dispatch.json')
+        self.assertNotIn('Checkpoint fixture', marker.read_text(encoding='utf-8'))
+        self.assertFalse(mv.context_status(self.config, self.file)['history']['prepared'])
+        code, envelope = self.run_history_machine()
+        unknown = envelope['result']
+        self.assertEqual((code, unknown['status'], unknown['resumed_embeddings']),
+                         (cli_contract.EXIT_NEEDS_ACTION, 'outcome_unknown', 16))
+        self.assertFalse(unknown['prepared'])
+        token = unknown['confirmation_token']
+        self.assertRegex(token, r'^[0-9a-f]{64}$')
+        self.assertEqual(self.run_history_machine()[1]['result']['confirmation_token'], token)
+        self.assertEqual(self.run_history_machine('--retry-unknown-rag', '0' * 64)[1]['error']['code'],
+                         'MV_RAG_RETRY_CONFIRMATION_STALE')
+        with mock.patch.object(batch, 'build_live_batch_embedding_adapter') as build:
+            self.assertEqual(self.run_history_machine('--strategy', 'gemini_batch')[1]['result']['error'],
+                             'outstanding_dispatch_scope_changed')
+            _, stale = self.run_history_machine('--strategy', 'gemini_batch', '--retry-unknown-rag', token)
+            self.assertEqual(stale['error']['code'], 'MV_RAG_RETRY_CONFIRMATION_STALE')
+            build.assert_not_called()
+        original = self.history.read_bytes()
+        self.history.write_bytes(original + b'\n')
+        self.configure()
+        self.assertEqual(self.run_history_machine('--retry-unknown-rag', token)[1]['error']['code'],
+                         'MV_RAG_RETRY_CONFIRMATION_STALE')
+        self.history.write_bytes(original)
+        self.configure()
+        self.build_history.assert_not_called()
+
+        self.history_adapter.receive.side_effect = TimeoutError('original private fixture')
+        code, envelope = self.run_history_machine('--retry-unknown-rag', token)
+        fresh = envelope['result']['confirmation_token']
+        self.assertEqual((code, envelope['status']), (cli_contract.EXIT_NEEDS_ACTION, 'outcome_unknown'))
+        self.assertNotEqual(token, fresh)
+        self.history_adapter.receive.assert_called_once()
+        self.assertNotIn('original private fixture', json.dumps(envelope))
+        self.assertEqual(self.run_history_machine('--retry-unknown-rag', token)[1]['error']['code'],
+                         'MV_RAG_RETRY_CONFIRMATION_STALE')
+
+        self.history_adapter.receive.reset_mock()
+        self.history_adapter.receive.side_effect = lambda request: self.receipt([[1, 0, 0] for _ in request.inputs])
+        code, envelope = self.run_history_machine('--retry-unknown-rag', fresh)
+        self.assertEqual((code, envelope['status']), (cli_contract.EXIT_NEEDS_ACTION, 'resume_required'))
+        self.assertFalse(envelope['result']['prepared'])
+        self.history_adapter.receive.assert_called_once()
+        self.assertEqual(len(self.history_adapter.receive.call_args.args[0].inputs), 16)
+        self.assertFalse(marker.exists())
+        self.assertFalse(mv.context_status(self.config, self.file)['history']['prepared'])
+
+        code, envelope = self.run_history_machine()
+        self.assertEqual((code, envelope['status']), (cli_contract.EXIT_OK, 'ready'))
+        self.assertEqual((envelope['result']['resumed_embeddings'], envelope['result']['embedded']), (32, 1))
+        self.assertEqual(len(self.history_adapter.receive.call_args.args[0].inputs), 1)
+        self.assertTrue(mv.context_status(self.config, self.file)['history']['prepared'])
+        self.assertFalse(list(directory.glob('mv_embedding_checkpoint*')))
+
+    def test_history_replays_saved_valid_and_invalid_batch_without_provider(self):
+        self.config['batch'] = {'rag': {**self.config['sync']['rag'], 'store_dir': str(self.root / 'batch-history')}}
+        self.configure()
+        for strategy, directory, interruption in (
+            ('sync', self.root / 'history', 'valid_receipt'),
+            ('gemini_batch', self.root / 'batch-history', 'invalid_receipt'),
+        ):
+            with self.subTest(strategy=strategy):
+                self.interrupt_history_process(strategy, interruption)
+                [marker] = directory.glob('*.dispatch.json')
+                [receipt] = directory.glob('*.receipt.json')
+                raw = receipt.read_text(encoding='utf-8')
+                saved = json.loads(raw)['payload']['response']
+                self.assertEqual(saved['usage_metadata']['total_tokens'], 19)
+                self.assertNotIn('original-private-fixture', raw)
+                self.assertNotIn('translation', raw)
+                self.assertFalse(mv.context_status(self.config, self.file, execution=strategy)['history']['prepared'])
+                with mock.patch.object(batch, 'build_live_batch_embedding_adapter') as build:
+                    code, envelope = self.run_history_machine('--strategy', strategy)
+                    build.assert_not_called()
+                self.build_history.assert_not_called()
+                self.assertFalse(marker.exists())
+                result = envelope['result']
+                if interruption == 'valid_receipt':
+                    self.assertEqual((code, envelope['status'], result['embedded'], result['resumed_embeddings']),
+                                     (cli_contract.EXIT_OK, 'ready', 0, 1))
+                    self.assertFalse(receipt.exists())
+                else:
+                    self.assertEqual((code, envelope['status'], result['error']),
+                                     (cli_contract.EXIT_BLOCKED, 'failed', 'saved_response_invalid'))
+                    self.assertEqual(result['receipt_name'], receipt.name)
+                    self.assertEqual(receipt.read_text(encoding='utf-8'), raw)
+                    self.assertFalse(result['prepared'])
+                    status = mv.context_status(self.config, self.file, execution=strategy)['history']
+                    self.assertEqual(status['status'], 'failed')
+
+    def test_history_receipt_write_failure_blocks_retry_and_preserves_previous_history(self):
+        from execution import sync_rag_embedding as recovery
+        from execution.sync_response_checkpoint import SyncResponseCheckpointError
+
+        self.assertTrue(batch.bootstrap_rag_store(skip_prepare=True)['prepared'])
+        directory = self.root / 'history'
+        data = directory / 'history.jsonl'
+        metadata = directory / 'metadata.json'
+        previous = data.read_bytes()
+        previous_identity = json.loads(metadata.read_bytes())['embedding_identity']
+        self.config['sync']['rag']['embedding_model'] = 'replacement-fixture-embedding'
+        self.configure()
+        write_record = recovery.write_record
+
+        def fail_receipt(path, payload):
+            if path.name.endswith('.receipt.json'):
+                raise SyncResponseCheckpointError('original disk fixture')
+            write_record(path, payload)
+
+        with mock.patch.object(recovery, 'write_record', side_effect=fail_receipt):
+            _, envelope = self.run_history_machine()
+        result = envelope['result']
+        self.assertEqual((result['status'], result['failure_stage']), ('outcome_unknown', 'receipt_save'))
+        self.assertEqual(data.read_bytes(), previous)
+        self.assertEqual(json.loads(metadata.read_bytes())['embedding_identity'], previous_identity)
+        self.assertFalse(mv.context_status(self.config, self.file)['history']['prepared'])
+        self.history_adapter.receive.reset_mock()
+        self.assertEqual(self.run_history_machine()[1]['status'], 'outcome_unknown')
+        self.history_adapter.receive.assert_not_called()
+        code, envelope = self.run_history_machine('--retry-unknown-rag', result['confirmation_token'])
+        self.assertEqual((code, envelope['status']), (cli_contract.EXIT_OK, 'ready'))
+        self.history_adapter.receive.assert_called_once()
+        self.assertNotEqual(json.loads(metadata.read_bytes())['embedding_identity'], previous_identity)
 
     def test_source_bootstrap_reports_waiting_before_provider_and_ready_after_persistence(self):
         output = io.StringIO()

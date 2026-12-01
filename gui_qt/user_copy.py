@@ -76,6 +76,8 @@ MV_PREPARATION_COPY = {
     'no_reviewed_history': '输入尚无已批准的历史记录，请完成独立审阅。',
     'failed': '预建未成功完成，请查看诊断与运行日志。',
     'failed_resumable': '预建未完成，已保存部分向量进度。排除错误后再次预建，将核对输入并续建；完整校验前不会用于翻译。',
+    'saved_response_invalid': '已保存的服务响应未通过校验。再次预建会读取本地回执，请查看下方的回执文件名。',
+    'outstanding_dispatch_scope_changed': '有一批请求待确认。请使用原来的语料、执行方式和向量设置恢复该批。',
 }
 
 BOOTSTRAP_FAILURE_STAGES = {
@@ -83,6 +85,7 @@ BOOTSTRAP_FAILURE_STAGES = {
     'checkpoint_load': '读取向量进度', 'checkpoint_selection': '核对可复用向量',
     'checkpoint_save': '保存向量进度', 'metadata_write': '保存索引状态',
     'material_validation': '校验输入材料', 'embedding_request': '请求向量',
+    'receipt_save': '保存服务回执',
     'embedding_response_validation': '校验向量返回值', 'store_write': '写入完整索引',
 }
 BOOTSTRAP_FAILURE_REASONS = {
@@ -1136,8 +1139,13 @@ BOOTSTRAP_PROGRESS_COPY = {
     "batch_history_retry_message": "供应商可能已经处理该批次。仅重试这一批也可能重复计费。是否继续？",
     "source_command": "MV 预建原文索引（分批保存、续建与失败诊断）",
     "history_command": "MV 预建已审阅历史（分批保存、续建与失败诊断）",
+    "mv_history_retry_command": "确认重试结果未知的 MV 已审阅历史批次",
+    "saved_receipt": "已保存的回执：{name}",
     "scanning": "正在扫描原文…",
     "mv_embedding": "正在生成向量：{done}/{total}（等待服务响应…）",
+    "mv_history_embedding": "正在处理历史向量：{done}/{total}",
+    "vector_progress": "本轮向量生成：{done}/{total}",
+    "mv_history_vector_progress": "本轮向量处理：{done}/{total}",
     "mv_validating": "正在校验原文与索引输入…",
     "mv_persisting": "正在保存索引…",
     "mv_total": "原文片段：{total}（完整校验后用于翻译）",
