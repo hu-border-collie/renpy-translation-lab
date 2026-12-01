@@ -18,6 +18,7 @@ from gui_qt.workflows.batch_workflow_support import machine_output_args
 from gui_qt.workflows.translation_workflow import WorkflowStep, WorkflowUpdate
 from gui_qt.user_copy import (
     DURABLE_SYNC_RUN_COPY,
+    SYNC_TRANSLATION_STEP_COPY,
     format_quality_gate_fact,
     format_safety_fact,
 )
@@ -32,36 +33,7 @@ TERMINAL_RUN_STATUSES = frozenset(
     {"completed", "completed_with_errors", "failed", "cancelled"}
 )
 
-STEP_COPY: dict[str, tuple[str, str]] = {
-    "sync-start": (
-        "正在启动耐久同步翻译",
-        "正在构建冻结翻译计划并创建可恢复的同步运行。",
-    ),
-    "sync-status": (
-        "正在查询同步任务状态",
-        "正在读取耐久运行的进度与下一步动作，不会调用模型。",
-    ),
-    "sync-resume": (
-        "正在继续同步翻译",
-        "正在从已持久化的进度恢复；已提交的请求不会重复发送。",
-    ),
-    "sync-cancel": (
-        "正在取消同步任务",
-        "正在请求停止后续调度；已经成功的结果仍会保留在运行记录中。",
-    ),
-    "sync-derive": (
-        "正在派生新的同步任务",
-        "正在基于已有成功结果创建可继续的新运行。",
-    ),
-    "check": (
-        "正在检查同步翻译结果",
-        "正在离线检查翻译结果或确认待恢复的历史库更新。",
-    ),
-    "apply": (
-        "正在写回同步翻译预览",
-        "正在复核源快照与预览绑定，然后原子写回项目脚本。",
-    ),
-}
+STEP_COPY: dict[str, tuple[str, str]] = SYNC_TRANSLATION_STEP_COPY
 
 
 def parse_machine_envelope(output: str) -> dict[str, Any] | None:

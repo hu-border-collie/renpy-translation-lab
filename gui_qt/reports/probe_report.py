@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from gui_qt.diagnostics_context import DiagnosticsContext, DiagnosticsPathEntry
-from gui_qt.user_copy import PROBE_COPY, format_manifest_path_fact
+from gui_qt.user_copy import DIAGNOSTICS_LOG_COPY, PROBE_COPY, format_manifest_path_fact
 
 _MANIFEST_MODE_TRANSLATION = "translation"
 _PROBE_SUMMARY_PREFIX_RE = re.compile(
@@ -41,7 +41,7 @@ def translation_probe_ready(
     if not manifest_path.strip():
         return False, "没有可探测的翻译任务记录。"
     if manifest is None:
-        return False, "无法读取任务记录，请先在诊断与工具刷新上下文。"
+        return False, DIAGNOSTICS_LOG_COPY["manifest_read_failed"]
     mode = manifest.get("mode")
     mode_text = mode.strip() if isinstance(mode, str) else _MANIFEST_MODE_TRANSLATION
     if mode_text != _MANIFEST_MODE_TRANSLATION:

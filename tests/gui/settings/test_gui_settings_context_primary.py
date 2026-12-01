@@ -180,7 +180,8 @@ class GuiContextPrimaryUiTests(unittest.TestCase):
             self.window.tab_widget.tabText(i)
             for i in range(self.window.tab_widget.count())
         ]
-        self.assertIn("诊断与工具", labels)
+        self.assertIn("诊断与运行日志", labels)
+        self.assertNotIn("诊断与工具", labels)
         self.assertNotIn("诊断日志", labels)
         diag = self.window.diagnostics_action_panel
         texts = {b.text() for b in diag.findChildren(QPushButton)}

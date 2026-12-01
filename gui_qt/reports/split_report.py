@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from gui_qt.diagnostics_context import DiagnosticsContext, DiagnosticsPathEntry
-from gui_qt.user_copy import format_manifest_path_fact
+from gui_qt.user_copy import DIAGNOSTICS_LOG_COPY, format_manifest_path_fact
 
 _MANIFEST_MODE_TRANSLATION = "translation"
 _CREATED_SPLIT_PACKAGE_RE = re.compile(
@@ -42,7 +42,7 @@ def translation_split_ready(
     if not manifest_path.strip():
         return False, "没有可拆分的翻译任务记录。"
     if manifest is None:
-        return False, "无法读取任务记录，请先在诊断与工具刷新上下文。"
+        return False, DIAGNOSTICS_LOG_COPY["manifest_read_failed"]
     mode = manifest.get("mode")
     mode_text = mode.strip() if isinstance(mode, str) else _MANIFEST_MODE_TRANSLATION
     if mode_text != _MANIFEST_MODE_TRANSLATION:
