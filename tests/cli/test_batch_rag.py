@@ -1199,7 +1199,8 @@ with (_renpy_history_bootstrap(root), mock.patch.object(batch.legacy, 'API_KEYS'
         self.assertIsNone(parsed_without_seed.seed_jsonl)
 
     def test_mv_bootstrap_help_explains_batch_checkpoints_and_validated_publication(self):
-        for command in ('bootstrap-rag', 'bootstrap-source-index'):
+        for command, retry_flag in (('bootstrap-rag', '--retry-unknown-rag'),
+                                    ('bootstrap-source-index', '--retry-unknown-source-index')):
             with self.subTest(command=command):
                 output = io.StringIO()
                 with redirect_stdout(output), self.assertRaises(SystemExit) as raised:
@@ -1208,6 +1209,7 @@ with (_renpy_history_bootstrap(root), mock.patch.object(batch.legacy, 'API_KEYS'
                 help_text = ' '.join(output.getvalue().split())
                 self.assertIn('resumes matching checkpoints', help_text)
                 self.assertIn('only a fully validated store becomes ready', help_text)
+                self.assertIn(retry_flag, help_text)
 
     def test_build_arg_parser_accepts_doctor_command(self):
         args = batch_mod.build_arg_parser().parse_args(['doctor'])

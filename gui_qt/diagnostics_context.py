@@ -1438,6 +1438,10 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
         ('继续 MV 同步关键词（复用有效成果，仅补缺失、失败与不完整块）', ['sync-keywords', '--resume', '<MANIFEST>']),
         ('确认重试结果未知的关键词请求', ['sync-keywords', '--resume', '<MANIFEST>', '--retry-unknown']),
         (BOOTSTRAP_PROGRESS_COPY['source_command'], ['bootstrap-source-index', '--skip-prepare', '--output', 'json']),
+        (BOOTSTRAP_PROGRESS_COPY['mv_source_index_retry_command'], [
+            'bootstrap-source-index', '--strategy', '<sync|gemini_batch>', '--retry-unknown-source-index',
+            '<CONFIRMATION_TOKEN>', '--output', 'json',
+        ]),
         (BOOTSTRAP_PROGRESS_COPY['history_command'], ['bootstrap-rag', '--skip-prepare', '--output', 'json']),
         (BOOTSTRAP_PROGRESS_COPY['mv_history_retry_command'], [
             'bootstrap-rag', '--strategy', '<sync|gemini_batch>', '--retry-unknown-rag',

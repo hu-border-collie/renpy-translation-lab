@@ -17402,6 +17402,7 @@ def print_source_index_bootstrap_summary(summary):
     print('Source Index bootstrap final summary:')
     for key in (
         'enabled', 'status', 'prepared', 'reason',
+        'unknown_batches', 'confirmation_token', 'receipt_name',
         'store_dir',
         'files_scanned',
         'scanned',
@@ -17422,14 +17423,28 @@ def print_source_index_bootstrap_summary(summary):
             print(f'- {key}: {summary[key]}')
     if summary.get('error'):
         print(f"- error: {summary['error']}")
+    if summary.get('confirmation_token'):
+        print('Repeat bootstrap-source-index with the same inputs and --retry-unknown-source-index '
+              f"{summary['confirmation_token']} only after accepting possible duplicate charges.")
+    if summary.get('error') == 'outstanding_dispatch_scope_changed':
+        print('Resolve the outstanding source index dispatch using its original inputs, strategy and embedding settings.')
+    if summary.get('receipt_name'):
+        print('The saved response failed validation. Repeating this bootstrap replays it locally.')
 
 
-def bootstrap_source_index(skip_prepare=False, prune=True, strategy=''):
+def bootstrap_source_index(skip_prepare=False, prune=True, strategy='', *, retry_token=''):
+    """Build the source index, with explicit confirmation for unknown MV batches."""
     if legacy.current_project_engine() == 'rpgmaker_mv':
         from execution.mv_preprocessing import bootstrap, context_execution
         return bootstrap(legacy, 'source', prune=prune,
             execution=context_execution(_read_translator_config_object(), strategy),
-            embedding_source=sys.modules[__name__])
+            embedding_source=sys.modules[__name__], retry_token=retry_token)
+    if retry_token:
+        raise cli_contract.MachineContractError(
+            '--retry-unknown-source-index is supported for RPG Maker MV source index bootstrap.',
+            code_name='SOURCE_INDEX_RETRY_UNSUPPORTED', suggested_action='use_mv_source_index_bootstrap',
+            semantic_exit_code=cli_contract.EXIT_USAGE,
+        )
     if strategy and strategy != 'gemini_batch':
         raise ValueError('Ren\'Py bootstrap uses Gemini Batch context settings.')
     if not skip_prepare:
@@ -22874,7 +22889,11 @@ def build_arg_parser():
     bootstrap_source_index_parser = subparsers.add_parser(
         'bootstrap-source-index',
         help='Prebuild source-only index: Batch TL originals or MV audited source occurrences with the selected strategy\'s embedding settings.',
-        description='Prebuild the source-only index. MV saves each embedding batch and resumes matching checkpoints on rerun; only a fully validated store becomes ready. Failures include safe exception, stage and batch diagnostics in text/JSON output.',
+        description=(
+            'Prebuild the source-only index. MV saves provider receipts before validation and resumes matching '
+            'checkpoints on rerun. Unknown dispatches require confirmation to retry; only a fully validated store '
+            'becomes ready. Failures include safe exception, stage and batch diagnostics in text/JSON output.'
+        ),
     )
     bootstrap_source_index_parser.add_argument(
         '--strategy', choices=('sync', 'gemini_batch'), default='',
@@ -22889,6 +22908,11 @@ def build_arg_parser():
         '--no-prune',
         action='store_true',
         help='Do not prune stale segments from the index store after indexing.',
+    )
+    bootstrap_source_index_parser.add_argument(
+        '--retry-unknown-source-index', default='', metavar='CONFIRMATION_TOKEN',
+        help='Confirm possible duplicate billing and retry only the matching MV source index batch. '
+             'Use the same inputs, execution strategy and embedding settings.',
     )
     add_machine_output_argument(bootstrap_source_index_parser)
 
@@ -26123,6 +26147,7 @@ def dispatch_command(parser, args):
             command == 'bootstrap-source-index'
             and legacy.current_project_engine() != 'rpgmaker_mv'
             and current_batch_embedding_settings().backend == embedding_runtime.BACKEND_GEMINI
+            and not getattr(args, 'retry_unknown_source_index', '')
         ):
             legacy._require_gemini_api_key()
         print_banner()
@@ -26187,7 +26212,9 @@ def dispatch_command(parser, args):
 
     if command == 'bootstrap-source-index':
         summary = bootstrap_source_index(skip_prepare=args.skip_prepare, prune=(not args.no_prune),
-                                         strategy=getattr(args, 'strategy', ''))
+                                         strategy=getattr(args, 'strategy', ''),
+                                         **({'retry_token': args.retry_unknown_source_index}
+                                            if getattr(args, 'retry_unknown_source_index', '') else {}))
         print_source_index_bootstrap_summary(summary)
         return summary
 

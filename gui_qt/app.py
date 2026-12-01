@@ -12232,9 +12232,6 @@ class MainWindow(QMainWindow):
             command = "bootstrap_rag"
             args = ["bootstrap-rag", "--skip-prepare"]
             log_heading = "gemini_translate_batch.py bootstrap-rag --skip-prepare"
-            if retry_token:
-                args.extend(["--retry-unknown-rag", retry_token])
-                log_heading += " --retry-unknown-rag"
             running_summary = running_bootstrap_summary("rag")
         else:
             if not flags["source_index_enabled"]:
@@ -12249,6 +12246,10 @@ class MainWindow(QMainWindow):
             log_heading = "gemini_translate_batch.py bootstrap-source-index --skip-prepare"
             running_summary = running_bootstrap_summary("source_index")
 
+        if retry_token:
+            retry_flag = "--retry-unknown-rag" if kind == "rag" else "--retry-unknown-source-index"
+            args.extend([retry_flag, retry_token])
+            log_heading += f" {retry_flag}"
         if flags.get('mv_batch_context'):
             args.extend(['--strategy', 'gemini_batch'])
             log_heading += ' --strategy gemini_batch'
@@ -15278,46 +15279,31 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(result.heading, 6000)
             return
 
-        if self._active_command == "bootstrap_rag":
-            summary = summarize_rag_bootstrap_output(
-                "\n".join(self._bootstrap_output_lines),
-                exit_code,
-            )
+        if self._active_command in {"bootstrap_rag", "bootstrap_source_index"}:
+            history = self._active_command == "bootstrap_rag"
+            summarize = summarize_rag_bootstrap_output if history else summarize_source_index_bootstrap_output
+            summary = summarize("\n".join(self._bootstrap_output_lines), exit_code)
             self._set_workflow_from_bootstrap_summary(summary)
             self._active_command = ""
             self._set_task_running(False)
+            retry_title = "batch_history_retry_title" if history else "mv_source_index_retry_title"
             if (
                 summary.confirmation_token and not getattr(self.runner, "stop_requested", False)
                 and message_box_question(
-                    self, BOOTSTRAP_PROGRESS_COPY["batch_history_retry_title"],
+                    self, BOOTSTRAP_PROGRESS_COPY[retry_title],
                     BOOTSTRAP_PROGRESS_COPY["batch_history_retry_message"],
                     yes_text=DURABLE_SYNC_RUN_COPY["rag_retry_confirm"], no_text="取消", default="no",
                 ) == "yes"
-                and self._start_bootstrap_task("rag", retry_token=summary.confirmation_token)
+                and self._start_bootstrap_task(summary.kind, retry_token=summary.confirmation_token)
             ):
                 return
+            name = "预建记忆库" if history else "原文索引预建"
             if exit_code == 0 and summary.status == "ready":
-                self.statusBar().showMessage("预建记忆库完成。", 6000)
+                self.statusBar().showMessage(f"{name}完成。", 6000)
             elif exit_code == 0 or summary.status == "warning":
-                self.statusBar().showMessage("预建记忆库已结束，请查看摘要。", 6000)
+                self.statusBar().showMessage(f"{name}已结束，请查看摘要。", 6000)
             else:
-                self.statusBar().showMessage("预建记忆库失败，请查看诊断日志。", 8000)
-            return
-
-        if self._active_command == "bootstrap_source_index":
-            summary = summarize_source_index_bootstrap_output(
-                "\n".join(self._bootstrap_output_lines),
-                exit_code,
-            )
-            self._set_workflow_from_bootstrap_summary(summary)
-            self._active_command = ""
-            self._set_task_running(False)
-            if exit_code == 0 and summary.status == "ready":
-                self.statusBar().showMessage("原文索引预建完成。", 6000)
-            elif exit_code == 0:
-                self.statusBar().showMessage("原文索引预建已结束，请查看摘要。", 6000)
-            else:
-                self.statusBar().showMessage("原文索引预建失败，请查看诊断日志。", 8000)
+                self.statusBar().showMessage(f"{name}失败，请查看诊断日志。", 8000)
             return
 
         if self._active_command == "bootstrap_work":

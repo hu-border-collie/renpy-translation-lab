@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from context_engine import embedding_runtime
-from context_engine.embedding_adapters import OpenAICompatibleEmbeddingAdapter
+from context_engine.embedding_checkpoint import EmbeddingCheckpoint
 from foundation import cli_contract
 from gui_qt.reports.bootstrap_report import summarize_source_index_bootstrap_output
 
@@ -74,7 +74,6 @@ class MvPreprocessingTests(unittest.TestCase):
         self.configure()
         self.write_history()
         self.configure()
-        self.real_embed = runtime.embed_texts
         self.embed = self.stack.enter_context(mock.patch.object(runtime, 'embed_texts',
             side_effect=lambda texts, *_args: [[1.0, 0.5, 0.25] for _ in texts]))
         self.history_adapter = mock.Mock(receive=mock.Mock(side_effect=lambda request: self.receipt(
@@ -135,7 +134,10 @@ class MvPreprocessingTests(unittest.TestCase):
             history = batch.bootstrap_rag_store(skip_prepare=True, strategy='gemini_batch')
             self.assertTrue(source['prepared'], source)
             self.assertTrue(history['prepared'], history)
-            build.assert_called_once_with(batch.current_batch_embedding_settings(), single_attempt=True)
+            self.assertEqual(build.call_args_list, [
+                mock.call(batch.current_batch_embedding_settings(), single_attempt=True),
+                mock.call(batch.current_batch_embedding_settings(), single_attempt=True),
+            ])
             hits, stats = mv.retrieve(batch, self.snapshot, [{'text': 'Same words.'}], 'source',
                                      execution='gemini_batch', config_file=self.file)
             self.assertTrue(hits, stats)
@@ -197,9 +199,10 @@ class MvPreprocessingTests(unittest.TestCase):
         self.expand_checkpoint_project()
         calls = self.fail_second_embedding_batch()
         failed = batch.bootstrap_source_index(skip_prepare=True)
-        self.assertEqual((failed['status'], failed['embedded'], failed['checkpointed_embeddings']), ('failed', 16, 16))
+        self.assertEqual((failed['status'], failed['embedded'], failed['checkpointed_embeddings']),
+                         ('outcome_unknown', 16, 16))
         self.assertEqual(failed['upserted'], 0)
-        self.assertFalse((self.root / 'source-index/source_segments.jsonl').read_bytes())
+        self.assertFalse((self.root / 'source-index/source_segments.jsonl').exists())
         checkpoint = self.root / 'source-index/mv_embedding_checkpoint.jsonl'
         self.assertTrue(checkpoint.is_file())
         before_query = self.embed.call_count
@@ -211,19 +214,26 @@ class MvPreprocessingTests(unittest.TestCase):
         with redirect_stdout(output):
             batch.print_source_index_bootstrap_summary(failed)
         self.assertIn('- checkpointed_embeddings: 16', output.getvalue())
+        token = failed['confirmation_token']
+        self.assertIn('--retry-unknown-source-index', output.getvalue())
         committed_texts = set(calls[0])
         calls.clear()
         self.embed.side_effect = lambda texts, *_args: (calls.append(list(texts)) or [[1., .5, .25] for _ in texts])
+        self.assertEqual(batch.bootstrap_source_index(skip_prepare=True)['confirmation_token'], token)
+        self.assertFalse(calls)
+        retry = batch.bootstrap_source_index(skip_prepare=True, retry_token=token)
+        self.assertEqual(retry['status'], 'resume_required')
+        self.assertEqual([len(texts) for texts in calls], [16])
         result = batch.bootstrap_source_index(skip_prepare=True)
         self.assertTrue(result['prepared'], result)
-        self.assertEqual(result['resumed_embeddings'], 16)
-        self.assertEqual(result['reused_embeddings'], 16)
-        self.assertEqual(result['embedded'], result['scanned'] - 16)
+        self.assertEqual(result['resumed_embeddings'], 32)
+        self.assertEqual(result['reused_embeddings'], 32)
+        self.assertEqual(result['embedded'], result['scanned'] - 32)
         self.assertFalse(committed_texts.intersection(text for texts in calls for text in texts))
         self.assertFalse(checkpoint.exists())
         self.assertTrue(mv.context_status(self.config, self.file)['source_index']['prepared'])
 
-    def test_connection_retry_exhaustion_preserves_source_checkpoint_for_resume(self):
+    def test_gemini_source_dispatch_failure_waits_for_confirmation_without_sdk_wrapper_retries(self):
         self.expand_checkpoint_project()
         self.config['sync']['rag'].update(
             embedding_backend='gemini', embedding_model='gemini-embedding-001')
@@ -247,33 +257,29 @@ class MvPreprocessingTests(unittest.TestCase):
             gemini_client=SimpleNamespace(models=SimpleNamespace(embed_content=transport)),
             gemini_config_factory=lambda **kwargs: kwargs,
         )
-        self.embed.side_effect = self.real_embed
         with (
+            mock.patch.object(runtime, 'API_KEYS', ['original-fixture']),
             mock.patch.object(runtime, 'build_live_embedding_adapter', return_value=adapter),
-            mock.patch.object(runtime, 'api_key_rotation_attempts', return_value=1),
-            mock.patch.object(runtime, 'rotate_api_key', return_value=False),
-            mock.patch.object(runtime.time, 'sleep') as sleep,
         ):
             failed = batch.bootstrap_source_index(skip_prepare=True)
             self.assertFalse(failed['prepared'])
-            self.assertEqual(failed['attempt_count'], 3)
+            self.assertEqual(failed['status'], 'outcome_unknown')
             self.assertEqual(failed['error_category'], 'unavailable')
             self.assertEqual(failed['checkpointed_embeddings'], 16)
             self.assertEqual(failed['upserted'], 0)
-            self.assertEqual(len(requests), 4)
-            self.assertEqual(requests[1], requests[2])
-            self.assertEqual(requests[2], requests[3])
-            self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+            self.assertEqual(len(requests), 2)
             checkpoint = self.root / 'source-index/mv_embedding_checkpoint.jsonl'
             self.assertTrue(checkpoint.is_file())
-            self.assertFalse((self.root / 'source-index/source_segments.jsonl').read_bytes())
+            self.assertFalse((self.root / 'source-index/source_segments.jsonl').exists())
 
             committed_texts = set(requests[0])
             requests.clear()
             failing = False
+            retry = batch.bootstrap_source_index(skip_prepare=True, retry_token=failed['confirmation_token'])
+            self.assertEqual(retry['status'], 'resume_required')
             resumed = batch.bootstrap_source_index(skip_prepare=True)
             self.assertTrue(resumed['prepared'], resumed)
-            self.assertEqual(resumed['resumed_embeddings'], 16)
+            self.assertEqual(resumed['resumed_embeddings'], 32)
             self.assertFalse(committed_texts.intersection(text for texts in requests for text in texts))
             self.assertFalse(checkpoint.exists())
 
@@ -292,10 +298,11 @@ class MvPreprocessingTests(unittest.TestCase):
             return {'data': [{'index': index, 'embedding': [1., .5, .25]}
                              for index, _text in enumerate(kwargs['input'])]}
 
-        adapter = OpenAICompatibleEmbeddingAdapter(transport=transport, model='original-test-embedding',
-            output_dimension=3, provider='local', endpoint='https://example.test/v1')
-        self.embed.side_effect = lambda texts, task: embedding_runtime.embed_texts(adapter, texts, task)
-        failed = batch.bootstrap_source_index(skip_prepare=True)
+        adapter = embedding_runtime.build_embedding_adapter(
+            runtime.current_sync_embedding_settings(), openai_transport=transport, api_key='original-fixture')
+        with mock.patch.object(runtime, 'build_live_embedding_adapter', return_value=adapter):
+            failed = batch.bootstrap_source_index(skip_prepare=True)
+        self.assertEqual(failed['status'], 'outcome_unknown')
         self.assertEqual(failed['failure_stage'], 'embedding_request')
         self.assertEqual((failed['exception_type'], failed['http_status']), ('ProviderFailure', 503))
         self.assertEqual(failed['error_category'], 'unavailable')
@@ -312,22 +319,25 @@ class MvPreprocessingTests(unittest.TestCase):
         self.assertIn('- error_category: unavailable', output.getvalue())
         self.assertIn('- exception_type: ProviderFailure', output.getvalue())
         summary = summarize_source_index_bootstrap_output(output.getvalue(), 0)
-        self.assertEqual(summary.status, 'failed')
-        self.assertIn('暂时不可用', summary.message)
+        self.assertEqual(summary.status, 'warning')
+        self.assertIn('重复计费', summary.message)
+        self.assertEqual(summary.confirmation_token, failed['confirmation_token'])
         self.assertIn('HTTP 状态：503', '\n'.join(summary.facts))
         self.assertIn('失败阶段：请求向量', '\n'.join(summary.facts))
         self.assertNotIn('private-provider', json.dumps([failed, metadata, output.getvalue()]))
         committed = set(requests[0])
         requests.clear()
         self.embed.side_effect = lambda texts, *_args: (requests.extend(texts) or [[1., .5, .25] for _ in texts])
+        retry = batch.bootstrap_source_index(skip_prepare=True, retry_token=failed['confirmation_token'])
+        self.assertEqual(retry['status'], 'resume_required')
         ready = batch.bootstrap_source_index(skip_prepare=True)
         self.assertTrue(ready['prepared'], ready)
-        self.assertEqual(ready['resumed_embeddings'], 16)
+        self.assertEqual(ready['resumed_embeddings'], 32)
         self.assertFalse(committed.intersection(requests))
 
     def test_checkpoint_disk_failure_identifies_local_save_and_keeps_old_progress(self):
         self.expand_checkpoint_project()
-        original_save = mv.EmbeddingCheckpoint.save
+        original_save = EmbeddingCheckpoint.save
         saved_batches = []
 
         def fail_second_save(checkpoint, entries):
@@ -337,7 +347,7 @@ class MvPreprocessingTests(unittest.TestCase):
                     raise PermissionError(13, 'private-checkpoint-path')
             return original_save(checkpoint, entries)
 
-        with mock.patch.object(mv.EmbeddingCheckpoint, 'save', fail_second_save):
+        with mock.patch.object(EmbeddingCheckpoint, 'save', fail_second_save):
             failed = batch.bootstrap_source_index(skip_prepare=True)
         self.assertEqual(failed['failure_stage'], 'checkpoint_save')
         self.assertEqual(failed['error_category'], 'local_error')
@@ -349,7 +359,7 @@ class MvPreprocessingTests(unittest.TestCase):
         self.assertNotIn('private-checkpoint-path', json.dumps(failed))
         ready = batch.bootstrap_source_index(skip_prepare=True)
         self.assertTrue(ready['prepared'], ready)
-        self.assertEqual(ready['resumed_embeddings'], 16)
+        self.assertEqual(ready['resumed_embeddings'], 32)
 
     def test_diagnostic_metadata_failure_does_not_hide_original_request_error(self):
         self.expand_checkpoint_project()
@@ -357,7 +367,7 @@ class MvPreprocessingTests(unittest.TestCase):
         original = mv.JsonSourceIndexStore.set_metadata
 
         def set_metadata(store, **kwargs):
-            if kwargs.get('mv_preparation', {}).get('status') == 'failed':
+            if kwargs.get('mv_preparation', {}).get('status') == 'outcome_unknown':
                 raise PermissionError(13, 'private-metadata-path')
             return original(store, **kwargs)
 
@@ -372,21 +382,34 @@ class MvPreprocessingTests(unittest.TestCase):
 
     def test_abrupt_interruption_retains_completed_batch_without_publishing_a_partial_store(self):
         self.expand_checkpoint_project()
-        self.fail_second_embedding_batch(KeyboardInterrupt())
-        with self.assertRaises(KeyboardInterrupt):
-            batch.bootstrap_source_index(skip_prepare=True)
+        self.config['batch'] = {
+            'rag': dict(self.config['sync']['rag']),
+            'source_index': dict(self.config['sync']['source_index']),
+        }
+        self.configure()
+        self.interrupt_bootstrap_process('sync', 'dispatch', 'bootstrap-source-index')
         self.assertFalse(mv.context_status(self.config, self.file)['source_index']['prepared'])
-        self.embed.side_effect = lambda texts, *_args: [[1., .5, .25] for _ in texts]
-        result = batch.bootstrap_source_index(skip_prepare=True)
-        self.assertTrue(result['prepared'])
-        self.assertEqual(result['resumed_embeddings'], 16)
+        code, envelope = self.run_bootstrap_machine('bootstrap-source-index')
+        result = envelope['result']
+        self.assertEqual((code, result['status'], result['resumed_embeddings']),
+                         (cli_contract.EXIT_NEEDS_ACTION, 'outcome_unknown', 16))
+        token = result['confirmation_token']
+        for flags in (('--retry-unknown-source-index', '0' * 64),
+                      ('--strategy', 'gemini_batch', '--retry-unknown-source-index', token)):
+            with self.subTest(flags=flags), mock.patch.object(batch, 'build_live_batch_embedding_adapter') as build:
+                code, envelope = self.run_bootstrap_machine('bootstrap-source-index', *flags)
+                self.assertEqual(code, cli_contract.EXIT_INVALID_STATE)
+                self.assertEqual(envelope['error']['code'], 'MV_SOURCE_INDEX_RETRY_CONFIRMATION_STALE')
+                build.assert_not_called()
+        self.embed.assert_not_called()
 
     def test_source_model_or_scope_changes_reject_a_failed_checkpoint(self):
         self.expand_checkpoint_project()
         for change in ('source', 'model', 'scope'):
             with self.subTest(change=change):
-                self.fail_second_embedding_batch()
-                self.assertEqual(batch.bootstrap_source_index(skip_prepare=True)['status'], 'failed')
+                with mock.patch.object(runtime, 'build_live_embedding_adapter',
+                                       side_effect=[self.history_adapter, OSError('before second dispatch')]):
+                    self.assertEqual(batch.bootstrap_source_index(skip_prepare=True)['status'], 'failed')
                 if change == 'source':
                     for root in (self.source, self.target):
                         path = root / 'data/Map001.json'
@@ -462,7 +485,7 @@ class MvPreprocessingTests(unittest.TestCase):
         self.assertEqual(result['resumed_embeddings'], 0)
         self.assertEqual(result['embedded'], 20)
 
-    def interrupt_history_process(self, strategy, interruption):
+    def interrupt_bootstrap_process(self, strategy, interruption, command='bootstrap-rag'):
         child = subprocess.run(
             [sys.executable, '-B', '-c', """
 import os
@@ -473,7 +496,7 @@ from unittest import mock
 from execution import sync_rag_embedding
 from tests.execution.test_mv_preprocessing import batch, embedding_runtime, runtime
 
-config_file, strategy, interruption = sys.argv[1:]
+config_file, strategy, interruption, command = sys.argv[1:]
 runtime.TRANSLATOR_CONFIG = config_file
 runtime.LOG_DIR = str(Path(config_file).parent / 'logs')
 runtime.load_translator_settings()
@@ -508,24 +531,28 @@ with (
     mock.patch.object(batch, 'build_live_batch_embedding_adapter', side_effect=build_adapter),
     mock.patch.object(sync_rag_embedding, 'write_record', side_effect=persist),
 ):
-    batch.bootstrap_rag_store(skip_prepare=True, strategy=strategy)
-""", str(self.file), strategy, interruption],
+    bootstrap = batch.bootstrap_source_index if command == 'bootstrap-source-index' else batch.bootstrap_rag_store
+    bootstrap(skip_prepare=True, strategy=strategy)
+""", str(self.file), strategy, interruption, command],
             cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=30,
         )
         self.assertEqual(child.returncode, 73, (child.stdout, child.stderr))
 
-    def run_history_machine(self, *flags):
+    def run_bootstrap_machine(self, command, *flags):
         output = io.StringIO()
         with redirect_stdout(output), redirect_stderr(io.StringIO()):
-            code = batch.main(['bootstrap-rag', '--skip-prepare', '--output', 'json', '--strict-exit-codes', *flags])
+            code = batch.main([command, '--skip-prepare', '--output', 'json', '--strict-exit-codes', *flags])
         return code, json.loads(output.getvalue())
+
+    def run_history_machine(self, *flags):
+        return self.run_bootstrap_machine('bootstrap-rag', *flags)
 
     def test_history_unknown_batch_requires_current_confirmation_and_retries_once(self):
         self.expand_history(33)
         self.config['batch'] = {'rag': dict(self.config['sync']['rag'])}
         self.configure()
         directory = self.root / 'history'
-        self.interrupt_history_process('sync', 'dispatch')
+        self.interrupt_bootstrap_process('sync', 'dispatch')
         [marker] = directory.glob('*.dispatch.json')
         self.assertNotIn('Checkpoint fixture', marker.read_text(encoding='utf-8'))
         self.assertFalse(mv.context_status(self.config, self.file)['history']['prepared'])
@@ -581,15 +608,21 @@ with (
         self.assertTrue(mv.context_status(self.config, self.file)['history']['prepared'])
         self.assertFalse(list(directory.glob('mv_embedding_checkpoint*')))
 
-    def test_history_replays_saved_valid_and_invalid_batch_without_provider(self):
-        self.config['batch'] = {'rag': {**self.config['sync']['rag'], 'store_dir': str(self.root / 'batch-history')}}
+    def test_bootstrap_replays_saved_valid_and_invalid_batch_without_provider(self):
+        self.config['batch'] = {
+            'rag': {**self.config['sync']['rag'], 'store_dir': str(self.root / 'batch-history')},
+            'source_index': {**self.config['sync']['source_index'], 'store_dir': str(self.root / 'batch-source')},
+        }
         self.configure()
-        for strategy, directory, interruption in (
-            ('sync', self.root / 'history', 'valid_receipt'),
-            ('gemini_batch', self.root / 'batch-history', 'invalid_receipt'),
+        for command, kind, count, strategy, name, interruption in (
+            ('bootstrap-rag', 'history', 1, 'sync', 'history', 'valid_receipt'),
+            ('bootstrap-rag', 'history', 1, 'gemini_batch', 'batch-history', 'invalid_receipt'),
+            ('bootstrap-source-index', 'source_index', 14, 'sync', 'source-index', 'invalid_receipt'),
+            ('bootstrap-source-index', 'source_index', 14, 'gemini_batch', 'batch-source', 'valid_receipt'),
         ):
-            with self.subTest(strategy=strategy):
-                self.interrupt_history_process(strategy, interruption)
+            with self.subTest(command=command, strategy=strategy):
+                directory = self.root / name
+                self.interrupt_bootstrap_process(strategy, interruption, command)
                 [marker] = directory.glob('*.dispatch.json')
                 [receipt] = directory.glob('*.receipt.json')
                 raw = receipt.read_text(encoding='utf-8')
@@ -597,16 +630,16 @@ with (
                 self.assertEqual(saved['usage_metadata']['total_tokens'], 19)
                 self.assertNotIn('original-private-fixture', raw)
                 self.assertNotIn('translation', raw)
-                self.assertFalse(mv.context_status(self.config, self.file, execution=strategy)['history']['prepared'])
+                self.assertFalse(mv.context_status(self.config, self.file, execution=strategy)[kind]['prepared'])
                 with mock.patch.object(batch, 'build_live_batch_embedding_adapter') as build:
-                    code, envelope = self.run_history_machine('--strategy', strategy)
+                    code, envelope = self.run_bootstrap_machine(command, '--strategy', strategy)
                     build.assert_not_called()
                 self.build_history.assert_not_called()
                 self.assertFalse(marker.exists())
                 result = envelope['result']
                 if interruption == 'valid_receipt':
                     self.assertEqual((code, envelope['status'], result['embedded'], result['resumed_embeddings']),
-                                     (cli_contract.EXIT_OK, 'ready', 0, 1))
+                                     (cli_contract.EXIT_OK, 'ready', 0, count))
                     self.assertFalse(receipt.exists())
                 else:
                     self.assertEqual((code, envelope['status'], result['error']),
@@ -614,7 +647,7 @@ with (
                     self.assertEqual(result['receipt_name'], receipt.name)
                     self.assertEqual(receipt.read_text(encoding='utf-8'), raw)
                     self.assertFalse(result['prepared'])
-                    status = mv.context_status(self.config, self.file, execution=strategy)['history']
+                    status = mv.context_status(self.config, self.file, execution=strategy)[kind]
                     self.assertEqual(status['status'], 'failed')
 
     def test_history_receipt_write_failure_blocks_retry_and_preserves_previous_history(self):
@@ -651,12 +684,12 @@ with (
         self.history_adapter.receive.assert_called_once()
         self.assertNotEqual(json.loads(metadata.read_bytes())['embedding_identity'], previous_identity)
 
-    def test_source_bootstrap_reports_waiting_before_provider_and_ready_after_persistence(self):
+    def test_source_bootstrap_reports_batch_before_provider_and_ready_after_persistence(self):
         output = io.StringIO()
 
         def embed(texts, *_args):
             self.assertIn('MV context preparation: 14 segments, 0 reused, 14 pending.', output.getvalue())
-            self.assertIn('MV context embedding request: 1-14/14.', output.getvalue())
+            self.assertIn('MV context embedding batch: 1-14/14.', output.getvalue())
             self.assertNotIn('MV context preparation complete:', output.getvalue())
             data = self.root / 'source-index/source_segments.jsonl'
             self.assertFalse(data.exists() and data.read_text(encoding='utf-8').strip())
@@ -674,14 +707,37 @@ with (
         metadata = json.loads((self.root / 'source-index/source_metadata.json').read_text(encoding='utf-8'))
         self.assertEqual(metadata['mv_preparation']['status'], 'ready')
 
+    def test_source_rebuild_keeps_existing_data_until_replacement_validates(self):
+        self.assertTrue(batch.bootstrap_source_index(skip_prepare=True)['prepared'])
+        directory = self.root / 'source-index'
+        data = directory / 'source_segments.jsonl'
+        metadata = directory / 'source_metadata.json'
+        previous_data = data.read_bytes()
+        previous_identity = json.loads(metadata.read_bytes())['embedding_identity']
+        self.config['sync']['rag']['embedding_model'] = 'replacement-source-fixture'
+        self.configure()
+        self.embed.side_effect = TimeoutError('fixture stopped after dispatch')
+        pending = batch.bootstrap_source_index(skip_prepare=True)
+        self.assertEqual(pending['status'], 'outcome_unknown')
+        self.assertFalse(mv.context_status(self.config, self.file)['source_index']['prepared'])
+        self.assertEqual(data.read_bytes(), previous_data)
+        self.assertEqual(json.loads(metadata.read_bytes())['embedding_identity'], previous_identity)
+
+        self.embed.side_effect = lambda texts, *_args: [[0.25, 0.5, 1.0] for _ in texts]
+        code, envelope = self.run_bootstrap_machine(
+            'bootstrap-source-index', '--retry-unknown-source-index', pending['confirmation_token'])
+        self.assertEqual((code, envelope['status']), (cli_contract.EXIT_OK, 'ready'))
+        self.assertNotEqual(json.loads(metadata.read_bytes())['embedding_identity'], previous_identity)
+        self.assertTrue(mv.context_status(self.config, self.file)['source_index']['prepared'])
+
     def test_source_bootstrap_provider_failure_never_reports_complete(self):
         output = io.StringIO()
         self.embed.side_effect = TimeoutError('original fixture timeout')
         with redirect_stdout(output):
             result = batch.bootstrap_source_index(skip_prepare=True)
         self.assertFalse(result['prepared'], result)
-        self.assertEqual(result['status'], 'failed')
-        self.assertIn('MV context embedding request: 1-14/14.', output.getvalue())
+        self.assertEqual(result['status'], 'outcome_unknown')
+        self.assertIn('MV context embedding batch: 1-14/14.', output.getvalue())
         self.assertNotIn('MV context persistence started.', output.getvalue())
         self.assertNotIn('MV context preparation complete:', output.getvalue())
 
@@ -990,11 +1046,11 @@ with (
         self.embed.assert_not_called()
         self.embed.side_effect = RuntimeError('original failure detail must stay private')
         result = batch.bootstrap_source_index(skip_prepare=True)
-        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['status'], 'outcome_unknown')
         self.assertFalse(result['prepared'])
         self.assertNotIn('original failure detail', json.dumps(result))
         state = mv.context_status(self.config, self.file)
-        self.assertEqual(state['source_index']['status'], 'failed')
+        self.assertFalse(state['source_index']['prepared'])
         self.assertIsNone(state['source_index']['record_count'])
 
     def test_preparation_holds_existing_store_lock_and_queries_downgrade_during_build(self):

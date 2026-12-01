@@ -385,7 +385,7 @@ def format_bootstrap_progress_facts(state: BootstrapProgressState) -> list[str]:
             f"入库进度：{state.stored_segments}/{state.total_segments} 片段（{percent}%）"
         )
     if state.embedding_total > 0:
-        key = "mv_history_vector_progress" if state.kind == "rag" and state.phase.startswith("mv_") else "vector_progress"
+        key = "mv_vector_progress" if state.phase.startswith("mv_") else "vector_progress"
         facts.append(BOOTSTRAP_PROGRESS_COPY[key].format(done=state.embedding_done, total=state.embedding_total))
     if state.reused_embeddings > 0 and (
         state.phase.startswith("mv_")
@@ -454,9 +454,30 @@ def _bootstrap_failure_findings(values):
     return findings
 
 
+def _pending_bootstrap_summary(values, kind, facts, findings):
+    unknown = values.get("status") == "outcome_unknown"
+    token = values.get("confirmation_token", "") if unknown else ""
+    if "prepared" in values and values.get("failure_stage"):
+        findings.extend(_bootstrap_failure_findings(values))
+    return BootstrapSummary(
+        kind=kind,
+        status="warning",
+        heading=BOOTSTRAP_PROGRESS_COPY["batch_history_pending" if kind == "rag" else "mv_source_index_pending"],
+        message=BOOTSTRAP_PROGRESS_COPY["batch_history_unknown" if unknown else "batch_history_resume_hint"],
+        facts=extend_facts_with_notices(facts, findings),
+        findings=findings,
+        confirmation_token=token if re.fullmatch(r"[0-9a-f]{64}", token) else "",
+    )
+
+
 def _mv_preparation_summary(values, kind, exit_code):
     if 'prepared' not in values:
         return None
+    facts = _format_fact_values(values, ('store_dir', 'scanned', 'embedded', 'reused_embeddings',
+                                       'resumed_embeddings', 'checkpointed_embeddings', 'upserted'))
+    if values.get('status') in {'outcome_unknown', 'resume_required'}:
+        findings = [values['error']] if values.get('error') else []
+        return _pending_bootstrap_summary(values, kind, facts, findings)
     name = '历史记忆库' if kind == 'rag' else '原文索引'
     ready = values.get('prepared') == 'True' and values.get('status') == 'ready' and exit_code == 0
     failed = exit_code != 0 or values.get('status') == 'failed'
@@ -468,15 +489,13 @@ def _mv_preparation_summary(values, kind, exit_code):
     findings = _bootstrap_failure_findings(values) if failed else []
     if failed:
         recovery_error = values.get('error')
-        if kind == 'rag' and recovery_error in {'saved_response_invalid', 'outstanding_dispatch_scope_changed'}:
+        if recovery_error in {'saved_response_invalid', 'outstanding_dispatch_scope_changed'}:
             message = MV_PREPARATION_COPY[recovery_error]
             if values.get('receipt_name'):
                 findings.append(BOOTSTRAP_PROGRESS_COPY['saved_receipt'].format(name=values['receipt_name']))
         else:
             reason = BOOTSTRAP_FAILURE_REASONS.get(values.get('error_category'), BOOTSTRAP_FAILURE_COPY['unknown'])
             message = reason + message
-    facts = _format_fact_values(values, ('store_dir', 'scanned', 'embedded', 'reused_embeddings',
-                                       'resumed_embeddings', 'checkpointed_embeddings', 'upserted'))
     return BootstrapSummary(kind, 'ready' if ready else ('failed' if failed else 'warning'),
         f"MV {name}{'已准备' if ready else '尚未准备'}",
         message, extend_facts_with_notices(facts, findings), findings)
@@ -523,21 +542,7 @@ def summarize_rag_bootstrap_output(output: str, exit_code: int) -> BootstrapSumm
         findings.append(values["error"])
 
     if status in {"outcome_unknown", "resume_required"}:
-        unknown = status == "outcome_unknown"
-        token = values.get("confirmation_token", "") if unknown else ""
-        if "prepared" in values and values.get("failure_stage"):
-            findings.extend(_bootstrap_failure_findings(values))
-        return BootstrapSummary(
-            kind="rag",
-            status="warning",
-            heading=BOOTSTRAP_PROGRESS_COPY["batch_history_pending"],
-            message=BOOTSTRAP_PROGRESS_COPY[
-                "batch_history_unknown" if unknown else "batch_history_resume_hint"
-            ],
-            facts=extend_facts_with_notices(facts, findings),
-            findings=findings,
-            confirmation_token=token if re.fullmatch(r"[0-9a-f]{64}", token) else "",
-        )
+        return _pending_bootstrap_summary(values, "rag", facts, findings)
 
     resume_hint = (
         BOOTSTRAP_PROGRESS_COPY["batch_history_resume_hint"]

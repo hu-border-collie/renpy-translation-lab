@@ -229,15 +229,16 @@ UI／图片草稿、结构检查通过或 apply 成功推断为语义批准。ap
 暂存进度不能检索，`upserted` 仍表示最终入库数量；全部输入复核与入库完成后才返回
 `prepared=true`，随后清理进度文件。升级前未保存到磁盘的向量无法补救。
 
-已审阅历史库的 Sync 和 Gemini Batch 预建都在派发前写入标记，收到响应后先保存向量字段和用量回执，
+原文索引和已审阅历史库的 Sync 与 Gemini Batch 预建都在派发前写入标记，收到响应后先保存向量字段和用量回执，
 再校验响应并处理下一批。重跑会离线读取匹配的回执。若返回 `status=outcome_unknown`，说明有一批已派发但未保存响应。
-确认可能重复计费后，用原来的输入、策略和向量设置重跑同一命令，并追加
-`--retry-unknown-rag <CONFIRMATION_TOKEN>`（来自 JSON 的 `result.confirmation_token`）。
+确认可能重复计费后，用原来的输入、策略和向量设置重跑同一命令。原文索引追加
+`--retry-unknown-source-index <CONFIRMATION_TOKEN>`，历史库追加
+`--retry-unknown-rag <CONFIRMATION_TOKEN>`。令牌可从 JSON 的 `result.confirmation_token` 读取。
 令牌仅允许重试原来的一批。若返回 `resume_required`，再运行普通预建继续其余批次。
 修改输入、策略或向量设置后，请先用原配置处理待确认的请求。
 
 已保存的响应未通过校验时，普通重跑仍会读取该回执。核对诊断并确认需要重新付费请求后，
-可将结果中的 `receipt_name` 对应文件移出历史库目录，再重跑。处理回执或待确认请求期间，历史库保持未准备。
+可将结果中的 `receipt_name` 对应文件移出结果所示的 `store_dir`，再重跑。处理回执或待确认请求期间，对应库保持未准备。
 
 失败结果在文本／JSON、索引 metadata 和 GUI 摘要中保留白名单诊断：`failure_stage`、
 `exception_type`、异常类型原因链、可获取的 `http_status`／`provider_status`、失败批次范围、
@@ -245,11 +246,6 @@ UI／图片草稿、结构检查通过或 apply 成功推断为语义批准。ap
 保存进度或完整索引的本地错误分别标记，不作为 Provider 错误。缺失状态和未分类原因仍为未知；
 `retryable=false` 只描述自动重试策略，不表示再次预建必然失败。诊断落盘失败不会遮盖原始异常，
 结果仍返回原始诊断并提示保留运行日志。
-
-原文索引的 Gemini 向量请求遇到连接失败（包括 HTTPX/httpcore 的 `ConnectError`）、超时、429 或
-5xx 时，会在现有次数上限内自动重试。单 Key 默认最多尝试 3 次，多 Key 沿用既有的
-轮换次数预算；首次重试前等待 1 秒，之后每次最多等待 2 秒。次数耗尽后仍保留失败诊断和
-已保存的向量进度，再次预建可续建；401/403、无效请求及未分类错误不会因此自动重试。
 
 预建默认跟随保存的 `model_routing.defaults.execution_strategy`，旧 MV 配置缺省为 Sync；
 CLI 可用 `--strategy sync` / `--strategy gemini_batch` 显式选择。先启用对应 `sync` / `batch`

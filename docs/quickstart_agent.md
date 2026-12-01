@@ -22,8 +22,9 @@ Ren’Py 的 `bootstrap-rag --skip-prepare --output json --strict-exit-codes` �
 MV 使用[独立源／目标与支持窗口](rpgmaker_mv_sync.md)，先做覆盖审阅，按需运行
 `sync-keywords --output json`、`bootstrap-source-index --skip-prepare --output json`、
 `bootstrap-rag --skip-prepare --output json`。两种 bootstrap 跟随保存的执行策略，也可用
-`--strategy sync` 或 `--strategy gemini_batch` 显式指定。MV 历史库同样按上面的
-`outcome_unknown` 和 `resume_required` 流程恢复，重试时保留原策略和输入。
+`--strategy sync` 或 `--strategy gemini_batch` 显式指定。两个入口都按上面的
+`outcome_unknown` 和 `resume_required` 流程恢复。确认重试原文索引时用
+`--retry-unknown-source-index`，历史库用 `--retry-unknown-rag`，并保留原策略和输入。
 返回的 `result.prepared` 与 `status` 才表示实际准备结果；关闭、缺失或失败不等于 ready。
 历史必须是显式独立审阅的双语输入；目标现译不会自动采用。关键词报告含 JSON 路径，不能
 `check/apply`；真实翻译仍走 `sync-start → check → apply`。MV Batch、外部工作包、

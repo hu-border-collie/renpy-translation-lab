@@ -31,7 +31,7 @@ class SyncRagUnknownOutcome(SyncRequestUnknownError):
     """An embedding dispatch may have run without a saved response."""
 
     def __init__(self, confirmation_token='', *, receipt_save_failed=False):
-        super().__init__('A RAG embedding batch was dispatched without a saved response. Reissuing it may incur duplicate charges.')
+        super().__init__('An embedding batch was dispatched without a saved response. Reissuing it may incur duplicate charges.')
         self.confirmation_token = confirmation_token
         self.receipt_save_failed = receipt_save_failed
 
