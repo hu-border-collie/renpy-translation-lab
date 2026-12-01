@@ -142,10 +142,10 @@ _NON_PROSE_TAGS = {"init", "widget", "twine.audio", "twine.image", "twine.video"
 _ENTITY = re.compile(r"&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]+);")
 _VARIABLE = re.compile(r"[$]|(?<![\w_])_[A-Za-z_]")
 _TEMPLATE_START = re.compile(r"\?[A-Za-z]")
-# Template names follow SugarCube's ASCII grammar, including hyphens.
-# Do not backtrack to a prefix when the suffix check rejects a complex form.
+# SugarCube's identifiers use ASCII characters, so CJK prose can touch a
+# placeholder. Do not backtrack into a name to accept part of a complex form.
 _PLACEHOLDER = re.compile(
-    r"(?<![\w$?])\$[A-Za-z][A-Za-z0-9_]*(?![\w$\[]|\.[A-Za-z_])"
+    r"(?<![A-Za-z0-9_$?])\$[A-Za-z][A-Za-z0-9_]*+(?![$\[]|\.[A-Za-z_$])"
     r"|(?<!\?)\?[A-Za-z][A-Za-z0-9_-]*+(?!\[|\.[A-Za-z_])"
 )
 _INLINE_MARKUP = re.compile(r"''|//|__|@@|==|\^\^|~~|%%%|&(?:#|[A-Za-z])")
@@ -237,6 +237,11 @@ class _Frame:
 def placeholders(text: str) -> tuple[str, ...]:
     """Return supported literal placeholders, in source order."""
     return tuple(match[0] for match in _PLACEHOLDER.finditer(text))
+
+
+def placeholder_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Return the character ranges of supported SugarCube placeholders."""
+    return tuple(match.span() for match in _PLACEHOLDER.finditer(text))
 
 
 def _literal_issue(text: str) -> str:

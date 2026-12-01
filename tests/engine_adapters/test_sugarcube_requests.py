@@ -309,6 +309,37 @@ class SugarCubeRequestTests(unittest.TestCase):
         self.assertIn(translated, unescape(preview.decode("utf-8")))
         self.assertEqual(self.path.read_bytes(), self.original.encode("utf-8"))
 
+    def test_story_variable_can_touch_chinese_prose(self):
+        self.inputs("short_event.html")
+        row = next(
+            row for request in self.build().requests for row in self.targets(request)
+            if "You earned $points points" in row.text
+        )
+        (occurrence,) = self.adapter.extract_occurrences(
+            self.project, self.inventory, [row.occurrence_id]
+        )
+        self.assertEqual(row.placeholders, ("$points", "?name"))
+        translated = "这次得到$points点，?name。"
+        validation = self.adapter.validate_translation(occurrence, translated)
+        self.assertEqual(validation.status, "pass")
+        preview = self.adapter.render_html(
+            self.project,
+            [ValidatedTranslation(occurrence, translated, validation)],
+            self.adapter.read_live_documents(self.project),
+        )
+        self.assertIn(translated, unescape(preview.decode("utf-8")))
+        for invalid in (
+            "这次得到$pointsExtra点，?name。",
+            "这次得到$points$extra点，?name。",
+            "这次得到$points.total点，?name。",
+            "这次得到$points[0]点，?name。",
+            "这次得到$points点，?name。再加$extra分。",
+        ):
+            with self.subTest(translation=invalid):
+                self.assertEqual(
+                    self.adapter.validate_translation(occurrence, invalid).status, "block"
+                )
+
     def test_unprotected_template_forms_are_reported_as_dynamic(self):
         for name in ("name", "player-name"):
             with self.subTest(name=name):
