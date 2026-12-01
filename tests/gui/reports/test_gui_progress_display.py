@@ -3,12 +3,22 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import sys
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QLabel, QProgressBar
+try:
+    from PySide6.QtWidgets import QApplication, QLabel, QProgressBar
+
+    from gui_qt.workbench.task_controls import TaskStatusSection
+except ImportError as exc:
+    QApplication = None  # type: ignore[assignment,misc]
+    QLabel = None  # type: ignore[assignment,misc]
+    QProgressBar = None  # type: ignore[assignment,misc]
+    TaskStatusSection = None  # type: ignore[assignment,misc]
+    IMPORT_ERROR = exc
+else:
+    IMPORT_ERROR = None
 
 from gui_qt.appearance.theme_helpers import load_theme_stylesheet
 from gui_qt.reports.progress_display import (
@@ -35,7 +45,6 @@ from gui_qt.reports.workflow_progress import (
     update_workflow_progress_from_line,
 )
 from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
-from gui_qt.workbench.task_controls import TaskStatusSection
 from tests.fixtures.progress_events import (
     FULLY_RESTORED_KEYWORD_STDERR_SEQUENCE,
     PARTIAL_COMPLETION_WITH_UNKNOWN_SNAPSHOT,
@@ -44,13 +53,7 @@ from tests.fixtures.progress_events import (
     STALE_LATE_EVENT_SNAPSHOT,
     UNKNOWN_TO_DETERMINATE_SCAN_SNAPSHOTS,
 )
-
-
-def _get_qapp() -> QApplication:
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication(sys.argv[:1])
-    return app
+from tests.support import gui_test_support
 
 
 class GuiProgressDisplayContractTests(unittest.TestCase):
@@ -118,8 +121,9 @@ class GuiProgressDisplayContractTests(unittest.TestCase):
         self.assertIn("下一步：核对失败项或使用「复用结果新建任务」", facts[-1])
 
     def test_identity_matching_rejects_stale_project_run_attempt_or_stage(self) -> None:
+        native_project = os.path.join("fixture-game", "work")
         expected = ProgressIdentity(
-            project_key=r"C:\FixtureGame\work",
+            project_key=native_project,
             task_kind="sync_translation",
             run_id="sync-run-1",
             attempt_id="attempt-1",
@@ -129,7 +133,7 @@ class GuiProgressDisplayContractTests(unittest.TestCase):
             matches_progress_identity(
                 expected,
                 ProgressIdentity(
-                    project_key="c:/fixturegame/work/",
+                    project_key=os.path.join("fixture-game", "sub", "..", "work") + os.sep,
                     task_kind="sync_translation",
                     run_id="sync-run-1",
                     attempt_id="attempt-1",
@@ -137,17 +141,37 @@ class GuiProgressDisplayContractTests(unittest.TestCase):
                 ),
             )
         )
+        if os.name == "nt":
+            win_expected = ProgressIdentity(
+                project_key=r"C:\FixtureGame\work",
+                task_kind="sync_translation",
+                run_id="sync-run-1",
+                attempt_id="attempt-1",
+                stage_key="execute",
+            )
+            self.assertTrue(
+                matches_progress_identity(
+                    win_expected,
+                    ProgressIdentity(
+                        project_key="c:/fixturegame/work/",
+                        task_kind="sync_translation",
+                        run_id="sync-run-1",
+                        attempt_id="attempt-1",
+                        stage_key="execute",
+                    ),
+                )
+            )
         for bad in (
             STALE_LATE_EVENT_SNAPSHOT.identity,
             ProgressIdentity(
-                project_key="C:/FixtureGame/work",
+                project_key=native_project,
                 task_kind="sync_translation",
                 run_id="sync-run-1",
                 attempt_id="attempt-2",
                 stage_key="execute",
             ),
             ProgressIdentity(
-                project_key="C:/FixtureGame/work",
+                project_key=native_project,
                 task_kind="sync_translation",
                 run_id="sync-run-1",
                 attempt_id="attempt-1",
@@ -169,10 +193,11 @@ class GuiProgressDisplayContractTests(unittest.TestCase):
         self.assertEqual(format_progress_fact_lines(snap), list(state.facts))
 
 
+@gui_test_support.skip_unless_gui(QApplication is None, IMPORT_ERROR)
 class GuiProgressRendererWidgetTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls._app = _get_qapp()
+        cls._app = QApplication.instance() or QApplication([])
 
     def test_task_page_and_host_widgets_render_identically_for_same_sequences(self) -> None:
         section = TaskStatusSection()
