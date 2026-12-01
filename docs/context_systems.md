@@ -25,8 +25,9 @@ Analysis brief；两者默认关闭，draft/stale/missing brief 不会静默注�
 MV 的限定路线见 [MV 预处理](rpgmaker_mv_sync.md#同步关键词原文索引与已审阅历史)。
 它复用相同 ContextAssembler、两种 JSON store、embedding 身份、锁、预算与冻结请求，
 输入改为真实 JSON occurrence：Source Index 仅取独立原始源，history 仅取显式且独立审阅的
-双语 JSONL。`bootstrap-source-index` / `bootstrap-rag` 读取 **Sync** embedding 绑定与开关，
-不扫描目标中文或 Ren'Py 模板；`sync-keywords` 生成带真实路径的候选和概要报告。
+双语 JSONL。`bootstrap-source-index` / `bootstrap-rag` 读取所选 Sync 或 Gemini Batch 的 embedding 绑定与开关，
+重跑会复用匹配的本地回执，结果未知的批次须确认后重试。两个入口只扫描上述输入。
+`sync-keywords` 生成带真实路径的候选和概要报告。
 `doctor` / preflight 与 GUI 上下文库分别显示 disabled、missing、stale、incompatible、failed、
 ready，未知计数保持未知，真实空库才是 0。未准备不会冒充准备完成。
 StoryMemory / Project Analysis 注入仍不支持 MV。下文的 TL 扫描与 Batch 默认说明针对 Ren'Py。
