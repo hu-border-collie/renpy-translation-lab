@@ -1,0 +1,116 @@
+"""Sanitized progress event sequences and snapshot fixtures for P0 contract tests."""
+from __future__ import annotations
+
+from gui_qt.reports.progress_display import (
+    ProgressCounter,
+    ProgressIdentity,
+    ProgressMetric,
+    ProgressStage,
+    UnifiedProgressSnapshot,
+)
+
+RESUMED_KEYWORD_STDERR_SEQUENCE: tuple[str, ...] = (
+    "Sync keyword queue: total=768; reused=655; pending=113; failed=112; incomplete=1.",
+    "Sync keyword saved: 768/768 requests; resumed=768.",
+    "[1/113] fixture-block-01",
+    "Sync keyword phase: waiting fixture-block-01",
+    "  targeted retry: 40 items",
+    "Sync keyword saved: 768/768 requests; resumed=768.",
+    "Sync keyword progress: 1/113 pending blocks processed.",
+    # Duplicate and mismatched-denominator lines that must be ignored cleanly.
+    "Sync keyword progress: 1/113 pending blocks processed.",
+    "Sync keyword progress: 1/768 pending blocks processed.",
+)
+
+FULLY_RESTORED_KEYWORD_STDERR_SEQUENCE: tuple[str, ...] = (
+    "Sync keyword queue: total=768; reused=768; pending=0; failed=0; incomplete=0.",
+    "Sync keyword saved: 768/768 requests; resumed=768.",
+)
+
+UNKNOWN_TO_DETERMINATE_SCAN_SNAPSHOTS: tuple[UnifiedProgressSnapshot, ...] = (
+    UnifiedProgressSnapshot(
+        identity=ProgressIdentity(
+            project_key="C:/FixtureGame/work",
+            task_kind="project_scan",
+            run_id="scan-1",
+            attempt_id="attempt-1",
+            stage_key="scan",
+        ),
+        status="preparing",
+        stage=ProgressStage(label="扫描原文", index=1, total=2),
+        primary=ProgressCounter(label="文件", current=12, total=None, unit="个文件"),
+        indeterminate=True,
+        current_item="game/tl/schinese/script.rpy",
+        eta_seconds=25,
+    ),
+    UnifiedProgressSnapshot(
+        identity=ProgressIdentity(
+            project_key="C:/FixtureGame/work",
+            task_kind="project_scan",
+            run_id="scan-1",
+            attempt_id="attempt-1",
+            stage_key="scan",
+        ),
+        status="running",
+        stage=ProgressStage(label="检查原文", index=2, total=2),
+        primary=ProgressCounter(label="文件", current=6, total=20, unit="个文件"),
+        indeterminate=False,
+        metrics=(
+            ProgressMetric(category="total", label="项目总量", value=20, unit="个文件"),
+        ),
+        current_item="game/tl/schinese/screens.rpy",
+        eta_seconds=14,
+    ),
+)
+
+REMOTE_WAITING_SNAPSHOT = UnifiedProgressSnapshot(
+    identity=ProgressIdentity(
+        project_key="C:/FixtureGame/work",
+        task_kind="batch_translation",
+        run_id="batch-run-1",
+        attempt_id="attempt-1",
+        stage_key="remote",
+    ),
+    status="waiting",
+    stage=ProgressStage(label="云端排队与处理", index=2, total=4),
+    primary=ProgressCounter(label="请求块", current=40, total=100, unit="个请求块"),
+    metrics=(
+        ProgressMetric(category="saved", label="已保存记录", value=40, total=100, unit="个"),
+    ),
+    waiting_detail="正在等待远端批量任务完成",
+    next_action_hint="稍后刷新云端状态",
+    eta_seconds=120,
+)
+
+PARTIAL_COMPLETION_WITH_UNKNOWN_SNAPSHOT = UnifiedProgressSnapshot(
+    identity=ProgressIdentity(
+        project_key="C:/FixtureGame/work",
+        task_kind="sync_translation",
+        run_id="sync-run-1",
+        attempt_id="attempt-1",
+        stage_key="execute",
+    ),
+    status="partial",
+    stage=ProgressStage(label="本轮执行结束", index=3, total=4),
+    primary=ProgressCounter(label="本轮已处理", current=100, total=100, unit="条"),
+    metrics=(
+        ProgressMetric(category="valid", label="有效成果", value=92, unit="条"),
+        ProgressMetric(category="failed", label="失败项", value=5, unit="条"),
+        ProgressMetric(category="unknown", label="结果未知", value=3, unit="条"),
+        ProgressMetric(category="coverage", label="项目总体覆盖", value=None, unit="%"),
+    ),
+    next_action_hint="核对失败项或使用「复用结果新建任务」",
+    eta_seconds=10,
+)
+
+STALE_LATE_EVENT_SNAPSHOT = UnifiedProgressSnapshot(
+    identity=ProgressIdentity(
+        project_key="C:/OtherGame/work",
+        task_kind="sync_translation",
+        run_id="sync-run-old",
+        attempt_id="attempt-0",
+        stage_key="prepare",
+    ),
+    status="running",
+    primary=ProgressCounter(label="旧任务", current=99, total=100, unit="条"),
+)

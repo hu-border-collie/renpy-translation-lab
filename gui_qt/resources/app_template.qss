@@ -1333,6 +1333,13 @@ QLabel#bootstrap_facts_label {
 }
 
 /* Progress bar styling */
+QLabel#workflow_progress_label,
+QLabel#task_status_progress_label {
+    color: ${fg_primary};
+    font-size: 12px;
+    font-weight: 600;
+}
+
 QProgressBar#workflow_progress_bar,
 QProgressBar#task_status_progress {
     border: 1px solid ${border_progress};
@@ -1350,6 +1357,27 @@ QProgressBar#workflow_progress_bar::chunk,
 QProgressBar#task_status_progress::chunk {
     background-color: ${gradient_progress_start};
     border-radius: 5px;
+}
+
+QProgressBar#workflow_progress_bar[progressState="completed"]::chunk,
+QProgressBar#task_status_progress[progressState="completed"]::chunk {
+    background-color: ${badge_success_fg};
+}
+
+QProgressBar#workflow_progress_bar[progressState="partial"]::chunk,
+QProgressBar#task_status_progress[progressState="partial"]::chunk,
+QProgressBar#workflow_progress_bar[progressState="waiting"]::chunk,
+QProgressBar#task_status_progress[progressState="waiting"]::chunk,
+QProgressBar#workflow_progress_bar[progressState="stopping"]::chunk,
+QProgressBar#task_status_progress[progressState="stopping"]::chunk {
+    background-color: ${badge_warning_fg};
+}
+
+QProgressBar#workflow_progress_bar[progressState="failed"]::chunk,
+QProgressBar#task_status_progress[progressState="failed"]::chunk,
+QProgressBar#workflow_progress_bar[progressState="stale"]::chunk,
+QProgressBar#task_status_progress[progressState="stale"]::chunk {
+    background-color: ${badge_danger_fg};
 }
 
 /* Table Widget styling */

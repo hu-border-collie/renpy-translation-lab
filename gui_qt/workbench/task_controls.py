@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.appearance.status_icons import StatusBadge
 
+from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
 from gui_qt.widgets.responsive_layout import FlowButtonBar
 
 
@@ -202,26 +203,11 @@ class TaskStatusSection(QFrame):
 
     def set_progress(self, state: object | None) -> None:
         """Render an optional progress state; ``None`` hides the bar."""
-        visible = bool(state is not None and getattr(state, "visible", False))
-        if not visible:
-            self.progress_bar.setVisible(False)
-            self.progress_label.setVisible(False)
-            self._sync_visibility()
-            self.updateGeometry()
-            return
-        indeterminate = bool(getattr(state, "indeterminate", False))
-        total = int(getattr(state, "total", 0) or 0)
-        if indeterminate or total <= 0:
-            self.progress_bar.setRange(0, 0)
-        else:
-            current = min(max(int(getattr(state, "current", 0) or 0), 0), total)
-            self.progress_bar.setRange(0, max(total, 1))
-            self.progress_bar.setValue(current)
-        self.progress_bar.setFormat(getattr(state, "label", None) or "正在处理…")
-        self.progress_label.setText(self.progress_bar.format())
-        self.progress_label.setVisible(True)
-        self.progress_bar.setAccessibleName(self.progress_bar.format())
-        self.progress_bar.setVisible(True)
+        apply_progress_to_widgets(
+            self.progress_bar,
+            state,
+            label_widget=self.progress_label,
+        )
         self._sync_visibility()
         self.updateGeometry()
 
