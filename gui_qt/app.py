@@ -100,6 +100,7 @@ from providers import model_usage_ledger
 from quality_review import revision_selection
 
 from .path_utils import canonical_abs_path, normalize_context_storage_location
+from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
 from gui_qt.widgets.responsive_layout import FlowButtonBar, ResponsiveActionPanel
 from gui_qt.widgets.empty_state import EmptyStateWidget
 from gui_qt.dialogs.api_key_dialog import ApiKeyDialog
@@ -2717,10 +2718,15 @@ class MainWindow(QMainWindow):
         self.workflow_message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.workflow_message_label.setObjectName("summary_body_label")
         workflow_layout.addWidget(self.workflow_message_label)
+        self.workflow_progress_label = QLabel("")
+        self.workflow_progress_label.setObjectName("workflow_progress_label")
+        self.workflow_progress_label.setWordWrap(True)
+        self.workflow_progress_label.setVisible(False)
+        workflow_layout.addWidget(self.workflow_progress_label)
         self.workflow_progress_bar = QProgressBar()
         self.workflow_progress_bar.setObjectName("workflow_progress_bar")
         self.workflow_progress_bar.setVisible(False)
-        self.workflow_progress_bar.setTextVisible(True)
+        self.workflow_progress_bar.setTextVisible(False)
         workflow_layout.addWidget(self.workflow_progress_bar)
         self.workflow_facts_label = QLabel()
         self.workflow_facts_label.setWordWrap(True)
@@ -10234,6 +10240,8 @@ class MainWindow(QMainWindow):
             self._bootstrap_progress_eta_timer.stop()
         if hasattr(self, "workflow_progress_bar"):
             self.workflow_progress_bar.setVisible(False)
+        if hasattr(self, "workflow_progress_label"):
+            self.workflow_progress_label.setVisible(False)
         page = getattr(self, "context_library_page", None)
         if page is not None:
             page.set_bootstrap_progress(None)
@@ -10243,6 +10251,8 @@ class MainWindow(QMainWindow):
         self._workflow_progress_base_facts = []
         if hasattr(self, "workflow_progress_bar"):
             self.workflow_progress_bar.setVisible(False)
+        if hasattr(self, "workflow_progress_label"):
+            self.workflow_progress_label.setVisible(False)
 
     def _apply_workflow_progress_ui(self) -> None:
         if not hasattr(self, "workflow_progress_bar"):
@@ -10261,27 +10271,13 @@ class MainWindow(QMainWindow):
                 page.set_workflow_facts(facts)
             return
 
-        state = self._workflow_progress
-        if state is None or not state.visible:
-            self.workflow_progress_bar.setVisible(False)
-            return
-
-        if state.indeterminate or state.total <= 0:
-            self.workflow_progress_bar.setRange(0, 0)
-        else:
-            total = max(state.total, 1)
-            current = min(max(state.current, 0), total)
-            self.workflow_progress_bar.setRange(0, total)
-            self.workflow_progress_bar.setValue(current)
-        self.workflow_progress_bar.setFormat(state.label or "正在处理…")
-        self.workflow_progress_bar.setVisible(True)
-
-        if hasattr(self, "workflow_facts_label"):
-            facts = list(self._workflow_progress_base_facts)
-            for fact in state.facts:
-                if fact and fact not in facts:
-                    facts.append(fact)
-            self.workflow_facts_label.setText("\n".join(facts))
+        apply_progress_to_widgets(
+            self.workflow_progress_bar,
+            self._workflow_progress,
+            label_widget=getattr(self, "workflow_progress_label", None),
+            facts_widget=getattr(self, "workflow_facts_label", None),
+            base_facts=self._workflow_progress_base_facts,
+        )
 
     def _workflow_progress_kind_for_step(self, step: Any) -> str:
         spec = work_mode_spec(self._current_work_mode())
@@ -10368,47 +10364,40 @@ class MainWindow(QMainWindow):
             )
             return
 
+        label_widget = getattr(self, "workflow_progress_label", None)
         state = self._bootstrap_progress
         if self._active_command == "bootstrap_rag" and self.kill_btn.isEnabled():
             workflow_state = getattr(self, "_workflow_progress", None)
             if workflow_state is not None and workflow_state.visible:
                 self._apply_workflow_progress_ui()
                 return
-            self.workflow_progress_bar.setRange(0, 0)
-            self.workflow_progress_bar.setFormat("正在处理…")
-            self.workflow_progress_bar.setVisible(True)
+            apply_progress_to_widgets(
+                self.workflow_progress_bar,
+                self._adapt_bootstrap_progress_for_page(),
+                label_widget=label_widget,
+            )
             return
 
         if state is None or state.kind != "source_index":
-            self.workflow_progress_bar.setVisible(False)
+            apply_progress_to_widgets(
+                self.workflow_progress_bar,
+                None,
+                label_widget=label_widget,
+            )
             return
 
-        tracker = self._bootstrap_progress_tracker
-        if tracker is not None:
-            tracker.observe(state)
-
-        if state.phase.startswith("mv_") or (state.total_segments <= 0 and state.stored_segments <= 0):
-            self.workflow_progress_bar.setRange(0, 0)
-            self.workflow_progress_bar.setFormat(format_bootstrap_progress_bar_label(state))
-            self.workflow_progress_bar.setVisible(True)
-        else:
-            total = max(state.total_segments, 1)
-            stored = min(max(state.stored_segments, 0), total)
-            remaining_seconds = (
-                tracker.estimate_remaining_seconds(state)
-                if tracker is not None
-                else None
-            )
-            self.workflow_progress_bar.setRange(0, total)
-            self.workflow_progress_bar.setValue(stored)
-            self.workflow_progress_bar.setFormat(
-                format_bootstrap_progress_bar_label(state, remaining_seconds)
-            )
-            self.workflow_progress_bar.setVisible(True)
-
-        facts = format_bootstrap_progress_facts(state)
-        if facts:
-            self.workflow_facts_label.setText("\n".join(facts))
+        adapted = self._adapt_bootstrap_progress_for_page()
+        facts_widget = (
+            getattr(self, "workflow_facts_label", None)
+            if getattr(adapted, "facts", None)
+            else None
+        )
+        apply_progress_to_widgets(
+            self.workflow_progress_bar,
+            adapted,
+            label_widget=label_widget,
+            facts_widget=facts_widget,
+        )
 
     def _set_workflow_from_bootstrap_summary(self, summary: BootstrapSummary) -> None:
         if summary.status == "running":

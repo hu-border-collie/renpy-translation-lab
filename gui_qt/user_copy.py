@@ -2535,3 +2535,26 @@ SETTINGS_SAVE_COPY = {
     "sync_game_root_failed_title": "同步项目目录失败",
     "sync_game_root_failed_log": "同步设置页 game_root 到当前窗口状态失败: {error}",
 }
+
+PROGRESS_DISPLAY_COPY = {
+    "status_labels": {
+        "idle": "尚未开始",
+        "preparing": "正在准备",
+        "running": "运行中",
+        "waiting": "等待响应",
+        "stopping": "正在停止",
+        "paused_resumable": "已停止（可恢复）",
+        "completed": "全部完成",
+        "partial": "部分完成",
+        "failed": "失败",
+        "stale": "材料已变化",
+    },
+    "default_busy_label": "正在处理…",
+    "unknown_value": "未知",
+    "scanning_unknown_total": "正在统计，已发现 {count}{unit}",
+    "stage_prefix": "阶段 {index}/{total}",
+    "waiting_prefix": "等待中：{detail}",
+    "current_item_prefix": "当前事项：{item}",
+    "next_action_prefix": "下一步：{hint}",
+    "eta_separator": " · ",
+}
