@@ -11,7 +11,7 @@ from engine_adapters.project_config import SUPPORTED_ENGINES, engine_supports_op
 from quality_review.translation_plan import manifest_source_engine
 from gui_qt.reports.bootstrap_report import coerce_bool
 from gui_qt.diagnostics_context import DiagnosticsContext, DiagnosticsPathEntry
-from gui_qt.user_copy import AB_EXPERIMENT_COPY, format_manifest_path_fact
+from gui_qt.user_copy import AB_EXPERIMENT_COPY, DIAGNOSTICS_LOG_COPY, format_manifest_path_fact
 from gui_qt.reports.sync_usage_report import collect_sync_usage_facts
 
 _MANIFEST_MODE_TRANSLATION = "translation"
@@ -156,7 +156,7 @@ def translation_ab_experiment_ready(
     if not manifest_path.strip():
         return False, "没有可对比的翻译任务记录。"
     if manifest is None:
-        return False, "无法读取任务记录，请先在诊断与工具刷新上下文。"
+        return False, DIAGNOSTICS_LOG_COPY["manifest_read_failed"]
     mode = manifest.get("mode")
     mode_text = mode.strip() if isinstance(mode, str) else _MANIFEST_MODE_TRANSLATION
     if mode_text != _MANIFEST_MODE_TRANSLATION:

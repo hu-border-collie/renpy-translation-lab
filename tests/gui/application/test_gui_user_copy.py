@@ -190,6 +190,103 @@ class GuiUserCopyTests(unittest.TestCase):
         self.assertEqual(format_final_review_failure_reasons(None), "")
         self.assertEqual(format_final_review_failure_reasons({"schema": 0}), "")
 
+    def test_user_copy_glossary_covers_canonical_and_near_synonym_terms(self):
+        import gui_qt.user_copy as user_copy
+
+        doc = user_copy.__doc__ or ""
+        for term in (
+            "批量翻译",
+            "同步翻译",
+            "翻译包",
+            "任务记录",
+            "复用结果新建任务",
+            "诊断与运行日志",
+            "订正",
+            "润色提案",
+            "修补",
+            "补译",
+        ):
+            with self.subTest(term=term):
+                self.assertIn(term, doc)
+
+    def test_no_legacy_diagnostics_tab_label_in_gui_qt(self):
+        import ast
+        from pathlib import Path
+
+        gui_root = Path(__file__).resolve().parents[3] / "gui_qt"
+        legacy = "诊断与工具"
+        hits = []
+        for path in sorted(gui_root.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            docstring_nodes: set[int] = set()
+            if (
+                tree.body
+                and isinstance(tree.body[0], ast.Expr)
+                and isinstance(tree.body[0].value, ast.Constant)
+                and isinstance(tree.body[0].value.value, str)
+            ):
+                docstring_nodes.add(id(tree.body[0].value))
+            for node in ast.walk(tree):
+                if id(node) in docstring_nodes:
+                    continue
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if legacy in node.value:
+                        hits.append(f"{path.relative_to(gui_root)}:{getattr(node, 'lineno', 0)}")
+        self.assertEqual(hits, [])
+
+    def test_mv_and_sync_copy_avoid_raw_internal_jargon(self):
+        from gui_qt.user_copy import DURABLE_SYNC_COPY, DURABLE_SYNC_RUN_COPY, MV_PROJECT_COPY
+
+        forbidden = ("schema 1", "typed JSON path", "approved 行", "派生新运行")
+        for mapping_name, mapping in (
+            ("MV_PROJECT_COPY", MV_PROJECT_COPY),
+            ("DURABLE_SYNC_COPY", DURABLE_SYNC_COPY),
+            ("DURABLE_SYNC_RUN_COPY", DURABLE_SYNC_RUN_COPY),
+        ):
+            for key, value in mapping.items():
+                values = value.values() if isinstance(value, dict) else (value,)
+                for text in values:
+                    if not isinstance(text, str):
+                        continue
+                    for term in forbidden:
+                        self.assertNotIn(
+                            term,
+                            text,
+                            msg=f"{mapping_name}[{key!r}] leaked internal term {term!r}",
+                        )
+
+    def test_workflows_alias_user_copy_and_avoid_inline_chinese_copy(self):
+        import ast
+        from pathlib import Path
+
+        from gui_qt.user_copy import SYNC_TRANSLATION_STEP_COPY, TRANSLATION_WORKFLOW_STEP_COPY
+        from gui_qt.workflows import sync_translation_workflow, translation_workflow
+
+        self.assertIs(translation_workflow.STEP_TEXT, TRANSLATION_WORKFLOW_STEP_COPY)
+        self.assertIs(sync_translation_workflow.STEP_COPY, SYNC_TRANSLATION_STEP_COPY)
+
+        wf_path = Path(translation_workflow.__file__)
+        tree = ast.parse(wf_path.read_text(encoding="utf-8"), filename=str(wf_path))
+        docstring_nodes: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                if (
+                    node.body
+                    and isinstance(node.body[0], ast.Expr)
+                    and isinstance(node.body[0].value, ast.Constant)
+                    and isinstance(node.body[0].value.value, str)
+                ):
+                    docstring_nodes.add(id(node.body[0].value))
+
+        inline_chinese: list[tuple[int, str]] = []
+        for node in ast.walk(tree):
+            if id(node) in docstring_nodes:
+                continue
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if any("\u4e00" <= ch <= "\u9fff" for ch in node.value):
+                    inline_chinese.append((getattr(node, "lineno", 0), node.value))
+        self.assertEqual(inline_chinese, [])
+
 
 if __name__ == "__main__":
     unittest.main()

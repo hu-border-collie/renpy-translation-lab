@@ -349,7 +349,7 @@ class DurableSyncRecoveryTests(unittest.TestCase):
 
         self.assertEqual(update.status, "warning")
         self.assertFalse(update.should_continue)
-        self.assertIn("派生", update.heading)
+        self.assertIn("复用结果新建任务", update.heading)
         self.assertIsNone(workflow.current_step())
 
     def test_status_without_run_is_a_warning(self) -> None:
@@ -405,7 +405,7 @@ class DurableSyncRecoveryTests(unittest.TestCase):
             ),
         )
 
-        self.assertIn("派生", update.message)
+        self.assertIn("复用结果新建任务", update.message)
         self.assertNotIn("检查预览", update.message)
 
     def test_start_interruption_before_identity_does_not_query_latest(self) -> None:

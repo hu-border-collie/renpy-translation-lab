@@ -257,7 +257,19 @@ from gui_qt.reports.doctor_report import (
 )
 from gui_qt.reports.readiness_display import doctor_overview, preflight_line
 from gui_qt.reports.translation_preprocessing import summarize_translation_preprocessing
-from .user_copy import BOOTSTRAP_PROGRESS_COPY, DOCTOR_RUN_COPY, READINESS_COPY
+from .user_copy import (
+    BATCH_EXPORT_DIALOG_COPY,
+    BATCH_WRITEBACK_DIALOG_COPY,
+    BOOTSTRAP_PROGRESS_COPY,
+    DIAGNOSTICS_LOG_COPY,
+    DOCTOR_RUN_COPY,
+    READINESS_COPY,
+    RETRY_FOLLOWUP_COPY,
+    REVISION_WRITEBACK_DIALOG_COPY,
+    SETTINGS_SAVE_COPY,
+    SPLIT_DIALOG_COPY,
+    SYNC_ACTION_DIALOG_COPY,
+)
 from gui_qt.appearance.font_helpers import optional_fonts_installed, user_fonts_dir
 from gui_qt.workers.font_worker import FontInstallResult, FontInstallWorker
 
@@ -5301,7 +5313,7 @@ class MainWindow(QMainWindow):
         self.log_view.hide()
 
         layout.addWidget(splitter, 1)
-        self.tab_widget.addTab(tab, "诊断与工具")
+        self.tab_widget.addTab(tab, DIAGNOSTICS_LOG_COPY["tab_title"])
         self._update_diagnostics_log_content_state()
 
     def _scroll_log_views_to_end(self) -> None:
@@ -6959,8 +6971,8 @@ class MainWindow(QMainWindow):
         if next_step is None:
             message_box_information(
                 self,
-                "无法继续补译",
-                "补译流程暂无后续步骤；可查看诊断与工具任务上下文确认状态。",
+                RETRY_FOLLOWUP_COPY["cannot_continue_title"],
+                RETRY_FOLLOWUP_COPY["no_pending_steps"],
             )
             return False
 
@@ -6968,7 +6980,10 @@ class MainWindow(QMainWindow):
         self._show_workbench_log_drawer()
         self._begin_translation_workflow(
             workflow,
-            log_heading=f"正在补译：gemini_translate_batch.py {' '.join(next_step.args)}",
+            log_heading=(
+                f"{RETRY_FOLLOWUP_COPY['log_heading_prefix']}："
+                f"gemini_translate_batch.py {' '.join(next_step.args)}"
+            ),
         )
         return True
 
@@ -12985,13 +13000,10 @@ class MainWindow(QMainWindow):
 
     def _prompt_split_options(self) -> dict[str, int | str] | None:
         dialog = QDialog(self)
-        dialog.setWindowTitle("拆分翻译包")
+        dialog.setWindowTitle(SPLIT_DIALOG_COPY["title"])
         layout = QVBoxLayout(dialog)
 
-        hint = QLabel(
-            "将把当前翻译包拆成多个子包。拆分后 RAG 记忆库为静态快照，"
-            "各子包需分别 submit，不会自动提交。"
-        )
+        hint = QLabel(SPLIT_DIALOG_COPY["hint"])
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -12999,25 +13011,25 @@ class MainWindow(QMainWindow):
         max_chunks_spin = QSpinBox()
         max_chunks_spin.setRange(1, 10_000)
         max_chunks_spin.setValue(600)
-        form.addRow("每包最大块数 (--max-chunks)", max_chunks_spin)
+        form.addRow(SPLIT_DIALOG_COPY["max_chunks_label"], max_chunks_spin)
 
         max_items_spin = QSpinBox()
         max_items_spin.setRange(0, 1_000_000)
         max_items_spin.setValue(0)
-        max_items_spin.setSpecialValueText("不限制")
-        form.addRow("每包最大条目 (--max-items)", max_items_spin)
+        max_items_spin.setSpecialValueText(SPLIT_DIALOG_COPY["unlimited"])
+        form.addRow(SPLIT_DIALOG_COPY["max_items_label"], max_items_spin)
 
         prefix_edit = QLineEdit()
-        prefix_edit.setPlaceholderText("留空则沿用源包显示名")
-        form.addRow("显示名前缀 (--display-name-prefix)", prefix_edit)
+        prefix_edit.setPlaceholderText(SPLIT_DIALOG_COPY["display_prefix_placeholder"])
+        form.addRow(SPLIT_DIALOG_COPY["display_prefix_label"], prefix_edit)
         layout.addLayout(form)
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        cancel_btn = QPushButton("取消")
+        cancel_btn = QPushButton(SPLIT_DIALOG_COPY["cancel"])
         cancel_btn.clicked.connect(dialog.reject)
         buttons.addWidget(cancel_btn)
-        run_btn = QPushButton("开始拆分")
+        run_btn = QPushButton(SPLIT_DIALOG_COPY["confirm"])
         run_btn.setObjectName("primary_btn")
         run_btn.clicked.connect(dialog.accept)
         buttons.addWidget(run_btn)
@@ -13419,12 +13431,16 @@ class MainWindow(QMainWindow):
         if not spec.supports_translation_writeback:
             message_box_information(
                 self,
-                "当前模式不支持",
-                "「重新检查」仅适用于批量翻译。",
+                BATCH_WRITEBACK_DIALOG_COPY["unsupported_title"],
+                BATCH_WRITEBACK_DIALOG_COPY["recheck_unsupported"],
             )
             return
         if not self._writeback_manifest_path:
-            message_box_information(self, "无法重新检查", "没有可检查的任务记录。")
+            message_box_information(
+                self,
+                BATCH_WRITEBACK_DIALOG_COPY["recheck_unavailable_title"],
+                BATCH_WRITEBACK_DIALOG_COPY["recheck_no_manifest"],
+            )
             return
 
         summary = self._current_writeback_summary()
@@ -13434,8 +13450,8 @@ class MainWindow(QMainWindow):
         ):
             message_box_information(
                 self,
-                "无法重新检查",
-                "请先完成翻译并下载结果，再重新检查。",
+                BATCH_WRITEBACK_DIALOG_COPY["recheck_unavailable_title"],
+                BATCH_WRITEBACK_DIALOG_COPY["recheck_not_ready"],
             )
             return
 
@@ -13447,13 +13463,14 @@ class MainWindow(QMainWindow):
         self._set_writeback_summary(
             running_writeback_summary(
                 manifest_path=manifest_path,
-                heading="正在重新检查",
-                message="正在校验翻译结果是否可以写回；完成后这里会更新写回摘要。",
+                heading=BATCH_WRITEBACK_DIALOG_COPY["recheck_running_heading"],
+                message=BATCH_WRITEBACK_DIALOG_COPY["recheck_running_message"],
             )
         )
         args = build_recheck_cli_args(manifest_path)
         self._append_log(
-            f"=== 正在重新检查：gemini_translate_batch.py {' '.join(args)} ===\n"
+            f"=== {BATCH_WRITEBACK_DIALOG_COPY['recheck_log_prefix']}："
+            f"gemini_translate_batch.py {' '.join(args)} ===\n"
         )
         self._start_cli_command("recheck", self.state.get_batch_script_path(), args)
 
@@ -13461,36 +13478,40 @@ class MainWindow(QMainWindow):
         if not work_mode_spec(self._current_work_mode()).supports_translation_writeback:
             message_box_information(
                 self,
-                "当前模式不支持",
-                "「写回翻译」仅适用于批量翻译。",
+                BATCH_WRITEBACK_DIALOG_COPY["unsupported_title"],
+                BATCH_WRITEBACK_DIALOG_COPY["apply_unsupported"],
             )
             return
         if not self._writeback_manifest_path:
-            message_box_information(self, "无法写回", "没有可写回的任务；请先完成结果检查。")
+            message_box_information(
+                self,
+                BATCH_WRITEBACK_DIALOG_COPY["apply_no_manifest_title"],
+                BATCH_WRITEBACK_DIALOG_COPY["apply_no_manifest"],
+            )
             return
 
         summary = self._current_writeback_summary()
         if not summary.can_apply:
             message_box_information(
                 self,
-                "当前不能写回",
-                summary.message or "只有检查结果为可写回时才允许写回。",
+                BATCH_WRITEBACK_DIALOG_COPY["apply_blocked_title"],
+                summary.message or BATCH_WRITEBACK_DIALOG_COPY["apply_blocked_fallback"],
             )
             return
 
         confirm_lines = [
-            "即将把翻译写回游戏脚本。",
-            "写回前请确认已在副本或备份上验证。",
+            BATCH_WRITEBACK_DIALOG_COPY["apply_confirm_intro"],
+            BATCH_WRITEBACK_DIALOG_COPY["apply_confirm_backup"],
             "",
             *summary.facts,
         ]
 
         reply = message_box_question(
             self,
-            "确认写回翻译",
+            BATCH_WRITEBACK_DIALOG_COPY["apply_confirm_title"],
             "\n".join(confirm_lines),
-            yes_text="确认写回",
-            no_text="取消",
+            yes_text=BATCH_WRITEBACK_DIALOG_COPY["apply_confirm_yes"],
+            no_text=BATCH_WRITEBACK_DIALOG_COPY["apply_confirm_no"],
             default="no",
         )
         if reply != "yes":
@@ -13505,7 +13526,8 @@ class MainWindow(QMainWindow):
         self._focus_workbench_status_tab(_BATCH_STAGE_RESULT)
         self._set_writeback_summary(running_writeback_summary(manifest_path=manifest_path))
         self._append_log(
-            f"=== 正在写回：gemini_translate_batch.py apply {manifest_path} ===\n"
+            f"=== {BATCH_WRITEBACK_DIALOG_COPY['apply_log_prefix']}："
+            f"gemini_translate_batch.py apply {manifest_path} ===\n"
         )
         self._start_cli_command(
             "apply",
@@ -13550,7 +13572,7 @@ class MainWindow(QMainWindow):
             package_dir=package_dir,
             pending_files=int(check_summary.get("pending_files") or 0),
             pending_lines=int(check_summary.get("pending_lines") or 0),
-            gate_label=summary.heading or summary.status or "未知",
+            gate_label=summary.heading or summary.status or BATCH_EXPORT_DIALOG_COPY["unknown_gate"],
             files=files,
         )
 
@@ -13558,29 +13580,41 @@ class MainWindow(QMainWindow):
         from engine_adapters.project_config import project_engine
         from gui_qt.user_copy import MV_PROJECT_COPY
         if project_engine(getattr(self, '_context_library_config_snapshot', {}) or {}) == 'rpgmaker_mv':
-            message_box_information(self, '当前模式不支持', MV_PROJECT_COPY['export_unsupported'])
+            message_box_information(
+                self,
+                BATCH_EXPORT_DIALOG_COPY["unsupported_title"],
+                MV_PROJECT_COPY['export_unsupported'],
+            )
             return
         if not work_mode_spec(self._current_work_mode()).supports_translation_writeback:
             message_box_information(
                 self,
-                "当前模式不支持",
-                "导出或写回并导出仅适用于批量翻译。",
+                BATCH_EXPORT_DIALOG_COPY["unsupported_title"],
+                BATCH_EXPORT_DIALOG_COPY["export_unsupported"],
             )
             return
         if not self._writeback_manifest_path:
-            message_box_information(self, "无法导出", "没有可导出的任务；请先完成结果检查。")
+            message_box_information(
+                self,
+                BATCH_EXPORT_DIALOG_COPY["no_manifest_title"],
+                BATCH_EXPORT_DIALOG_COPY["no_manifest"],
+            )
             return
         summary = self._current_writeback_summary()
         if not summary.can_apply:
             message_box_information(
                 self,
-                "当前不能导出",
-                summary.message or "只有检查结果为可写回时才允许写回并导出；仅导出也使用同一门禁。",
+                BATCH_EXPORT_DIALOG_COPY["blocked_title"],
+                summary.message or BATCH_EXPORT_DIALOG_COPY["blocked_fallback"],
             )
             return
         facts = self._export_preview_facts(summary)
         if facts is None:
-            message_box_information(self, "无法读取任务", "manifest 读取失败，请重新检查任务。")
+            message_box_information(
+                self,
+                BATCH_EXPORT_DIALOG_COPY["unreadable_title"],
+                BATCH_EXPORT_DIALOG_COPY["unreadable_manifest"],
+            )
             return
         manifest_snapshot = self._writeback_manifest_path
         dialog = ExportWritebackDialog(self, facts=facts, start_dir=Path(facts.game_root or facts.package_dir))
@@ -13597,24 +13631,21 @@ class MainWindow(QMainWindow):
             )
             return
         if choice.mode == EXPORT_ONLY_MODE:
-            title = "确认仅导出"
-            body = (
-                "即将导出本次实际发生字节变化的完整文件，不修改游戏脚本或翻译进度。\n\n"
-                f"导出目录：{choice.export_root}"
+            title = BATCH_EXPORT_DIALOG_COPY["export_only_confirm_title"]
+            body = BATCH_EXPORT_DIALOG_COPY["export_only_confirm_body"].format(
+                export_root=choice.export_root
             )
         else:
-            title = "确认写回并导出"
-            body = (
-                "即将把翻译写回游戏脚本，并导出同一份渲染结果。\n"
-                "写回前请确认已在副本或备份上验证。\n\n"
-                f"导出目录：{choice.export_root}"
+            title = BATCH_EXPORT_DIALOG_COPY["apply_export_confirm_title"]
+            body = BATCH_EXPORT_DIALOG_COPY["apply_export_confirm_body"].format(
+                export_root=choice.export_root
             )
         reply = message_box_question(
             self,
             title,
             body,
-            yes_text="继续",
-            no_text="取消",
+            yes_text=BATCH_EXPORT_DIALOG_COPY["confirm_yes"],
+            no_text=BATCH_EXPORT_DIALOG_COPY["confirm_no"],
             default="no",
         )
         if reply != "yes":
@@ -13626,7 +13657,7 @@ class MainWindow(QMainWindow):
                 export_root=choice.export_root,
             )
         except ValueError as exc:
-            message_box_information(self, "导出参数无效", str(exc))
+            message_box_information(self, BATCH_EXPORT_DIALOG_COPY["invalid_args_title"], str(exc))
             return
         self._mark_revision_corpus_doctor_report_stale()
         self._active_apply_export_mode = choice.mode
@@ -13638,7 +13669,7 @@ class MainWindow(QMainWindow):
             running_writeback_summary(manifest_path=manifest_snapshot)
         )
         self._append_log(
-            "=== 正在导出/写回：gemini_translate_batch.py "
+            f"=== {BATCH_EXPORT_DIALOG_COPY['log_prefix']}：gemini_translate_batch.py "
             + " ".join(args)
             + " ===\n"
         )
@@ -13651,19 +13682,27 @@ class MainWindow(QMainWindow):
     def _on_derive_durable_sync(self) -> None:
         """Derive a new durable run from a terminal run with reusable results."""
         if self._current_work_mode() != WorkMode.SYNC_TRANSLATION:
-            message_box_information(self, "当前模式不支持", "请先切换到同步翻译。")
+            message_box_information(
+                self,
+                SYNC_ACTION_DIALOG_COPY["unsupported_title"],
+                SYNC_ACTION_DIALOG_COPY["switch_to_sync"],
+            )
             return
         page = getattr(self, "sync_translation_page", None)
         run_id = page.run_id() if page is not None else ""
         if not run_id or page is None or not page.current_run_can_derive():
             message_box_information(
                 self,
-                "没有可派生的运行",
-                "当前没有包含可复用结果的耐久同步运行。",
+                SYNC_ACTION_DIALOG_COPY["derive_unavailable_title"],
+                SYNC_ACTION_DIALOG_COPY["derive_unavailable_body"],
             )
             return
         if self._task_running or self._cli_runner_is_active():
-            message_box_information(self, "任务运行中", "请先停止或等待当前任务结束。")
+            message_box_information(
+                self,
+                SYNC_ACTION_DIALOG_COPY["running_title"],
+                SYNC_ACTION_DIALOG_COPY["stop_or_wait"],
+            )
             return
 
         options = self._prompt_derive_options(
@@ -13678,7 +13717,7 @@ class MainWindow(QMainWindow):
         workflow = SyncTranslationWorkflow.derive_run(run_id, **options)
         self._begin_translation_workflow(
             workflow,
-            log_heading=f"正在派生新的同步运行：{run_id}",
+            log_heading=SYNC_ACTION_DIALOG_COPY["derive_log_heading"].format(run_id=run_id),
             status_tab=_BATCH_STAGE_EXECUTE,
         )
 
@@ -13743,14 +13782,18 @@ class MainWindow(QMainWindow):
 
     def _on_apply_sync_translation(self) -> None:
         if self._current_work_mode() != WorkMode.SYNC_TRANSLATION:
-            message_box_information(self, "当前模式不支持", "请先切换到同步翻译。")
+            message_box_information(
+                self,
+                SYNC_ACTION_DIALOG_COPY["unsupported_title"],
+                SYNC_ACTION_DIALOG_COPY["switch_to_sync"],
+            )
             return
         run_id = self.sync_translation_page.preview_run_id()
         if not run_id:
             message_box_information(
                 self,
-                "无法写回",
-                "请先完成耐久同步运行并通过检查，生成绑定预览。",
+                SYNC_ACTION_DIALOG_COPY["apply_unavailable_title"],
+                SYNC_ACTION_DIALOG_COPY["apply_unavailable_body"],
             )
             return
 
@@ -13759,13 +13802,17 @@ class MainWindow(QMainWindow):
             title = yes_text = DURABLE_SYNC_RUN_COPY["rag_recovery_button"]
             question = f"{DURABLE_SYNC_RUN_COPY['rag_recovery_confirm']}\n\n运行 ID：{run_id}"
         else:
-            title, yes_text = "确认写回同步翻译", "确认写回"
-            question = (
-                "即将重新校验源快照、检查绑定与预览制品，然后修改项目脚本。\n\n"
-                f"运行 ID：{run_id}\n\n"
-                "如果脚本、结果或检查制品在预览后发生变化，写回会自动拒绝。是否继续？"
-            )
-        reply = message_box_question(self, title, question, yes_text=yes_text, no_text="取消", default="no")
+            title = SYNC_ACTION_DIALOG_COPY["apply_confirm_title"]
+            yes_text = SYNC_ACTION_DIALOG_COPY["apply_confirm_yes"]
+            question = SYNC_ACTION_DIALOG_COPY["apply_confirm_body"].format(run_id=run_id)
+        reply = message_box_question(
+            self,
+            title,
+            question,
+            yes_text=yes_text,
+            no_text=SYNC_ACTION_DIALOG_COPY["apply_confirm_no"],
+            default="no",
+        )
         if reply != "yes":
             return
 
@@ -13778,7 +13825,7 @@ class MainWindow(QMainWindow):
             workflow,
             log_heading=(
                 DURABLE_SYNC_RUN_COPY["rag_recovery_running"]
-                if history_recovery else "正在写回同步翻译预览"
+                if history_recovery else SYNC_ACTION_DIALOG_COPY["apply_log_heading"]
             ),
             status_tab=_BATCH_STAGE_EXECUTE,
         )
@@ -13786,16 +13833,24 @@ class MainWindow(QMainWindow):
     def _on_resume_durable_sync(self) -> None:
         """Query the latest durable run and resume or check it when appropriate."""
         if self._current_work_mode() != WorkMode.SYNC_TRANSLATION:
-            message_box_information(self, "当前模式不支持", "请先切换到同步翻译。")
+            message_box_information(
+                self,
+                SYNC_ACTION_DIALOG_COPY["unsupported_title"],
+                SYNC_ACTION_DIALOG_COPY["switch_to_sync"],
+            )
             return
         if self._task_running or self._cli_runner_is_active():
-            message_box_information(self, "任务运行中", "请先停止或等待当前任务结束。")
+            message_box_information(
+                self,
+                SYNC_ACTION_DIALOG_COPY["running_title"],
+                SYNC_ACTION_DIALOG_COPY["stop_or_wait"],
+            )
             return
         if not self.state.get_game_root():
             message_box_information(
                 self,
-                "请先选择项目",
-                "请先选择游戏的 work 目录。",
+                SYNC_ACTION_DIALOG_COPY["resume_no_project_title"],
+                SYNC_ACTION_DIALOG_COPY["resume_no_project_body"],
             )
             return
         if not self._confirm_unsaved_config_before_workflow():
@@ -13806,16 +13861,15 @@ class MainWindow(QMainWindow):
         ):
             message_box_information(
                 self,
-                "请先运行环境检查",
-                "继续耐久同步任务会重新校验项目与源文件；"
-                "请先完成环境检查并处理阻塞项。",
+                SYNC_ACTION_DIALOG_COPY["resume_requires_doctor_title"],
+                SYNC_ACTION_DIALOG_COPY["resume_requires_doctor_body"],
             )
             return
         if self._litellm_install_blocks_mode(WorkMode.SYNC_TRANSLATION):
             message_box_information(
                 self,
-                "LiteLLM 正在安装",
-                "请等待 LiteLLM 后台安装完成后再继续同步任务。",
+                SYNC_ACTION_DIALOG_COPY["resume_blocked_by_litellm_title"],
+                SYNC_ACTION_DIALOG_COPY["resume_blocked_by_litellm_body"],
             )
             return
 
@@ -13824,40 +13878,42 @@ class MainWindow(QMainWindow):
         workflow = SyncTranslationWorkflow.resume_latest()
         self._begin_translation_workflow(
             workflow,
-            log_heading="正在查询 / 继续耐久同步任务",
+            log_heading=SYNC_ACTION_DIALOG_COPY["resume_log_heading"],
             status_tab=_BATCH_STAGE_EXECUTE,
         )
 
     def _on_cancel_durable_sync(self) -> None:
         """Explicitly cancel a non-terminal durable run (never implicit on stop)."""
         if self._current_work_mode() != WorkMode.SYNC_TRANSLATION:
-            message_box_information(self, "当前模式不支持", "请先切换到同步翻译。")
+            message_box_information(
+                self,
+                SYNC_ACTION_DIALOG_COPY["unsupported_title"],
+                SYNC_ACTION_DIALOG_COPY["switch_to_sync"],
+            )
             return
         page = getattr(self, "sync_translation_page", None)
         run_id = page.run_id() if page is not None else ""
         if not run_id or page.current_run_is_terminal():
             message_box_information(
                 self,
-                "没有可取消的任务",
-                "当前没有正在运行的耐久同步任务，或任务已经结束。",
+                SYNC_ACTION_DIALOG_COPY["cancel_unavailable_title"],
+                SYNC_ACTION_DIALOG_COPY["cancel_unavailable_body"],
             )
             return
         if self._task_running or self._cli_runner_is_active():
             message_box_information(
                 self,
-                "请先停止本机任务",
-                "取消运行不会中断本机进程；请先点击「停止」，再执行「取消任务」。",
+                SYNC_ACTION_DIALOG_COPY["cancel_requires_stop_title"],
+                SYNC_ACTION_DIALOG_COPY["cancel_requires_stop_body"],
             )
             return
 
         reply = message_box_question(
             self,
-            "确认取消同步任务",
-            f"将请求执行器停止后续调度，运行 ID：{run_id}。\n\n"
-            "已经完成的结果仍会保留；取消不会回滚已写回内容，"
-            "也不会自动重试结果未知（outcome_unknown）的请求。是否继续？",
-            yes_text="确认取消",
-            no_text="返回",
+            SYNC_ACTION_DIALOG_COPY["cancel_confirm_title"],
+            SYNC_ACTION_DIALOG_COPY["cancel_confirm_body"].format(run_id=run_id),
+            yes_text=SYNC_ACTION_DIALOG_COPY["cancel_confirm_yes"],
+            no_text=SYNC_ACTION_DIALOG_COPY["cancel_confirm_no"],
             default="no",
         )
         if reply != "yes":
@@ -13868,7 +13924,7 @@ class MainWindow(QMainWindow):
         workflow = SyncTranslationWorkflow.cancel_run(run_id)
         self._begin_translation_workflow(
             workflow,
-            log_heading="正在取消同步任务",
+            log_heading=SYNC_ACTION_DIALOG_COPY["cancel_log_heading"],
             status_tab=_BATCH_STAGE_EXECUTE,
         )
 
@@ -13877,8 +13933,8 @@ class MainWindow(QMainWindow):
         if not self._uses_revision_writeback(spec.mode):
             message_box_information(
                 self,
-                "当前模式不支持",
-                "「写回订正」仅适用于订正相关模式。",
+                REVISION_WRITEBACK_DIALOG_COPY["unsupported_title"],
+                REVISION_WRITEBACK_DIALOG_COPY["unsupported_body"],
             )
             return
 
@@ -13886,23 +13942,23 @@ class MainWindow(QMainWindow):
         if not summary.can_apply:
             message_box_information(
                 self,
-                "当前不能写回订正",
-                summary.message or "请先完成订正预览并确认有可写回项。",
+                REVISION_WRITEBACK_DIALOG_COPY["blocked_title"],
+                summary.message or REVISION_WRITEBACK_DIALOG_COPY["blocked_fallback"],
             )
             return
 
         confirm_lines = [
-            "即将把订正写回游戏脚本。",
-            "订正会修改现有译文行；写回前请确认已在副本或备份上验证。",
+            REVISION_WRITEBACK_DIALOG_COPY["confirm_intro"],
+            REVISION_WRITEBACK_DIALOG_COPY["confirm_backup"],
             "",
             *summary.facts,
         ]
         reply = message_box_question(
             self,
-            "确认写回订正",
+            REVISION_WRITEBACK_DIALOG_COPY["confirm_title"],
             "\n".join(confirm_lines),
-            yes_text="确认写回",
-            no_text="取消",
+            yes_text=REVISION_WRITEBACK_DIALOG_COPY["confirm_yes"],
+            no_text=REVISION_WRITEBACK_DIALOG_COPY["confirm_no"],
             default="no",
         )
         if reply != "yes":
@@ -13910,7 +13966,11 @@ class MainWindow(QMainWindow):
 
         manifest_path = summary.manifest_path or self._writeback_manifest_path
         if not manifest_path:
-            message_box_information(self, "无法写回订正", "没有可写回的订正任务记录。")
+            message_box_information(
+                self,
+                REVISION_WRITEBACK_DIALOG_COPY["no_manifest_title"],
+                REVISION_WRITEBACK_DIALOG_COPY["no_manifest"],
+            )
             return
 
         self._mark_revision_corpus_doctor_report_stale()
@@ -13922,14 +13982,16 @@ class MainWindow(QMainWindow):
         self._set_writeback_summary(
             running_writeback_summary(
                 manifest_path=manifest_path,
-                heading="正在写回订正",
-                message="正在写回订正；完成后这里会显示写回摘要。",
+                heading=REVISION_WRITEBACK_DIALOG_COPY["running_heading"],
+                message=REVISION_WRITEBACK_DIALOG_COPY["running_message"],
             )
         )
         args = machine_output_args(["apply-revisions", manifest_path])
         command_label = f"gemini_translate_batch.py {' '.join(args)}"
 
-        self._append_log(f"=== 正在写回订正：{command_label} ===\n")
+        self._append_log(
+            f"=== {REVISION_WRITEBACK_DIALOG_COPY['log_prefix']}：{command_label} ===\n"
+        )
         self._start_cli_command(
             "apply_revision",
             self.state.get_batch_script_path(),
@@ -16361,19 +16423,19 @@ class MainWindow(QMainWindow):
                 if result.block_warning:
                     message_box_warning(
                         self,
-                        result.block_title or "无法保存",
+                        result.block_title or SETTINGS_SAVE_COPY["save_blocked_title"],
                         result.block_message or "",
                     )
                 else:
                     message_box_information(
                         self,
-                        result.block_title or "无法保存",
+                        result.block_title or SETTINGS_SAVE_COPY["save_blocked_title"],
                         result.block_message or "",
                     )
                 return False
             if result.advanced_errors:
                 self._show_advanced_setting_errors(result.advanced_errors)
-                self._show_settings_status("高级设置有无效字段，未保存。", 6000)
+                self._show_settings_status(SETTINGS_SAVE_COPY["advanced_invalid_status"], 6000)
                 return False
             self._clear_advanced_setting_errors()
             from foundation.project_context_settings import save_project_context_settings
@@ -16392,7 +16454,7 @@ class MainWindow(QMainWindow):
                     self.state.save_translator_config(original_config)
                 except Exception as rollback_exc:
                     self._append_log(
-                        f"全局设置回滚失败，请检查 translator_config.json：{rollback_exc}"
+                        SETTINGS_SAVE_COPY["rollback_failed_log"].format(error=rollback_exc)
                     )
                 raise
             self._context_library_config_snapshot = copy.deepcopy(config)
@@ -16402,11 +16464,13 @@ class MainWindow(QMainWindow):
             )
             self._sync_readiness_display()
             self._append_log(
-                f"当前项目上下文开关已保存：{project_settings_path}"
+                SETTINGS_SAVE_COPY["project_context_saved_log"].format(
+                    path=project_settings_path
+                )
             )
             if not self._sync_state_game_root_from_settings(config.get("game_root")):
-                self._show_settings_status("设置已保存，但同步项目目录到工作台失败。", 6000)
-                self._append_log("设置已保存，但同步项目目录到工作台失败。")
+                self._show_settings_status(SETTINGS_SAVE_COPY["sync_game_root_partial_status"], 6000)
+                self._append_log(SETTINGS_SAVE_COPY["sync_game_root_partial_status"])
                 snapshot_fn = getattr(self, "_current_config_ui_snapshot", None)
                 if callable(snapshot_fn):
                     self._sync_settings_dirty_baseline(snapshot_fn())
@@ -16417,19 +16481,18 @@ class MainWindow(QMainWindow):
                 return True
             if work_mode_spec(self._current_work_mode()).is_bootstrap:
                 self._apply_work_mode_ui(refresh_manifest_writeback=False)
-            self._append_log(
-                "设置已成功保存（全局项 → translator_config.json；"
-                "RAG/原文索引/项目分析开关 → 当前项目 project_context_settings.json）。"
-            )
+            self._append_log(SETTINGS_SAVE_COPY["saved_log"])
             try:
                 self._load_config_to_ui(refresh_task_gates=False)
             except Exception as refresh_exc:
-                self._append_log(f"保存后刷新模型列表失败：{refresh_exc}")
+                self._append_log(
+                    SETTINGS_SAVE_COPY["model_refresh_failed_log"].format(error=refresh_exc)
+                )
             try:
-                ToastNotification.show_toast(self, "设置已成功保存")
+                ToastNotification.show_toast(self, SETTINGS_SAVE_COPY["saved_toast"])
             except Exception as exc:
-                self._append_log(f"提示通知显示失败：{exc}")
-                self.statusBar().showMessage("设置已成功保存", 3000)
+                self._append_log(SETTINGS_SAVE_COPY["toast_failed_log"].format(error=exc))
+                self.statusBar().showMessage(SETTINGS_SAVE_COPY["saved_toast"], 3000)
             snapshot_fn = getattr(self, "_current_config_ui_snapshot", None)
             if callable(snapshot_fn):
                 self._sync_settings_dirty_baseline(snapshot_fn())
@@ -16439,13 +16502,17 @@ class MainWindow(QMainWindow):
                 )
             return True
         except Exception as exc:
-            message_box_warning(self, "保存设置失败", str(exc))
-            self._append_log(f"保存设置失败：{exc}")
+            message_box_warning(self, SETTINGS_SAVE_COPY["save_failed_title"], str(exc))
+            self._append_log(SETTINGS_SAVE_COPY["save_failed_log"].format(error=exc))
             return False
 
     def _on_save_config(self) -> bool:
         if not self.state.get_game_root():
-            message_box_information(self, "未选择项目", "请先选择游戏的 work 目录。")
+            message_box_information(
+                self,
+                SETTINGS_SAVE_COPY["no_project_title"],
+                SETTINGS_SAVE_COPY["no_project_body"],
+            )
             return False
         if self._settings_lazy_ready():
             self._ensure_settings_pages_for_config()
@@ -16459,8 +16526,8 @@ class MainWindow(QMainWindow):
         try:
             new_root, _adjusted = self.state.normalize_game_root(value)
         except (TypeError, ValueError) as exc:
-            message_box_warning(self, "同步项目目录失败", str(exc))
-            self._append_log(f"同步设置页 game_root 到当前窗口状态失败: {exc}")
+            message_box_warning(self, SETTINGS_SAVE_COPY["sync_game_root_failed_title"], str(exc))
+            self._append_log(SETTINGS_SAVE_COPY["sync_game_root_failed_log"].format(error=exc))
             return False
 
         current_root = self.state.get_game_root()

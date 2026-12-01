@@ -1,9 +1,25 @@
 """Shared Chinese labels and copy helpers for GUI summaries.
 
-用户可见文案术语规则（#299）：
+用户可见文案术语规则（#299、#584）：
 - 概念优先使用中文：术语表（glossary）、分块（chunk）、词条（unit）、写回（apply）。
-- 文件名、配置键、CLI 标识符保留原文：``glossary.json``、``chunk_size``、``unit``。
+- 文件名、配置键、CLI 标识符保留原文：``glossary.json``、``manifest.json``、``chunk_size``、``unit``。
 - 通用技术词允许保留：token、API Key、Provider、model、LiteLLM、Ren'Py。
+
+规范术语对照表（用户可见名 ↔ 内部名 / CLI）：
+- **执行方式**
+  - **批量翻译**（``batch`` / ``Gemini Batch``）：提交至云端批量队列，完成后下载、检查并写回；切换标签中可简称「批量」；仅说明特定云端服务能力时标注 ``Gemini Batch``。
+  - **同步翻译**（``sync`` / ``sync-*`` 耐久命令）：本机即时调用模型并持久化进度、支持中断恢复；切换标签中可简称「同步」；界面与用户提示统一写「同步翻译」或「同步任务」，不混用「耐久 Sync」「耐久同步翻译」「耐久同步运行」（仅技术文档或对比旧版 ``gemini_translate.py`` 时注明“耐久”）。
+- **核心产物与页面入口**
+  - **翻译包**（batch package 目录）：单次批量任务的目录产物。
+  - **任务记录**（``manifest.json``）：记录任务状态、检查与写回门禁的元数据文件；路径行统一写「任务记录：…」；文件名与 CLI 参数保留 ``manifest.json``。
+  - **复用结果新建任务**（``sync-derive``）：从已有同步运行中复用已通过校验的成功结果创建新任务，不修改原运行记录；禁止向用户直出「派生新运行」。
+  - **诊断与运行日志**（``diagnostics`` 页）：现行入口名称，禁止再写旧名「诊断与工具」。
+- **四个近义修改概念（严格区分边界，不得混用）**
+  - **订正**（``revision``）：对已有译文执行整体审校与改写，生成订正预览后独立写回（支持批量与同步两种执行方式）。
+  - **润色提案**（``revision_proposal``）：订正流程中导出语料供外部或模型审阅后导入的候选修改清单；由用户逐条勾选确认后再进入预览与写回。
+  - **修补**（``repair``）：针对已有译文或检查报告中的结构、占位符、语法等局部问题执行定点修复（CLI ``repair``，当前仅支持 Ren'Py）。
+  - **补译**（``retry``）：针对批量翻译包中失败或缺失的词条生成子翻译包（补译包）重译，检查通过后合并回父翻译包（``build-retry`` → ``merge-retry``）。
+- **禁止向用户直出内部实现术语**：``schema 1``、``typed JSON path``、``approved 行``、``派生新运行``、``outcome_unknown``（用户提示统一写「结果未知」，仅 CLI/技术文档保留英文标识）。
 """
 from __future__ import annotations
 
@@ -159,16 +175,16 @@ MV_PROJECT_COPY = {
     'source_label': 'MV 原始源目录',
     'source_description': '可信原始内容根目录（含 data / js）；须与项目列表中的目标副本分离且不互相嵌套。',
     'window_label': 'MV 支持窗口文件',
-    'window_description': '经审计的 schema 1 核心／插件摘要文件；另需导入当前覆盖审阅，原生验收仍单列。',
+    'window_description': '已审计的核心／插件兼容性摘要文件（兼容版本）；另需导入当前覆盖审阅，原生验收仍单列。',
     'occurrence_scope_label': 'MV 精确位置范围文件（可选）',
-    'occurrence_scope_description': 'schema 1 独立位置清单，绑定原始文件与原文字串摘要；只缩小请求范围，仍审计完整材料。留空沿用文件筛选。',
+    'occurrence_scope_description': '独立位置清单文件（兼容版本），绑定原始文件与原文字串摘要；只缩小请求范围，仍审计完整材料。留空沿用文件筛选。',
     'display_fields_label': 'MV 附加显示字段（可选）',
     'display_fields_description': '留空仅处理叙事。逐行填写 system_terms（System.json 固定术语白名单）、map_display_name（地图顶层 displayName）；精确位置文件可进一步缩小。改动后须重新审阅与建计划。',
     'display_fields_invalid': 'MV 附加显示字段只能填写不重复的 system_terms、map_display_name。',
     'history_label': 'MV 已审阅双语历史文件（可选）',
-    'history_description': '带 typed JSON path、源文件／支持窗口摘要及真实审阅者的 MV JSONL；仅 approved 行可入库。目标中文和 UI／图片初稿不会自动成为历史语料。',
-    'unsupported': 'MV 支持 Gemini Batch、耐久 Sync、同步关键词与原文／已审阅历史预建；外部工作包、订正、Story Memory 和项目分析暂未支持。',
-    'scope_ready': 'MV 当前已审阅文本范围可使用 Gemini Batch 或耐久 Sync；真实游戏原生验收仍待完成。',
+    'history_description': '包含精确 JSON 路径、源文件／支持窗口摘要及真实审阅者的 MV JSONL 文件；仅已批准的记录可入库。目标中文和 UI／图片初稿不会自动成为历史语料。',
+    'unsupported': 'MV 支持批量翻译（Gemini Batch）、同步翻译、同步关键词与原文／已审阅历史预建；外部工作包、订正、Story Memory 和项目分析暂未支持。',
+    'scope_ready': 'MV 当前已审阅文本范围可使用批量翻译（Gemini Batch）或同步翻译；真实游戏原生验收仍待完成。',
     'export_unsupported': 'MV Batch 写入已绑定的独立目标副本；另目录导出仅支持 Ren\'Py。',
     'repair_unsupported': 'MV Batch 请使用「生成补译包 → 合并补译 → 重新检查」处理失败项。同步修补仅支持 Ren\'Py。',
     'scope_empty': 'MV 当前已审阅文本范围没有待译条目；全游戏覆盖与原生验收仍单列。',
@@ -229,6 +245,8 @@ QUALITY_REPORT_EXPORT_TITLE = "导出质量体检报告"
 QUALITY_REPORT_EXPORT_SUCCESS = "质量体检报告已导出。"
 
 DIAGNOSTICS_LOG_COPY = {
+    "tab_title": "诊断与运行日志",
+    "manifest_read_failed": "无法读取任务记录，请先在诊断与运行日志刷新上下文。",
     "show_action": "显示运行日志",
     "hide_action": "隐藏运行日志",
     "section_label": "原始命令输出",
@@ -311,14 +329,14 @@ VERSION_ASSET_COPY = {
 }
 
 DURABLE_SYNC_COPY = {
-    "start": "耐久同步翻译·开始",
-    "resume": "耐久同步翻译·继续",
-    "resume_frozen": "耐久同步翻译·从已保存的计划继续",
-    "status": "耐久同步翻译·状态",
-    "cancel": "耐久同步翻译·取消",
-    "derive": "耐久同步翻译·派生新运行",
-    "check": "耐久同步翻译·检查并生成差异预览",
-    "apply": "耐久同步翻译·写回已检查预览",
+    "start": "同步翻译·开始",
+    "resume": "同步翻译·继续",
+    "resume_frozen": "同步翻译·从已保存的计划继续",
+    "status": "同步翻译·状态",
+    "cancel": "同步翻译·取消",
+    "derive": "同步翻译·复用结果新建任务",
+    "check": "同步翻译·检查并生成差异预览",
+    "apply": "同步翻译·写回已检查预览",
 }
 
 TRANSLATION_PLAN_COPY = {
@@ -1893,7 +1911,7 @@ DURABLE_SYNC_RUN_COPY = {
     "next_action_labels": {
         "resume": "继续运行",
         "check": "生成检查预览",
-        "derive": "派生新运行",
+        "derive": "复用结果新建任务",
         "wait_cancel": "等待取消完成",
     },
     "outcome_unknown_fact": "结果未知请求（可能已计费，重试需显式确认）",
@@ -1914,7 +1932,7 @@ DURABLE_SYNC_RUN_COPY = {
         "这次运行已经结束；点击「继续 / 查看最新任务」可生成检查预览。"
     ),
     "recover_located_derive_message": (
-        "这次运行存在未解决或结果未知项；如需继续，请使用「派生新运行」"
+        "这次运行存在未解决或结果未知项；如需继续，请使用「复用结果新建任务」"
         "（默认排除结果未知条目，不重复调用）。"
     ),
     "worker_stopped_message": (
@@ -1928,8 +1946,8 @@ DURABLE_SYNC_RUN_COPY = {
     "query_retry_confirm": "确认重发",
     "query_retry_heading": "正在继续准备同步计划",
     "query_retry_continue": "正在复用已保存的查询向量，并重发已确认的请求。",
-    "query_retry_command": "耐久同步翻译·确认重发结果未知的检索请求",
-    "query_fresh_start_command": "耐久同步翻译·使用新令牌重新建计划",
+    "query_retry_command": "同步翻译·确认重发结果未知的检索请求",
+    "query_fresh_start_command": "同步翻译·使用新令牌重新建计划",
     "query_preparation_fact": "检索查询已保存 {saved} 条，复用 {reused} 条，本次新取 {new} 条",
     "log_hint_fact": "原始输出已保留在诊断与运行日志中",
     "error_fallback": "同步命令执行失败（{code}），请查看诊断与运行日志。",
@@ -1945,7 +1963,7 @@ DURABLE_SYNC_RUN_COPY = {
         "SYNC_PLAN_QUERY_INVALID_RESPONSE": "检索响应已保存，但向量或用量校验失败。若确需再次调用供应商，请从诊断命令使用新令牌重新建计划。",
         "SYNC_PLAN_QUERY_FAILED": "检索查询失败，已保存的向量仍可复用。修复问题后重新点击「开始」。",
         "SYNC_RAG_RETRY_CONFIRMATION_STALE": "历史库重试确认已失效。请重新点击「继续更新历史库」查看当前状态。",
-        "SYNC_RAG_RETRY_REQUIRES_RUN": "历史库重试确认仅适用于原 Ren’Py 耐久同步运行。",
+        "SYNC_RAG_RETRY_REQUIRES_RUN": "历史库重试确认仅适用于原 Ren’Py 同步翻译运行。",
         "SYNC_RUN_ID_FILE_FAILED": "未能写入同步运行 ID 文件，任务尚未执行。请查看诊断日志后重试。",
         "SYNC_RUN_FRESHNESS_MISMATCH": (
             "项目、源文件或配置已变化，不能继续复用该运行；请重新启动同步翻译。"
@@ -1956,7 +1974,7 @@ DURABLE_SYNC_RUN_COPY = {
     },
     "no_run_heading": "没有可继续的同步任务",
     "failed_heading": "同步任务失败",
-    "run_failed_message": "运行已失败；请查看诊断日志与公开制品，修正后可派生新运行。",
+    "run_failed_message": "运行已失败；请查看诊断与运行日志及公开制品，修正后可复用结果新建任务。",
     "started": "同步任务已启动",
     "resumed": "同步任务已恢复",
     "terminal_heading": "同步执行已完成",
@@ -1970,10 +1988,10 @@ DURABLE_SYNC_RUN_COPY = {
     "recover_message": "将从已持久化的进度继续，不会重发已提交的请求。",
     "completed_heading": "同步任务已完成",
     "completed_message": "运行已结束；点击「继续 / 查看最新任务」可生成检查预览。",
-    "derive_heading": "同步任务已结束，可派生新运行",
+    "derive_heading": "同步任务已结束，可复用结果新建任务",
     "derive_message": (
-        "该运行存在未解决项或未知结果，默认不能直接继续；"
-        "请确认重复调用/计费风险，或在排除 unknown 条目后派生新运行。"
+        "该运行存在未解决项或结果未知项，默认不能直接继续；"
+        "请确认重复调用/计费风险，或在排除结果未知条目后复用结果新建任务。"
     ),
     "pending_heading": "同步任务仍在运行",
     "pending_message": "可稍后查询最新状态；关闭本机进程不会取消该运行。",
@@ -1983,22 +2001,22 @@ DURABLE_SYNC_RUN_COPY = {
         "运行在取消生效前已经结束；已完成的结果仍保留，可继续生成检查预览。"
     ),
     "cancel_unknown_message": "取消请求已发送；请稍后查询最新状态确认结果。",
-    "derive_button": "派生新运行",
-    "derive_button_tooltip": "基于该运行已成功且仍通过校验的结果创建新的同步运行。",
-    "derive_confirm_title": "派生新的同步运行",
+    "derive_button": "复用结果新建任务",
+    "derive_button_tooltip": "基于该运行已成功且仍通过校验的结果创建新的同步任务（原运行记录不会被修改）。",
+    "derive_confirm_title": "复用结果新建同步任务",
     "derive_confirm_body": (
-        "将从运行 {run_id} 已成功且仍通过校验的结果继续，创建新的同步运行；"
+        "将复用运行 {run_id} 中已成功且仍通过校验的结果，创建新的同步任务；"
         "原运行记录不会被修改。是否继续？"
     ),
-    "derive_unknown_title": "选择派生方式",
+    "derive_unknown_title": "选择结果未知条目的处理方式",
     "derive_unknown_body": (
         "运行 {run_id} 存在 {count} 个结果未知请求。"
         "它们是否已被服务端执行无法确定，重试可能导致重复调用与计费。"
     ),
     "derive_exclude_option": "排除结果未知条目（不重复调用，推荐）",
     "derive_retry_option": "重试结果未知条目（确认可能重复调用/计费）",
-    "derive_dialog_hint": "派生只会复用已确认成功、且仍通过校验的结果。",
-    "derived_heading": "已派生新的同步运行",
+    "derive_dialog_hint": "新建任务只会复用已确认成功、且仍通过校验的结果。",
+    "derived_heading": "已创建新的同步任务",
     "derived_message": "新运行已结束；正在离线生成检查预览。",
     "check_ready_heading": "检查通过，已生成可写回预览",
     "check_ready_message": (
@@ -2265,4 +2283,252 @@ MODEL_MIGRATION_COPY = {
         "回滚命令（{shell}）\n{command}"
     ),
     "refresh_failed": "配置已迁移，请点击「重新加载」刷新界面。",
+}
+
+TRANSLATION_WORKFLOW_STEP_COPY = {
+    "build": ("正在准备翻译内容", "正在扫描待翻译文本并准备待提交内容。"),
+    "submit": ("正在提交翻译任务", "正在上传请求文件并创建云端批量任务。"),
+    "resume-submit": ("正在继续提交翻译任务", "正在使用已上传的请求创建云端批量任务。"),
+    "inspect": ("正在读取批量任务", "正在读取 CLI 给出的下一步。"),
+    "recover-submit": ("正在恢复提交状态", "正在从提交日志恢复远端批量任务信息。"),
+    "status": ("正在刷新任务状态", "正在查询云端任务处理状态。"),
+    "download": ("正在获取翻译结果", "任务已完成，正在下载结果文件。"),
+    "check": ("正在检查翻译结果", "正在校验结果是否可以进入写回前预览。"),
+    "merge-retry": ("正在合并补译结果", "正在把补译结果合并回父翻译包。"),
+    "check-parent": ("正在重新检查父任务", "补译结果已合并，正在重新校验父翻译包。"),
+}
+
+TRANSLATION_WORKFLOW_COPY = {
+    "anomaly_heading": "翻译流程状态异常",
+    "anomaly_message": "没有正在等待完成的步骤。",
+    "failed_heading": "翻译流程中断",
+    "step_failed_fallback": "{step_heading}没有正常完成，请查看下方原始输出。",
+    "max_cost_blocked_message": (
+        "提交被成本上限拦截。请在高级设置中提高「提交成本上限」，"
+        "或先拆分任务包以降低单次提交成本。"
+    ),
+    "max_cost_blocked_fact": "建议：检查高级设置中的提交成本上限，或先运行 split 拆包。",
+    "uncertain_submit_fact": (
+        "建议：在诊断与运行日志运行 recover-submit，或按提示使用 --resume / --force。"
+    ),
+    "quota_blocked_message": (
+        "提交云端任务时命中配额或资源限制。当前批量包可能过大，"
+        "建议先运行拆包，把当前任务拆成小包后再继续提交。"
+    ),
+    "quota_blocked_fact": "建议：先运行 split 拆包，再继续最新任务。",
+    "split_command_fact": "拆包命令：{command}",
+    "no_work_heading": "没有待翻译内容",
+    "no_work_message": "当前项目没有需要翻译的待译文本。",
+    "build_failed_heading": "无法完成翻译任务准备",
+    "build_failed_message": "翻译任务准备未完成，请查看诊断与运行日志。",
+    "query_succeeded_heading": "云端任务已完成",
+    "query_succeeded_message": "查询结果：云端批量任务已完成。请点击「继续翻译」执行后续步骤。",
+    "terminal_failed_heading": "批量任务没有成功完成",
+    "terminal_failed_message": "当前状态为 {state_label}，请查看原始输出后重试或重新生成任务。",
+    "waiting_heading": "批量任务仍在处理",
+    "waiting_message": "稍后可以继续刷新最新任务状态；任务成功后再下载并检查结果。",
+    "unknown_state": "未知",
+    "check_result_fact": "检查结果：{label}",
+    "check_warnings_heading": "翻译结果可写回，但有质量报警",
+    "check_warnings_message": (
+        "检查结果为可写回，但发现需要人工关注的质量问题。"
+        "可先写回，再按规则、文件或严重程度筛选报警并处理。"
+    ),
+    "check_ready_heading": "翻译结果检查通过",
+    "check_ready_message": "检查结果为可写回，可以进入写回前确认。",
+    "check_blocked_retry_heading": "补译结果仍需处理",
+    "check_blocked_heading": "翻译结果需要处理",
+    "check_blocked_message": (
+        "检查结果为 {check_label}，普通流程不应写回；"
+        "请先查看问题并重试或修复。"
+    ),
+    "check_blocked_retry_message": (
+        "补译包检查结果为 {check_label}，暂不能合并回父任务；"
+        "请先查看问题清单，必要时继续补译或人工处理。"
+    ),
+    "done_heading": "翻译流程完成",
+    "done_message": "当前翻译任务流程已完成。",
+}
+
+SYNC_TRANSLATION_STEP_COPY = {
+    "sync-start": (
+        "正在启动同步翻译",
+        "正在构建冻结翻译计划并创建可恢复的同步运行。",
+    ),
+    "sync-status": (
+        "正在查询同步任务状态",
+        "正在读取同步任务的进度与下一步动作，不会调用模型。",
+    ),
+    "sync-resume": (
+        "正在继续同步翻译",
+        "正在从已持久化的进度恢复；已提交的请求不会重复发送。",
+    ),
+    "sync-cancel": (
+        "正在取消同步任务",
+        "正在请求停止后续调度；已经成功的结果仍会保留在运行记录中。",
+    ),
+    "sync-derive": (
+        "正在复用结果新建同步任务",
+        "正在基于已有成功结果创建可继续的新任务。",
+    ),
+    "check": (
+        "正在检查同步翻译结果",
+        "正在离线检查翻译结果或确认待恢复的历史库更新。",
+    ),
+    "apply": (
+        "正在写回同步翻译预览",
+        "正在复核源快照与预览绑定，然后原子写回项目脚本。",
+    ),
+}
+
+RETRY_FOLLOWUP_COPY = {
+    "cannot_continue_title": "无法继续补译",
+    "no_pending_steps": "补译流程暂无后续步骤；可查看诊断与运行日志的任务上下文确认状态。",
+    "log_heading_prefix": "正在补译",
+}
+
+SPLIT_DIALOG_COPY = {
+    "title": "拆分翻译包",
+    "hint": (
+        "将把当前翻译包拆成多个子包。拆分后 RAG 记忆库为静态快照，"
+        "各子包需分别 submit，不会自动提交。"
+    ),
+    "max_chunks_label": "每包最大块数 (--max-chunks)",
+    "max_items_label": "每包最大条目 (--max-items)",
+    "unlimited": "不限制",
+    "display_prefix_label": "显示名前缀 (--display-name-prefix)",
+    "display_prefix_placeholder": "留空则沿用源包显示名",
+    "cancel": "取消",
+    "confirm": "开始拆分",
+}
+
+BATCH_WRITEBACK_DIALOG_COPY = {
+    "unsupported_title": "当前模式不支持",
+    "recheck_unsupported": "「重新检查」仅适用于批量翻译。",
+    "recheck_unavailable_title": "无法重新检查",
+    "recheck_no_manifest": "没有可检查的任务记录。",
+    "recheck_not_ready": "请先完成翻译并下载结果，再重新检查。",
+    "recheck_running_heading": "正在重新检查",
+    "recheck_running_message": "正在校验翻译结果是否可以写回；完成后这里会更新写回摘要。",
+    "recheck_log_prefix": "正在重新检查",
+    "apply_unsupported": "「写回翻译」仅适用于批量翻译。",
+    "apply_no_manifest_title": "无法写回",
+    "apply_no_manifest": "没有可写回的任务；请先完成结果检查。",
+    "apply_blocked_title": "当前不能写回",
+    "apply_blocked_fallback": "只有检查结果为可写回时才允许写回。",
+    "apply_confirm_intro": "即将把翻译写回游戏脚本。",
+    "apply_confirm_backup": "写回前请确认已在副本或备份上验证。",
+    "apply_confirm_title": "确认写回翻译",
+    "apply_confirm_yes": "确认写回",
+    "apply_confirm_no": "取消",
+    "apply_log_prefix": "正在写回",
+}
+
+BATCH_EXPORT_DIALOG_COPY = {
+    "unknown_gate": "未知",
+    "unsupported_title": "当前模式不支持",
+    "export_unsupported": "导出或写回并导出仅适用于批量翻译。",
+    "no_manifest_title": "无法导出",
+    "no_manifest": "没有可导出的任务；请先完成结果检查。",
+    "blocked_title": "当前不能导出或写回",
+    "blocked_fallback": "只有检查结果为可写回时才允许写回并导出；仅导出也使用同一门禁。",
+    "unreadable_title": "无法读取任务",
+    "unreadable_manifest": "任务记录读取失败，请重新检查任务。",
+    "export_only_confirm_title": "确认仅导出",
+    "export_only_confirm_body": (
+        "即将导出本次实际发生字节变化的完整文件，不修改游戏脚本或翻译进度。\n\n"
+        "导出目录：{export_root}"
+    ),
+    "apply_export_confirm_title": "确认写回并导出",
+    "apply_export_confirm_body": (
+        "即将把翻译写回游戏脚本，并导出同一份渲染结果。\n"
+        "写回前请确认已在副本或备份上验证。\n\n"
+        "导出目录：{export_root}"
+    ),
+    "confirm_yes": "继续",
+    "confirm_no": "取消",
+    "invalid_args_title": "导出参数无效",
+    "log_prefix": "正在导出/写回",
+}
+
+SYNC_ACTION_DIALOG_COPY = {
+    "unsupported_title": "当前模式不支持",
+    "switch_to_sync": "请先切换到同步翻译。",
+    "running_title": "任务运行中",
+    "stop_or_wait": "请先停止或等待当前任务结束。",
+    "derive_unavailable_title": "没有可复用结果的运行",
+    "derive_unavailable_body": "当前没有包含可复用结果的同步运行。",
+    "derive_log_heading": "正在复用结果新建同步任务：{run_id}",
+    "apply_unavailable_title": "无法写回",
+    "apply_unavailable_body": "请先完成同步运行并通过检查，生成绑定预览。",
+    "apply_confirm_title": "确认写回同步翻译",
+    "apply_confirm_yes": "确认写回",
+    "apply_confirm_no": "取消",
+    "apply_confirm_body": (
+        "即将重新校验源快照、检查绑定与预览制品，然后修改项目脚本。\n\n"
+        "运行 ID：{run_id}\n\n"
+        "如果脚本、结果或检查制品在预览后发生变化，写回会自动拒绝。是否继续？"
+    ),
+    "apply_log_heading": "正在写回同步翻译预览",
+    "resume_no_project_title": "请先选择项目",
+    "resume_no_project_body": "请先选择游戏的 work 目录。",
+    "resume_requires_doctor_title": "请先运行环境检查",
+    "resume_requires_doctor_body": (
+        "继续同步任务会重新校验项目与源文件；"
+        "请先完成环境检查并处理阻塞项。"
+    ),
+    "resume_blocked_by_litellm_title": "LiteLLM 正在安装",
+    "resume_blocked_by_litellm_body": "请等待 LiteLLM 后台安装完成后再继续同步任务。",
+    "resume_log_heading": "正在查询 / 继续同步任务",
+    "cancel_unavailable_title": "没有可取消的任务",
+    "cancel_unavailable_body": "当前没有正在运行的同步任务，或任务已经结束。",
+    "cancel_requires_stop_title": "请先停止本机任务",
+    "cancel_requires_stop_body": "取消运行不会中断本机进程；请先点击「停止」，再执行「取消任务」。",
+    "cancel_confirm_title": "确认取消同步任务",
+    "cancel_confirm_body": (
+        "将请求执行器停止后续调度，运行 ID：{run_id}。\n\n"
+        "已经完成的结果仍会保留；取消不会回滚已写回内容，"
+        "也不会自动重试结果未知的请求。是否继续？"
+    ),
+    "cancel_confirm_yes": "确认取消",
+    "cancel_confirm_no": "返回",
+    "cancel_log_heading": "正在取消同步任务",
+}
+
+REVISION_WRITEBACK_DIALOG_COPY = {
+    "unsupported_title": "当前模式不支持",
+    "unsupported_body": "「写回订正」仅适用于订正相关模式。",
+    "blocked_title": "当前不能写回订正",
+    "blocked_fallback": "请先完成订正预览并确认有可写回项。",
+    "confirm_intro": "即将把订正写回游戏脚本。",
+    "confirm_backup": "订正会修改现有译文行；写回前请确认已在副本或备份上验证。",
+    "confirm_title": "确认写回订正",
+    "confirm_yes": "确认写回",
+    "confirm_no": "取消",
+    "no_manifest_title": "无法写回订正",
+    "no_manifest": "没有可写回的订正任务记录。",
+    "running_heading": "正在写回订正",
+    "running_message": "正在写回订正；完成后这里会显示写回摘要。",
+    "log_prefix": "正在写回订正",
+}
+
+SETTINGS_SAVE_COPY = {
+    "save_blocked_title": "无法保存",
+    "advanced_invalid_status": "高级设置有无效字段，未保存。",
+    "rollback_failed_log": "全局设置回滚失败，请检查 translator_config.json：{error}",
+    "project_context_saved_log": "当前项目上下文开关已保存：{path}",
+    "sync_game_root_partial_status": "设置已保存，但同步项目目录到工作台失败。",
+    "saved_log": (
+        "设置已成功保存（全局项 → translator_config.json；"
+        "RAG/原文索引/项目分析开关 → 当前项目 project_context_settings.json）。"
+    ),
+    "model_refresh_failed_log": "保存后刷新模型列表失败：{error}",
+    "saved_toast": "设置已成功保存",
+    "toast_failed_log": "提示通知显示失败：{error}",
+    "save_failed_title": "保存设置失败",
+    "save_failed_log": "保存设置失败：{error}",
+    "no_project_title": "未选择项目",
+    "no_project_body": "请先选择游戏的 work 目录。",
+    "sync_game_root_failed_title": "同步项目目录失败",
+    "sync_game_root_failed_log": "同步设置页 game_root 到当前窗口状态失败: {error}",
 }

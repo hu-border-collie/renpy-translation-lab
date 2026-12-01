@@ -29,6 +29,8 @@ from gui_qt.workflows.batch_workflow_support import (
 )
 from gui_qt.user_copy import (
     BATCH_CHECK_WORKFLOW_COPY,
+    TRANSLATION_WORKFLOW_COPY,
+    TRANSLATION_WORKFLOW_STEP_COPY,
     check_status_label,
     format_job_state_fact,
     format_manifest_path_fact,
@@ -85,18 +87,7 @@ def build_export_writeback_cli_args(
 
 
 
-STEP_TEXT = {
-    "build": ("正在准备翻译内容", "正在扫描待翻译文本并准备待提交内容。"),
-    "submit": ("正在提交翻译任务", "正在上传请求文件并创建云端批量任务。"),
-    "resume-submit": ("正在继续提交翻译任务", "正在使用已上传的请求创建云端批量任务。"),
-    "inspect": ("正在读取批量任务", "正在读取 CLI 给出的下一步。"),
-    "recover-submit": ("正在恢复提交状态", "正在从提交日志恢复远端批量任务信息。"),
-    "status": ("正在刷新任务状态", "正在查询云端任务处理状态。"),
-    "download": ("正在获取翻译结果", "任务已完成，正在下载结果文件。"),
-    "check": ("正在检查翻译结果", "正在校验结果是否可以进入写回前预览。"),
-    "merge-retry": ("正在合并补译结果", "正在把补译结果合并回父翻译包。"),
-    "check-parent": ("正在重新检查父任务", "补译结果已合并，正在重新校验父翻译包。"),
-}
+STEP_TEXT = TRANSLATION_WORKFLOW_STEP_COPY
 
 
 def extract_created_package_path(output: str) -> str:
@@ -316,8 +307,8 @@ class TranslationWorkflow:
         if not self._pending_steps:
             return WorkflowUpdate(
                 status="failed",
-                heading="翻译流程状态异常",
-                message="没有正在等待完成的步骤。",
+                heading=TRANSLATION_WORKFLOW_COPY["anomaly_heading"],
+                message=TRANSLATION_WORKFLOW_COPY["anomaly_message"],
                 facts=[],
             )
 
@@ -353,32 +344,28 @@ class TranslationWorkflow:
 
     def _finish_failed_step(self, key: str, output: str) -> WorkflowUpdate:
         structured_error = extract_error_message(output)
-        message = structured_error or f"{STEP_TEXT[key][0]}没有正常完成，请查看下方原始输出。"
+        message = structured_error or TRANSLATION_WORKFLOW_COPY[
+            "step_failed_fallback"
+        ].format(step_heading=STEP_TEXT[key][0])
         extra_facts: list[str] = []
         if key in {"submit", "resume-submit", "recover-submit"} and output_blocked_by_max_cost(output):
-            message = (
-                "提交被成本上限拦截。请在高级设置中提高「提交成本上限」，"
-                "或先拆分任务包以降低单次提交成本。"
-            )
-            extra_facts.append("建议：检查高级设置中的提交成本上限，或先运行 split 拆包。")
+            message = TRANSLATION_WORKFLOW_COPY["max_cost_blocked_message"]
+            extra_facts.append(TRANSLATION_WORKFLOW_COPY["max_cost_blocked_fact"])
         elif key in {"submit", "resume-submit", "recover-submit"} and output_blocked_by_uncertain_submit(output):
             message = uncertain_submit_failure_message(output)
-            extra_facts.append(
-                "建议：在诊断与工具运行 recover-submit，或按提示使用 --resume / --force。"
-            )
+            extra_facts.append(TRANSLATION_WORKFLOW_COPY["uncertain_submit_fact"])
         elif key == "submit" and output_has_quota_error(output):
-            message = (
-                "提交云端任务时命中配额或资源限制。当前批量包可能过大，"
-                "建议先运行拆包，把当前任务拆成小包后再继续提交。"
-            )
-            extra_facts.append("建议：先运行 split 拆包，再继续最新任务。")
+            message = TRANSLATION_WORKFLOW_COPY["quota_blocked_message"]
+            extra_facts.append(TRANSLATION_WORKFLOW_COPY["quota_blocked_fact"])
             command = extract_suggested_split_command(output)
             if command:
-                extra_facts.append(f"拆包命令：{command}")
+                extra_facts.append(
+                    TRANSLATION_WORKFLOW_COPY["split_command_fact"].format(command=command)
+                )
 
         return WorkflowUpdate(
             status="failed",
-            heading="翻译流程中断",
+            heading=TRANSLATION_WORKFLOW_COPY["failed_heading"],
             message=message,
             facts=self._facts(extra_facts),
         )
@@ -394,15 +381,15 @@ class TranslationWorkflow:
                 self._pending_steps.clear()
                 return WorkflowUpdate(
                     status="done",
-                    heading="没有待翻译内容",
-                    message="当前项目没有需要翻译的待译文本。",
+                    heading=TRANSLATION_WORKFLOW_COPY["no_work_heading"],
+                    message=TRANSLATION_WORKFLOW_COPY["no_work_message"],
                     facts=[],
                 )
             self._pending_steps.clear()
             return WorkflowUpdate(
                 status="failed",
-                heading="无法完成翻译任务准备",
-                message="翻译任务准备未完成，请查看诊断日志。",
+                heading=TRANSLATION_WORKFLOW_COPY["build_failed_heading"],
+                message=TRANSLATION_WORKFLOW_COPY["build_failed_message"],
                 facts=[],
             )
 
@@ -445,8 +432,8 @@ class TranslationWorkflow:
             self._pending_steps.clear()
             return WorkflowUpdate(
                 status="ready",
-                heading="云端任务已完成",
-                message="查询结果：云端批量任务已完成。请点击「继续翻译」执行后续步骤。",
+                heading=TRANSLATION_WORKFLOW_COPY["query_succeeded_heading"],
+                message=TRANSLATION_WORKFLOW_COPY["query_succeeded_message"],
                 facts=self._facts(facts),
             )
         if not self.only_query:
@@ -475,17 +462,19 @@ class TranslationWorkflow:
             self._pending_steps.clear()
             return WorkflowUpdate(
                 status="failed",
-                heading="批量任务没有成功完成",
-                message=f"当前状态为 {job_state_label(state)}，请查看原始输出后重试或重新生成任务。",
+                heading=TRANSLATION_WORKFLOW_COPY["terminal_failed_heading"],
+                message=TRANSLATION_WORKFLOW_COPY["terminal_failed_message"].format(
+                    state_label=job_state_label(state)
+                ),
                 facts=self._facts([format_job_state_fact(state)]),
             )
 
         self._pending_steps.clear()
-        state_text = state or "未知"
+        state_text = state or TRANSLATION_WORKFLOW_COPY["unknown_state"]
         return WorkflowUpdate(
             status="waiting",
-            heading="批量任务仍在处理",
-            message="稍后可以继续刷新最新任务状态；任务成功后再下载并检查结果。",
+            heading=TRANSLATION_WORKFLOW_COPY["waiting_heading"],
+            message=TRANSLATION_WORKFLOW_COPY["waiting_message"],
             facts=self._facts([format_job_state_fact(state_text)]),
         )
 
@@ -508,7 +497,9 @@ class TranslationWorkflow:
         )
         facts = []
         if decision == "allow" or blocked_status:
-            facts.append(f"检查结果：{label}")
+            facts.append(
+                TRANSLATION_WORKFLOW_COPY["check_result_fact"].format(label=label)
+            )
         if quality_gate.get("warning_count"):
             facts.append(format_quality_gate_fact(quality_gate))
 
@@ -519,29 +510,27 @@ class TranslationWorkflow:
             if self.retry_parent_manifest_path:
                 heading, message = BATCH_CHECK_WORKFLOW_COPY["missing_retry_action"]
             elif status == "ready_with_warnings" or quality_gate.get("warning_count"):
-                heading = "翻译结果可写回，但有质量报警"
-                message = (
-                    "检查结果为可写回，但发现需要人工关注的质量问题。"
-                    "可先写回，再按规则、文件或严重程度筛选报警并处理。"
-                )
+                heading = TRANSLATION_WORKFLOW_COPY["check_warnings_heading"]
+                message = TRANSLATION_WORKFLOW_COPY["check_warnings_message"]
             else:
-                heading = "翻译结果检查通过"
-                message = "检查结果为可写回，可以进入写回前确认。"
+                heading = TRANSLATION_WORKFLOW_COPY["check_ready_heading"]
+                message = TRANSLATION_WORKFLOW_COPY["check_ready_message"]
         elif decision == "deny" or blocked_status:
-            heading = "补译结果仍需处理" if self.retry_parent_manifest_path else "翻译结果需要处理"
+            heading = (
+                TRANSLATION_WORKFLOW_COPY["check_blocked_retry_heading"]
+                if self.retry_parent_manifest_path
+                else TRANSLATION_WORKFLOW_COPY["check_blocked_heading"]
+            )
             check_label = (
                 label if blocked_status
                 else BATCH_CHECK_WORKFLOW_COPY["blocked_label"]
             )
-            message = (
-                f"检查结果为 {check_label}，普通流程不应写回；"
-                "请先查看问题并重试或修复。"
+            template = (
+                TRANSLATION_WORKFLOW_COPY["check_blocked_retry_message"]
+                if self.retry_parent_manifest_path
+                else TRANSLATION_WORKFLOW_COPY["check_blocked_message"]
             )
-            if self.retry_parent_manifest_path:
-                message = (
-                    f"补译包检查结果为 {check_label}，暂不能合并回父任务；"
-                    "请先查看问题清单，必要时继续补译或人工处理。"
-                )
+            message = template.format(check_label=check_label)
         else:
             heading, message = BATCH_CHECK_WORKFLOW_COPY["missing_writeback_decision"]
 
@@ -558,8 +547,8 @@ class TranslationWorkflow:
         if next_step is None:
             return WorkflowUpdate(
                 status="done",
-                heading="翻译流程完成",
-                message="当前翻译任务流程已完成。",
+                heading=TRANSLATION_WORKFLOW_COPY["done_heading"],
+                message=TRANSLATION_WORKFLOW_COPY["done_message"],
                 facts=self._facts(extra_facts),
                 batch_writeback_gate=batch_writeback_gate,
             )
