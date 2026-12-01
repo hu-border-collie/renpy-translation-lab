@@ -193,7 +193,12 @@ class ProbeReportTests(unittest.TestCase):
     def test_litellm_credential_falls_back_to_native_env(self) -> None:
         import os
 
-        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "env-key"}, clear=False):
+        with (
+            mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "env-key"}, clear=True),
+            mock.patch(
+                "providers.litellm_provider_config.load_provider_api_key", return_value=""
+            ) as load_stored_key,
+        ):
             value = probe.default_credential_loader(
                 {
                     "adapter": "litellm",
@@ -202,7 +207,9 @@ class ProbeReportTests(unittest.TestCase):
                 }
             )
 
-        self.assertEqual(value, "env-key")
+        load_stored_key.assert_called_once_with("openrouter")
+        # A failed assertion must never include the returned credential.
+        self.assertTrue(value == "env-key", "Expected the native environment credential")
 
     def test_env_credential_ref_reads_the_named_variable(self) -> None:
         import os
@@ -216,7 +223,7 @@ class ProbeReportTests(unittest.TestCase):
                 }
             )
 
-        self.assertEqual(value, "env-key")
+        self.assertTrue(value == "env-key", "Expected the explicitly named environment credential")
 
     def test_request_is_bounded(self) -> None:
         seen: list[probe.ProbeRequest] = []
