@@ -627,7 +627,10 @@ def check_cjk_latin_spacing(
     subject: Mapping[str, Any],
     policy: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
+    """Check visible spacing, preserving offsets around adapter-supplied placeholders."""
     translation = _mask_markup(str(subject.get('translation') or ''))
+    for start, end in subject.get('translation_placeholder_spans', ()):
+        translation = translation[:start] + ' ' * (end - start) + translation[end:]
     allowed = scoped_latin_tokens(policy, 'typography')
     evidence: list[dict[str, Any]] = []
     for match in _LATIN_TOKEN_RE.finditer(translation):

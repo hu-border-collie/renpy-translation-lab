@@ -257,3 +257,30 @@ class SugarCubeProductTests(unittest.TestCase):
         _, applied = self.cli('apply', run, '--force')
         self.assertNotEqual(applied['status'], 'applied', applied)
         self.assertFalse(self.output.exists())
+
+    def test_spacing_rule_ignores_only_runtime_placeholder_names(self):
+        self.config['batch'] = {'quality_gate': {'rules': {'cjk_latin_spacing': 'blocker'}}}
+        self.save_config()
+
+        def with_adjacent_latin(payload, *_args, **_kwargs):
+            response = self.respond(payload)
+            for row in response['parsed']['translations']:
+                source = row['translation']
+                if '$points points' in source:
+                    row['translation'] = '本次得到$points分，?name。'
+                elif 'The ramp comes loose.' in source:
+                    row['translation'] = '坡道Sensor松动。'
+            return response
+
+        self.model.side_effect = with_adjacent_latin
+        _, checked = self.cli('check', self.completed())
+        findings = [
+            json.loads(line) for line in
+            Path(checked['artifacts']['quality_findings']).read_text(encoding='utf-8').splitlines()
+        ]
+        spacing = [
+            json.loads(finding['evidence'])['token']
+            for finding in findings if finding['rule_id'] == 'cjk_latin_spacing'
+        ]
+        self.assertEqual(spacing, ['Sensor'])
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'deny')
