@@ -16,6 +16,7 @@ import tokenize
 from dataclasses import asdict, replace
 import traceback
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,9 +42,12 @@ from context_engine import advanced_context
 from context_engine import embedding_runtime
 from context_engine.embedding_checkpoint import EmbeddingCheckpoint
 from context_engine.embedding_diagnostics import BOOTSTRAP_DIAGNOSTIC_FIELDS
-from context_engine.embedding_backend import EmbeddingBackendError, EmbeddingContractError
+from context_engine.embedding_backend import EmbeddingBackendError, EmbeddingBatchRequest, EmbeddingContractError
 from execution import batch_export
 from execution.repair_recovery import RepairRun
+from execution.sync_rag_embedding import (
+    SyncRagEmbeddingCheckpoint, SyncRagRecovery, SyncRagRetryDeferred, SyncRagUnknownOutcome,
+)
 from execution.sync_response_checkpoint import SyncResponseCheckpointError
 from providers import batch_cost_estimate
 from quality_review import batch_non_chinese_rules
@@ -1259,16 +1263,21 @@ def _litellm_embedding_transport():
     return litellm.embedding
 
 
-def build_live_batch_embedding_adapter(settings=None):
+def build_live_batch_embedding_adapter(settings=None, *, single_attempt=False):
     settings = settings or current_batch_embedding_settings()
     if settings.backend == embedding_runtime.BACKEND_GEMINI:
+        if single_attempt:
+            legacy._require_gemini_api_key()
         return embedding_runtime.build_embedding_adapter(
             settings,
             gemini_client=create_batch_client(),
         )
+    transport = _litellm_embedding_transport()
+    if single_attempt:
+        transport = partial(transport, num_retries=0, max_retries=0)
     return embedding_runtime.build_embedding_adapter(
         settings,
-        openai_transport=_litellm_embedding_transport(),
+        openai_transport=transport,
         api_key=_resolve_batch_embedding_api_key(settings),
     )
 
@@ -16949,9 +16958,9 @@ def load_external_rag_seed_records(seed_jsonl_paths, quality_state='external_see
 
 
 def embed_history_records(
-    records, *, progress_offset=0, progress_total=None, checkpoint=None, stats=None,
+    records, *, progress_offset=0, progress_total=None, checkpoint=None, stats=None, settings=None,
 ):
-    """Embed Batch source text, checkpointing each complete validated batch."""
+    """Embed Batch source text and preserve each completed batch for replay."""
     fingerprints = {}
     vectors_by_id = {}
     pending = []
@@ -16976,7 +16985,28 @@ def embed_history_records(
         print(f'RAG update progress: {completed}/{total} records.', flush=True)
     for start in range(0, len(pending), batch_size):
         batch = pending[start:start + batch_size]
-        vectors = embed_texts([record['source_text'] for record in batch], RAG_DOCUMENT_TASK_TYPE)
+        texts = [record['source_text'] for record in batch]
+        replayed = 0
+        if isinstance(checkpoint, SyncRagEmbeddingCheckpoint):
+            settings = settings or current_batch_embedding_settings()
+            request = EmbeddingBatchRequest(
+                settings.request_identity(embedding_runtime.semantic_task_type(settings.native_document_task_type)),
+                tuple(texts),
+                settings.timeout_seconds,
+            )
+            before = checkpoint.replayed_embeddings
+
+            def build_adapter(*, single_attempt):
+                _require_batch_embedding_binding_for_retrieval()
+                return build_live_batch_embedding_adapter(settings, single_attempt=single_attempt)
+
+            vectors = checkpoint.receive_batch(
+                request, build_adapter,
+                record_fingerprints=[(row['memory_id'], fingerprints[row['memory_id']]) for row in batch],
+            )
+            replayed = checkpoint.replayed_embeddings - before
+        else:
+            vectors = embed_texts(texts, RAG_DOCUMENT_TASK_TYPE)
         if len(vectors) != len(batch):
             raise EmbeddingContractError('Batch RAG document embedding count mismatch.')
         if checkpoint is not None:
@@ -16986,7 +17016,8 @@ def embed_history_records(
             ])
         vectors_by_id.update((record['memory_id'], vector) for record, vector in zip(batch, vectors))
         if stats is not None:
-            stats['embedded'] += len(vectors)
+            stats['embedded'] += len(vectors) - replayed
+            stats['resumed_embeddings'] += replayed
             stats['checkpointed_embeddings'] = len(vectors_by_id)
         if total:
             completed = min(max(progress_offset + len(vectors_by_id), 0), total)
@@ -17048,8 +17079,10 @@ def sync_rag_store_for_jobs(
     extra_records=None,
     extra_summary=None,
     rebuild=False,
+    *,
+    retry_bootstrap_token=None,
 ):
-    """Checkpoint Batch history vectors before publishing a complete update."""
+    """Checkpoint history before publication. An explicit bootstrap supplies its retry token."""
     if not RAG_ENABLED:
         return {'enabled': False}
     store = get_rag_store()
@@ -17059,6 +17092,7 @@ def sync_rag_store_for_jobs(
         with store.write_session('batch_history_update'):
             return _sync_batch_history_locked(
                 store, file_jobs, quality_state, scan_all_files, extra_records, extra_summary, rebuild,
+                retry_bootstrap_token=retry_bootstrap_token,
             )
     except (OSError, JsonRagStoreLockError, atomic_io.AtomicWriteTransactionError) as exc:
         print(f'Warning: Failed to update RAG store: {exc}')
@@ -17066,7 +17100,8 @@ def sync_rag_store_for_jobs(
 
 
 def _sync_batch_history_locked(
-    store, file_jobs, quality_state, scan_all_files, extra_records, extra_summary, rebuild,
+    store, file_jobs, quality_state, scan_all_files, extra_records, extra_summary, rebuild, *,
+    retry_bootstrap_token=None,
 ):
     settings = current_batch_embedding_settings()
     identity = settings.document_identity()
@@ -17147,6 +17182,7 @@ def _sync_batch_history_locked(
         f'{len(scan_jobs)} files, {len(pending_records)} pending.',
         flush=True,
     )
+    recovery = None
     try:
         scope = stable_json_sha256({
             'project': os.path.normcase(os.path.realpath(legacy.BASE_DIR)) if legacy.BASE_DIR else '',
@@ -17162,8 +17198,16 @@ def _sync_batch_history_locked(
         })
         checkpoint_path = Path(store.store_dir) / '.batch-rag-checkpoints' / f'{scope}.jsonl'
         checkpoint = None
-        if records_to_embed:
-            checkpoint = EmbeddingCheckpoint(
+        has_receipts = SyncRagEmbeddingCheckpoint.has_unpublished_responses(checkpoint_path)
+        if retry_bootstrap_token is not None:
+            recovery = SyncRagRecovery(scope, retry_bootstrap_token)
+        elif has_receipts:
+            raise SyncResponseCheckpointError(
+                'A history bootstrap is pending. Run bootstrap-rag to recover its saved batches.'
+            )
+        if records_to_embed or has_receipts:
+            checkpoint_type = SyncRagEmbeddingCheckpoint if recovery is not None else EmbeddingCheckpoint
+            checkpoint = checkpoint_type(
                 checkpoint_path,
                 stable_json_sha256({
                     'scope': scope,
@@ -17171,6 +17215,7 @@ def _sync_batch_history_locked(
                     'task_type': settings.native_document_task_type,
                 }),
                 settings.output_dimension,
+                **({'recovery': recovery} if recovery is not None else {}),
             )
         embedded_records = embed_history_records(
             records_to_embed,
@@ -17178,7 +17223,12 @@ def _sync_batch_history_locked(
             progress_total=len(pending_records),
             checkpoint=checkpoint,
             stats=stats,
+            settings=settings,
         )
+        if retry_bootstrap_token and not recovery.matched:
+            raise _stale_batch_rag_confirmation()
+        if isinstance(checkpoint, SyncRagEmbeddingCheckpoint):
+            checkpoint.require_no_dispatch()
         if replace_store:
             stats['upserted'] = store.replace_history_for_identity(
                 embedded_records, identity=identity, metadata=_batch_rag_store_metadata(),
@@ -17193,12 +17243,23 @@ def _sync_batch_history_locked(
                 store.set_metadata(**metadata)
         stats['history_records_after'] = store.count_history()
         try:
-            if checkpoint is not None:
+            if isinstance(checkpoint, SyncRagEmbeddingCheckpoint):
+                checkpoint.clear_published(checkpoint_path)
+            elif checkpoint is not None:
                 checkpoint.clear()
             else:
                 checkpoint_path.unlink(missing_ok=True)
         except OSError:
             print('Warning: completed Batch RAG checkpoint could not be removed.', flush=True)
+    except SyncRagUnknownOutcome as exc:
+        if retry_bootstrap_token and not recovery.matched:
+            raise _stale_batch_rag_confirmation() from exc
+        stats.update(status='outcome_unknown', unknown_batches=1, confirmation_token=exc.confirmation_token,
+                     error=str(exc), history_records_after=store.count_history())
+    except SyncRagRetryDeferred as exc:
+        if not recovery.matched:
+            raise _stale_batch_rag_confirmation() from exc
+        stats.update(status='resume_required', history_records_after=store.count_history())
     except Exception as exc:
         print(f'Warning: Failed to update RAG store: {exc}')
         stats['error'] = str(exc)
@@ -17243,6 +17304,7 @@ def print_rag_bootstrap_summary(summary):
     print('RAG bootstrap summary:')
     for key in (
         'status', 'prepared', 'reason', 'reviewed_records', 'unreviewed_records',
+        'unknown_batches', 'confirmation_token',
         'store_dir',
         'scan_scope',
         'files_scanned',
@@ -17268,6 +17330,9 @@ def print_rag_bootstrap_summary(summary):
             print(f'- {key}: {summary[key]}')
     if summary.get('error'):
         print(f"- error: {summary['error']}")
+    if summary.get('confirmation_token'):
+        print('Repeat bootstrap-rag with the same inputs and --retry-unknown-rag '
+              f"{summary['confirmation_token']} only after accepting possible duplicate charges.")
 
 
 def embed_source_segments(records):
@@ -17501,8 +17566,22 @@ def bootstrap_source_index(skip_prepare=False, prune=True, strategy=''):
     return summary
 
 
-def bootstrap_rag_store(skip_prepare=False, seed_jsonl_paths=None, strategy=''):
-    if legacy.current_project_engine() == 'rpgmaker_mv':
+def _stale_batch_rag_confirmation():
+    return cli_contract.MachineContractError(
+        'The confirmation no longer matches a pending history bootstrap batch. Run bootstrap-rag again.',
+        code_name='BATCH_RAG_RETRY_CONFIRMATION_STALE', suggested_action='refresh_batch_rag_bootstrap',
+    )
+
+
+def bootstrap_rag_store(skip_prepare=False, seed_jsonl_paths=None, strategy='', *, retry_token=''):
+    engine = legacy.current_project_engine()
+    if retry_token and engine != 'renpy':
+        raise cli_contract.MachineContractError(
+            '--retry-unknown-rag is only supported for Ren\'Py history bootstrap.',
+            code_name='BATCH_RAG_RETRY_UNSUPPORTED', suggested_action='use_renpy_history_bootstrap',
+            semantic_exit_code=cli_contract.EXIT_USAGE,
+        )
+    if engine == 'rpgmaker_mv':
         from execution.mv_preprocessing import bootstrap, context_execution
         summary = bootstrap(legacy, 'history', seed_jsonl=seed_jsonl_paths or (),
             execution=context_execution(_read_translator_config_object(), strategy),
@@ -17511,13 +17590,15 @@ def bootstrap_rag_store(skip_prepare=False, seed_jsonl_paths=None, strategy=''):
         return summary
     if strategy and strategy != 'gemini_batch':
         raise ValueError('Ren\'Py bootstrap uses Gemini Batch context settings.')
+    if retry_token and (not re.fullmatch(r'[0-9a-f]{64}', retry_token) or not RAG_ENABLED):
+        raise _stale_batch_rag_confirmation()
     if not RAG_ENABLED:
         summary = {'enabled': False}
         print_rag_bootstrap_summary(summary)
         return summary
 
     seed_jsonl_paths = [path for path in (seed_jsonl_paths or []) if path]
-    if not skip_prepare:
+    if not (skip_prepare or retry_token):
         legacy.run_prepare_steps()
     if not os.path.isdir(legacy.TL_DIR) and not seed_jsonl_paths:
         raise SystemExit(f'TL dir does not exist: {legacy.TL_DIR}')
@@ -17530,6 +17611,7 @@ def bootstrap_rag_store(skip_prepare=False, seed_jsonl_paths=None, strategy=''):
         extra_records=external_records,
         extra_summary=external_summary,
         rebuild=True,
+        retry_bootstrap_token=retry_token,
     )
     print_rag_bootstrap_summary(summary)
     return summary
@@ -22753,7 +22835,8 @@ def build_arg_parser():
         'bootstrap-rag',
         description=(
             'Prebuild the history store. This saves each validated embedding batch locally and '
-            'resumes matching checkpoints on rerun. In either engine only a fully validated store '
+            'resumes matching checkpoints on rerun. Ren\'Py also saves provider receipts before validation '
+            'and requires confirmation to retry an unknown dispatch. In either engine only a fully validated store '
             'becomes ready. MV failures include safe exception, stage and batch diagnostics.'
         ),
         help=(
@@ -22776,6 +22859,11 @@ def build_arg_parser():
         action='append',
         default=None,
         help='Additional corpus JSONL. MV requires reviewed, source/window-bound typed JSON positions; generic parallel rows are not accepted. Can be repeated.',
+    )
+    bootstrap_rag_parser.add_argument(
+        '--retry-unknown-rag', default='', metavar='CONFIRMATION_TOKEN',
+        help='Confirm possible duplicate billing and retry only the matching Ren\'Py bootstrap batch. '
+             'Use the same source inputs and embedding settings.',
     )
     add_machine_output_argument(bootstrap_rag_parser)
 
@@ -25992,7 +26080,6 @@ def dispatch_command(parser, args):
 
     # Sync and embedding requests validate the selected provider's credentials;
     # an OpenAI-compatible/LiteLLM stage does not need a Gemini key.
-    embedding_bootstrap = command in {'bootstrap-rag', 'bootstrap-source-index'}
     local_batch_status = command == 'status' and args.local
     require_api_key = command not in OFFLINE_BATCH_COMMANDS and command not in {
         'sync-keywords', 'sync-revisions', 'bootstrap-rag', 'bootstrap-source-index',
@@ -26029,7 +26116,7 @@ def dispatch_command(parser, args):
         legacy.load_glossary()
         load_batch_settings()
         if (
-            embedding_bootstrap
+            command == 'bootstrap-source-index'
             and legacy.current_project_engine() != 'rpgmaker_mv'
             and current_batch_embedding_settings().backend == embedding_runtime.BACKEND_GEMINI
         ):
@@ -26090,7 +26177,9 @@ def dispatch_command(parser, args):
 
     if command == 'bootstrap-rag':
         return bootstrap_rag_store(skip_prepare=args.skip_prepare, seed_jsonl_paths=args.seed_jsonl,
-                                   strategy=getattr(args, 'strategy', ''))
+                                   strategy=getattr(args, 'strategy', ''),
+                                   **({'retry_token': args.retry_unknown_rag}
+                                      if getattr(args, 'retry_unknown_rag', '') else {}))
 
     if command == 'bootstrap-source-index':
         summary = bootstrap_source_index(skip_prepare=args.skip_prepare, prune=(not args.no_prune),

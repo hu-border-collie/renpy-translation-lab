@@ -1025,7 +1025,7 @@ with (_runtime_fixture(root, rag_enabled=True),
                     result = batch.apply_durable_sync_results(store)
                     if dimension == 2:
                         self.assertEqual(result['_sync_rag_recovery']['pending_files'], 1)
-                        self.assertIn('Saved Sync RAG embedding response failed validation', output.getvalue())
+                        self.assertIn('Saved RAG embedding response failed validation', output.getvalue())
                         self.assertIn(saved_path.name, output.getvalue())
                         self.assertTrue(saved_path.is_file())
                         self.assertEqual(runtime.JsonRagStore(history_path).count_history(), 0)

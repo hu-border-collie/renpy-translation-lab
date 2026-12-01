@@ -257,7 +257,7 @@ from gui_qt.reports.doctor_report import (
 )
 from gui_qt.reports.readiness_display import doctor_overview, preflight_line
 from gui_qt.reports.translation_preprocessing import summarize_translation_preprocessing
-from .user_copy import DOCTOR_RUN_COPY, READINESS_COPY
+from .user_copy import BOOTSTRAP_PROGRESS_COPY, DOCTOR_RUN_COPY, READINESS_COPY
 from gui_qt.appearance.font_helpers import optional_fonts_installed, user_fonts_dir
 from gui_qt.workers.font_worker import FontInstallResult, FontInstallWorker
 
@@ -12191,7 +12191,7 @@ class MainWindow(QMainWindow):
             return flags["source_index_enabled"]
         return True
 
-    def _start_bootstrap_task(self, kind: str) -> bool:
+    def _start_bootstrap_task(self, kind: str, *, retry_token: str = "") -> bool:
         if bool(getattr(self, "_task_running", False)):
             return False
         # FakeRunner stubs in unit tests may omit is_running(); treat as idle then.
@@ -12217,6 +12217,9 @@ class MainWindow(QMainWindow):
             command = "bootstrap_rag"
             args = ["bootstrap-rag", "--skip-prepare"]
             log_heading = "gemini_translate_batch.py bootstrap-rag --skip-prepare"
+            if retry_token:
+                args.extend(["--retry-unknown-rag", retry_token])
+                log_heading += " --retry-unknown-rag"
             running_summary = running_bootstrap_summary("rag")
         else:
             if not flags["source_index_enabled"]:
@@ -15221,9 +15224,19 @@ class MainWindow(QMainWindow):
             self._set_workflow_from_bootstrap_summary(summary)
             self._active_command = ""
             self._set_task_running(False)
+            if (
+                summary.confirmation_token and not getattr(self.runner, "stop_requested", False)
+                and message_box_question(
+                    self, BOOTSTRAP_PROGRESS_COPY["batch_history_retry_title"],
+                    BOOTSTRAP_PROGRESS_COPY["batch_history_retry_message"],
+                    yes_text=DURABLE_SYNC_RUN_COPY["rag_retry_confirm"], no_text="取消", default="no",
+                ) == "yes"
+                and self._start_bootstrap_task("rag", retry_token=summary.confirmation_token)
+            ):
+                return
             if exit_code == 0 and summary.status == "ready":
                 self.statusBar().showMessage("预建记忆库完成。", 6000)
-            elif exit_code == 0:
+            elif exit_code == 0 or summary.status == "warning":
                 self.statusBar().showMessage("预建记忆库已结束，请查看摘要。", 6000)
             else:
                 self.statusBar().showMessage("预建记忆库失败，请查看诊断日志。", 8000)

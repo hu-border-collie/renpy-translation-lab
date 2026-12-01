@@ -265,7 +265,17 @@ JSONL 每行是一个对象，支持以下字段：
 
 命令输出会包含 `scan_scope`、`files_scanned`、`scanned`、`external_seed_records`、`external_seed_invalid_json`、`external_seed_filtered`、`external_seed_skipped`、`embedded`、`reused_embeddings`、`upserted` 和 history record 数量，方便确认预建库是否真的扫描并写入了内容。
 
-Ren’Py Batch 预建逐批保存通过校验的向量。中断后用相同范围和 embedding 配置重跑，`resumed_embeddings` 统计从检查点恢复的向量，`checkpointed_embeddings` 统计本轮读取或保存的检查点向量，`embedded` 只统计本次新生成的向量。全部向量通过校验后才发布历史库。生成向量期间，Batch 仍可使用匹配旧库的 embedding 配置读取已发布的历史，旧库保留到替换开始。
+Ren’Py 的显式 `bootstrap-rag` 会在派发前记录批次，并在校验前保存供应商返回的向量字段和可用用量。中断后用相同项目、输入和 embedding 配置重跑，匹配响应可离线重放。`resumed_embeddings` 统计从向量检查点或响应恢复的有效向量，`checkpointed_embeddings` 统计本轮读取或保存的检查点向量，`embedded` 只统计本次新生成的有效向量。全部向量通过校验后才发布历史库，期间仍可读取配置与旧库匹配的正式历史。
+
+如果批次已派发但响应未保存，`bootstrap-rag` 报告 `outcome_unknown`，`--strict-exit-codes` 返回 `3`。确认可能重复计费后，用输出里的 `confirmation_token` 重试这一批，保留原有语料参数，例如 `--seed-jsonl`：
+
+```powershell
+python gemini_translate_batch.py bootstrap-rag --skip-prepare --retry-unknown-rag <CONFIRMATION_TOKEN> --output json --strict-exit-codes
+```
+
+确认重试从现有输入恢复。令牌只匹配当前派发。再次派发仍无已保存响应时会生成新令牌。若确认的批次通过后还有未派发的批次，命令返回 `resume_required`，可用普通预建命令继续。
+
+若已保存响应校验失败，重复预建会离线重放该响应。确需重新请求时，先确认可能重复计费，再在预建停止后把日志指明的 `.receipt.json` 文件移出历史库下的 `.batch-rag-checkpoints`。重新预建时可继续复用其他匹配的批次。
 
 注意：`bootstrap-rag` 解决的是“build 前先用已有译文暖库”的问题；它不会让已经 build / split 完的旧请求动态吃到后续 apply 的新结果。需要滚动回灌时，仍要按波次重新 build，或等待后续动态波次编排能力。现有 store 缺 embedding identity 或与当前后端不兼容时，`build` / `apply` 不会自动清空；必须显式运行 `bootstrap-rag`（或 GUI「上下文库」预建）。
 
