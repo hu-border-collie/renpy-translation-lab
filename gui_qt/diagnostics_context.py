@@ -35,6 +35,7 @@ from .user_copy import (
     REPAIR_RECOVERY_COPY,
     DOCTOR_RUN_COPY,
     PROJECT_ANALYSIS_COPY,
+    SUGARCUBE_PROJECT_COPY,
     SYNC_REVISION_COPY,
     QUALITY_REPORT_EXPORT_LABEL,
     TRANSLATION_PLAN_COPY,
@@ -1558,7 +1559,7 @@ def sync_diagnostics_context(
         message = 'MV 支持 Gemini Batch 与耐久 Sync；原生验收仍单列。'
     elif engine == 'sugarcube':
         commands = sugarcube_cli_commands(python_exe, batch_script_path)
-        message = 'SugarCube 使用耐久 Sync。检查通过后可以打开 HTML 预览，再写出独立译版。'
+        message = SUGARCUBE_PROJECT_COPY['sync_message']
     return DiagnosticsContext(
         status=status,
         heading="同步翻译上下文",

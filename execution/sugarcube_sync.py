@@ -44,7 +44,7 @@ def _bounded_payload(payload, expected_ids, instruction, input_limit):
     expected = set(expected_ids)
     targets = [row for row in payload["texts"] if row["occurrence_id"] in expected]
     context = [row for row in payload["texts"] if row["occurrence_id"] not in expected]
-    actions = {row["action"] for row in targets if row["action"] is not None}
+    actions = {(row["passage_id"], row["action"]) for row in targets if row["action"] is not None}
     references = payload["references"]
     selected = {**payload, "expected_ids": list(expected_ids), "texts": targets, "references": []}
     if _input_estimate(instruction, plans.canonical_json(selected)) > input_limit:
@@ -56,9 +56,10 @@ def _bounded_payload(payload, expected_ids, instruction, input_limit):
 
     def priority(entry):
         _, row = entry
+        action = (row.get("source_passage_id", row["passage_id"]), row["action"])
         return (
-            0 if row["kind"] in ("macro_label", "wiki_label", "wiki_bare") and row["action"] in actions
-            else 1 if row["kind"] == "caller" or row["action"] in actions
+            0 if row["kind"] in ("macro_label", "wiki_label", "wiki_bare") and action in actions
+            else 1 if row["kind"] == "caller" or action in actions
             else 2
         )
 
@@ -67,12 +68,13 @@ def _bounded_payload(payload, expected_ids, instruction, input_limit):
         selected[key].append(entry)
         if _input_estimate(instruction, plans.canonical_json(selected)) > input_limit:
             selected[key].pop()
-    selected["texts"].sort(key=lambda row: row["offset"])
+    source_order = {row["occurrence_id"]: i for i, row in enumerate(payload["texts"])}
+    selected["texts"].sort(key=lambda row: source_order[row["occurrence_id"]])
     selected["references"].sort(key=references.index)
     return selected
 
 
-def _fit_scene(payload, expected_ids, instruction, input_limit, max_output_tokens):
+def _fit_request(payload, expected_ids, instruction, input_limit, max_output_tokens):
     expected = set(expected_ids)
     targets = [row for row in payload["texts"] if row["occurrence_id"] in expected]
     output = _output_estimate(targets)
@@ -85,16 +87,16 @@ def _fit_scene(payload, expected_ids, instruction, input_limit, max_output_token
         raise ValueError("sugarcube.sync.target_exceeds_token_budget")
     mid = len(expected_ids) // 2
     groups = [
-        ("action", row["action"]) if row["action"] is not None
-        else ("branch", row["branches"]) if row["branches"]
-        else ("text", row["offset"])
+        (row["passage_id"], "action", row["action"]) if row["action"] is not None
+        else (row["passage_id"], "branch", row["branches"]) if row["branches"]
+        else (row["passage_id"], "text", row["offset"])
         for row in targets
     ]
     boundaries = [index for index in range(1, len(groups)) if groups[index - 1] != groups[index]]
     if boundaries:
         mid = min(boundaries, key=lambda index: abs(index - mid))
     for group in (expected_ids[:mid], expected_ids[mid:]):
-        yield from _fit_scene(payload, group, instruction, input_limit, max_output_tokens)
+        yield from _fit_request(payload, group, instruction, input_limit, max_output_tokens)
 
 
 def _fingerprint(request):
@@ -176,9 +178,10 @@ class SugarCubeSync:
         max_output_tokens: int,
         input_budget_tokens: int | None = None,
         scene_budget: SugarCubeRequestBudget = SugarCubeRequestBudget(),
+        request_grouping: str = "scene",
         model_profile_snapshot: Mapping[str, Any] | None = None,
     ) -> plans.PlanBuild:
-        """Freeze scene prompts under both the input budget and the total window."""
+        """Freeze prompts with the selected grouping and input and output budgets."""
         if (
             type(context_window_tokens) is not int
             or type(max_output_tokens) is not int
@@ -191,7 +194,8 @@ class SugarCubeSync:
         if input_budget_tokens is not None:
             input_limit = min(input_limit, input_budget_tokens)
         preview = build_sugarcube_request_preview(
-            self.adapter, self.project, self.inventory, self.approved_ids, budget=scene_budget
+            self.adapter, self.project, self.inventory, self.approved_ids, budget=scene_budget,
+            grouping=request_grouping,
         )
         if preview.deferred:
             raise ValueError("sugarcube.sync.target_exceeds_scene_budget")
@@ -209,6 +213,7 @@ class SugarCubeSync:
             "context_window_tokens": context_window_tokens,
             "max_output_tokens": max_output_tokens,
             "scene_budget": asdict(scene_budget),
+            "request_grouping": request_grouping,
         }
         if input_budget_tokens is not None:
             policy["input_budget_tokens"] = input_budget_tokens
@@ -227,7 +232,7 @@ class SugarCubeSync:
             # a durable child change its targets without altering frozen rows.
             for row in payload["texts"]:
                 row.pop("role")
-            for selected, output_estimate in _fit_scene(
+            for selected, output_estimate in _fit_request(
                 payload, scene.expected_ids, instruction, input_limit, max_output_tokens
             ):
                 expected = selected["expected_ids"]

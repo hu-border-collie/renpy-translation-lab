@@ -702,7 +702,7 @@ def _summarize_doctor_parsed(
             mode=mode,
             detail_facts=[*format_coverage_detail_facts(coverage), *filter(None, review_details), *operation_details])
     if mode == 'sugarcube_html':
-        from gui_qt.user_copy import SUGARCUBE_PROJECT_COPY
+        from gui_qt.user_copy import SUGARCUBE_PROJECT_COPY, SUGARCUBE_REQUEST_GROUPING_LABELS
 
         info = parsed.get('sugarcube') or {}
         coverage = parsed.get('coverage') or {}
@@ -715,13 +715,17 @@ def _summarize_doctor_parsed(
             message = SUGARCUBE_PROJECT_COPY['review_required']
         else:
             message = str(issues[0].get('message')) if issues else SUGARCUBE_PROJECT_COPY['ready_message']
+        details = format_coverage_detail_facts(coverage)
+        grouping = SUGARCUBE_REQUEST_GROUPING_LABELS.get(info.get('request_grouping'))
+        if grouping:
+            details.append(f"{SUGARCUBE_PROJECT_COPY['grouping_label']}：{grouping}")
+        details.extend(str(info[key]) for key in ('source_html', 'output_html') if info.get(key))
         return DoctorSummary(
             status='blocked' if blocked else 'ready', mode=mode,
             heading=SUGARCUBE_PROJECT_COPY['blocked_heading' if blocked else 'ready_heading'],
             message=message,
             facts=[f"引擎：SugarCube {info['format_version']}"] if info.get('format_version') else [],
-            detail_facts=[*format_coverage_detail_facts(coverage),
-                          *[str(info[key]) for key in ('source_html', 'output_html') if info.get(key)]],
+            detail_facts=details,
             findings=[str(issue.get('message') or '') for issue in issues],
         )
     layout_status = parsed.get("layout_status") if isinstance(parsed.get("layout_status"), str) else ""

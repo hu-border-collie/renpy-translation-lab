@@ -111,6 +111,25 @@ class SugarCubeRequestTests(unittest.TestCase):
         self.assertEqual(result_text.placeholders, ("$points", "?name"))
         self.assertEqual(self.build(ids=self.ids[::-1]).to_dict(), plan.to_dict())
 
+    def test_file_order_groups_passages_and_retains_read_only_relationships(self):
+        self.inputs("short_event.html", lambda html: html.replace('startnode="1"', 'startnode="20"')
+                    .replace('pid="1"', 'pid="20"').replace('pid="2"', 'pid="10"'))
+        plan = self.build(ids=self.ids[::-1], grouping="file_order")
+        request, = plan.requests
+        self.assertIsNone(request.passage_id)
+        self.assertEqual(request.expected_ids, tuple(self.ids))
+        self.assertEqual(list(dict.fromkeys(row.passage_id for row in self.targets(request))),
+                         ["20", "10"])
+        self.assertEqual([ref.assignments for ref in request.references if ref.kind == "caller"],
+                         [(("$points", "2"),), (("$points", "-1"),)])
+        self.assertEqual(len([ref for ref in request.references if ref.kind == "include"]), 2)
+        self.assertTrue(all(row["role"] == "context"
+                            for ref in request.to_dict()["references"] for row in ref["texts"]))
+
+        split = self.build(grouping="file_order", budget=SugarCubeRequestBudget(max_items=4))
+        self.assertGreater(len(split.requests), 1)
+        self.assertEqual([item for chunk in split.requests for item in chunk.expected_ids], self.ids)
+
     def test_request_inference_is_independent_of_names_and_action_count(self):
         def edit(html):
             return (

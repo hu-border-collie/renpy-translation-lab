@@ -179,12 +179,17 @@ class MvProjectSetupRequiredError(ValueError):
     """A project execution must wait for explicit MV material configuration."""
 
 
+DEFAULT_SUGARCUBE_REQUEST_GROUPING = "file_order"
+SUGARCUBE_REQUEST_GROUPINGS = (DEFAULT_SUGARCUBE_REQUEST_GROUPING, "scene")
+
+
 @dataclass(frozen=True)
 class SugarCubeProjectConfig:
     root: Path
     source_html: Path
     output_html: Path
     candidate_ids: tuple[str, ...]
+    request_grouping: str = DEFAULT_SUGARCUBE_REQUEST_GROUPING
 
 
 def read_sugarcube_project_config(
@@ -215,7 +220,10 @@ def read_sugarcube_project_config(
     if (not isinstance(ids, list) or any(not isinstance(item, str) or not item.strip() for item in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError("sugarcube.candidate_ids must be a list of unique nonempty IDs.")
-    return SugarCubeProjectConfig(root, source, output, tuple(ids))
+    grouping = section.get("request_grouping", DEFAULT_SUGARCUBE_REQUEST_GROUPING)
+    if not isinstance(grouping, str) or grouping not in SUGARCUBE_REQUEST_GROUPINGS:
+        raise ValueError("sugarcube.request_grouping must be file_order or scene.")
+    return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping)
 
 
 def _path(value: Any, base: Path, label: str) -> Path:

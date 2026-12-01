@@ -11,6 +11,7 @@ from typing import Sequence
 
 from .contracts import CandidateInventory, ProjectDiscovery
 from .coverage import digest_json, stable_json_dumps
+from .project_config import SUGARCUBE_REQUEST_GROUPINGS
 from .sugarcube import SugarCubeAdapter
 from .sugarcube_markup import BranchArm, MarkupEvent, placeholders, read_story, scan_passage
 
@@ -74,7 +75,7 @@ class RequestReference:
 @dataclass(frozen=True)
 class SugarCubeRequestPreview:
     request_id: str
-    passage_id: str
+    passage_id: str | None
     scene: tuple[int, int] | None
     expected_ids: tuple[str, ...]
     texts: tuple[RequestText, ...]
@@ -178,11 +179,11 @@ def _chunk_targets(
     size = 0
     blocks = groupby(
         rows,
-        key=lambda row: ("action", row.action)
+        key=lambda row: (row.passage_id, "action", row.action)
         if row.action is not None
-        else ("branch", row.branches)
+        else (row.passage_id, "branch", row.branches)
         if row.branches
-        else ("text", row.offset),
+        else (row.passage_id, "text", row.offset),
     )
     for _, grouped in blocks:
         group = []
@@ -331,8 +332,11 @@ def build_sugarcube_request_preview(
     approved_ids: Sequence[str],
     *,
     budget: SugarCubeRequestBudget = SugarCubeRequestBudget(),
+    grouping: str = "scene",
 ) -> SugarCubePlanPreview:
-    """Group approved targets by statically evidenced scenes without evaluating TwineScript."""
+    """Group approved targets by export order or static scenes and retain read-only context."""
+    if grouping not in SUGARCUBE_REQUEST_GROUPINGS:
+        raise ValueError("sugarcube.preview.invalid_grouping")
     approved = {
         row.occurrence_id for row in adapter.extract_occurrences(project, inventory, approved_ids)
     }
@@ -375,72 +379,77 @@ def build_sugarcube_request_preview(
     outgoing, incoming, include_diagnostics = _include_references(
         events_by_passage, rows_by_passage, names
     )
-    requests, deferred = [], []
+    passage_order = {passage.attributes["pid"]: idx for idx, passage in enumerate(story.passages)}
+    boundaries_by_passage = {}
+    scenes = defaultdict(list)
+    row_scenes = {}
     for pid, rows in rows_by_passage.items():
         boundaries = _scene_boundaries(rows, events_by_passage[pid], names)
-        scenes: dict[tuple[int, int] | None, list[RequestText]] = defaultdict(list)
+        boundaries_by_passage[pid] = boundaries
         for row in rows:
-            scenes[_scene(row.branches, boundaries)].append(row)
-        for scene, scene_rows in scenes.items():
-            chunks, oversized = _chunk_targets(
-                [row for row in scene_rows if row.occurrence_id in approved],
-                budget,
-            )
-            deferred.extend(oversized)
-            for chunk in chunks:
-                target_ids = tuple(row.occurrence_id for row in chunk)
-                target_set = set(target_ids)
-                actions = {row.action for row in chunk if row.action is not None}
-                siblings = [row for row in scene_rows if row.occurrence_id not in target_set]
-                other_local = sorted(
-                    siblings, key=lambda row: (row.action not in actions, row.offset)
+            key = (pid, _scene(row.branches, boundaries))
+            row_scenes[row.occurrence_id] = key
+            scenes[key].append(row)
+
+    groups = (
+        ([row for rows in rows_by_passage.values() for row in rows],)
+        if grouping == "file_order" else scenes.values()
+    )
+    requests, deferred = [], []
+    for group in groups:
+        chunks, oversized = _chunk_targets(
+            [row for row in group if row.occurrence_id in approved], budget,
+        )
+        deferred.extend(oversized)
+        for chunk in chunks:
+            target_ids = tuple(row.occurrence_id for row in chunk)
+            target_set = set(target_ids)
+            parts = defaultdict(list)
+            for row in chunk:
+                parts[row_scenes[row.occurrence_id]].append(row)
+            trigger_labels, linked_refs, other_local, other_refs = [], [], [], []
+            for (pid, scene), targets in parts.items():
+                actions = {row.action for row in targets if row.action is not None}
+                local = sorted(
+                    (row for row in scenes[pid, scene] if row.occurrence_id not in target_set),
+                    key=lambda row: (row.action not in actions, row.offset),
                 )
                 if scene is not None:
-                    other_local.extend(scenes.get(None, ()))
+                    local.extend(row for row in scenes.get((pid, None), ())
+                                 if row.occurrence_id not in target_set)
                 references = [
-                    ref
-                    for ref in outgoing[pid]
-                    if _scene(ref.branches, boundaries) in (None, scene)
+                    ref for ref in outgoing[pid]
+                    if _scene(ref.branches, boundaries_by_passage[pid]) in (None, scene)
                     and (ref.action is None or ref.action in actions)
                 ]
                 references.extend(incoming[pid])
-                for row in chunk:
+                for row in targets:
                     target = names.get(row.destination, "")
                     if target and target != pid:
-                        references.append(
-                            RequestReference(
-                                "destination",
-                                target,
-                                pid,
-                                row.offset,
-                                row.branches,
-                                row.action,
-                                row.selector,
-                                row.occurrence_id,
-                                texts=tuple(rows_by_passage.get(target, ())[:1]),
-                            )
-                        )
-                trigger_labels = [
-                    row
-                    for row in other_local
-                    if row.kind in _ACTION_LABELS and row.action in actions
-                ]
-                linked_refs = [
-                    ref
-                    for ref in references
-                    if ref.kind == "caller" or (ref.kind == "include" and ref.action in actions)
-                ]
-                entries = [
-                    *trigger_labels,
-                    *linked_refs,
-                    *(row for row in other_local if row not in trigger_labels),
-                    *(ref for ref in references if ref not in linked_refs),
-                ]
-                local, kept, omitted = _bounded_context(entries, budget.max_context_chars)
-                texts = tuple(sorted((*chunk, *local), key=lambda row: row.offset))
-                request = SugarCubeRequestPreview("", pid, scene, target_ids, texts, kept, omitted)
-                key = digest_json([_SCHEMA_VERSION, project.source_fingerprint, asdict(request)])
-                requests.append(replace(request, request_id="sugarcube-preview:" + key))
+                        references.append(RequestReference(
+                            "destination", target, pid, row.offset, row.branches, row.action,
+                            row.selector, row.occurrence_id, texts=tuple(rows_by_passage.get(target, ())[:1]),
+                        ))
+                for row in local:
+                    if row.kind in _ACTION_LABELS and row.action in actions:
+                        trigger_labels.append(row)
+                    else:
+                        other_local.append(row)
+                for ref in references:
+                    if ref.kind == "caller" or (ref.kind == "include" and ref.action in actions):
+                        linked_refs.append(ref)
+                    else:
+                        other_refs.append(ref)
+            entries = dict.fromkeys((*trigger_labels, *linked_refs, *other_local, *other_refs))
+            local, kept, omitted = _bounded_context(tuple(entries), budget.max_context_chars)
+            texts = tuple(sorted(
+                (*chunk, *local), key=lambda row: (passage_order[row.passage_id], row.offset),
+            ))
+            passage_id = chunk[0].passage_id if chunk[0].passage_id == chunk[-1].passage_id else None
+            scene = next(iter(parts))[1] if grouping == "scene" else None
+            request = SugarCubeRequestPreview("", passage_id, scene, target_ids, texts, kept, omitted)
+            key = digest_json([_SCHEMA_VERSION, project.source_fingerprint, asdict(request)])
+            requests.append(replace(request, request_id="sugarcube-preview:" + key))
     return SugarCubePlanPreview(
         project.source_fingerprint,
         tuple(requests),

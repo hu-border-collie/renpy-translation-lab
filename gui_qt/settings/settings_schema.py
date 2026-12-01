@@ -29,7 +29,12 @@ from context_engine.embedding_runtime import (
     SUPPORTED_EMBEDDING_BACKENDS,
     parse_embedding_output_dimension,
 )
-from engine_adapters.project_config import SUPPORTED_ENGINES, project_engine
+from engine_adapters.project_config import (
+    DEFAULT_SUGARCUBE_REQUEST_GROUPING,
+    SUGARCUBE_REQUEST_GROUPINGS,
+    SUPPORTED_ENGINES,
+    project_engine,
+)
 from engine_adapters.rpgmaker_mv_fields import DISPLAY_FIELDS, parse_display_fields
 from foundation.runtime_config_values import (
     DEFAULT_BATCH_DISPLAY_NAME_PREFIX,
@@ -76,6 +81,7 @@ from gui_qt.user_copy import (
     SYNC_TIMEOUT_COPY,
     MV_PROJECT_COPY,
     SUGARCUBE_PROJECT_COPY,
+    SUGARCUBE_REQUEST_GROUPING_LABELS,
 )
 
 
@@ -123,6 +129,7 @@ class SettingField:
     inherit_on_null: bool | None = None
     inherit_on_empty: bool = False
     allow_numeric_bool: bool = False
+    choice_labels: Mapping[str, str] | None = None
 
     @property
     def recommended_value(self) -> SettingValue:
@@ -198,6 +205,10 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
     SettingField('sugarcube_output_html', ('sugarcube', 'output_html'),
                  SUGARCUBE_PROJECT_COPY['output_label'], SUGARCUBE_PROJECT_COPY['output_description'],
                  'str', '', '项目与资源', allow_empty=True),
+    SettingField('sugarcube_request_grouping', ('sugarcube', 'request_grouping'),
+                 SUGARCUBE_PROJECT_COPY['grouping_label'], SUGARCUBE_PROJECT_COPY['grouping_description'],
+                 'str', DEFAULT_SUGARCUBE_REQUEST_GROUPING, '项目与资源',
+                 choices=SUGARCUBE_REQUEST_GROUPINGS, choice_labels=SUGARCUBE_REQUEST_GROUPING_LABELS),
     SettingField('sugarcube_candidate_ids', ('sugarcube', 'candidate_ids'),
                  SUGARCUBE_PROJECT_COPY['scope_label'], SUGARCUBE_PROJECT_COPY['scope_description'],
                  'list', [], '项目与资源', allow_empty=True),
