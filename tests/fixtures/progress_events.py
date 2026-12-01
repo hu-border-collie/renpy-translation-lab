@@ -114,3 +114,158 @@ STALE_LATE_EVENT_SNAPSHOT = UnifiedProgressSnapshot(
     status="running",
     primary=ProgressCounter(label="旧任务", current=99, total=100, unit="条"),
 )
+
+# -- P1 fixtures (sync_keywords, sync_translation, bootstrap) ----------------
+
+SYNC_KEYWORD_PARTIAL_MANIFEST: dict[str, object] = {
+    "job_state": "SYNC_PARTIAL",
+    "summary": {"chunk_count": 768},
+    "sync_summary": {
+        "request_count": 768,
+        "restored_request_count": 655,
+        "pending_request_count": 113,
+        "processed_pending_request_count": 113,
+        "checkpointed_request_count": 768,
+        "successful_request_count": 740,
+        "failed_request_count": 28,
+        "contract_partial_requests": 4,
+        "contract_final_complete_chunks": 736,
+    },
+}
+
+SYNC_KEYWORD_INTERRUPTED_MANIFEST: dict[str, object] = {
+    "job_state": "SYNC_RUNNING",
+    "summary": {"chunk_count": 768},
+    "sync_summary": {
+        "request_count": 768,
+        "restored_request_count": 655,
+        "pending_request_count": 113,
+        "processed_pending_request_count": 20,
+        "checkpointed_request_count": 675,
+        "successful_request_count": 675,
+        "failed_request_count": 0,
+        "contract_partial_requests": 0,
+        "contract_final_complete_chunks": 675,
+    },
+}
+
+SYNC_KEYWORD_COMPLETED_MANIFEST: dict[str, object] = {
+    "job_state": "SYNC_COMPLETED",
+    "summary": {"chunk_count": 768},
+    "sync_summary": {
+        "request_count": 768,
+        "restored_request_count": 655,
+        "pending_request_count": 113,
+        "processed_pending_request_count": 113,
+        "checkpointed_request_count": 768,
+        "successful_request_count": 768,
+        "failed_request_count": 0,
+        "contract_partial_requests": 0,
+        "contract_final_complete_chunks": 768,
+    },
+}
+
+DURABLE_SYNC_PREPARING_SNAPSHOT: dict[str, object] = {
+    "run_id": "run-fixture-01",
+    "run_status": "preparing",
+    "next_action": "",
+    "progress": {
+        "items": {},
+        "requests": {},
+    },
+}
+
+DURABLE_SYNC_RUNNING_SNAPSHOT: dict[str, object] = {
+    "run_id": "run-fixture-01",
+    "run_status": "running",
+    "next_action": "",
+    "progress": {
+        "items": {"expected": 100, "accepted": 40, "unresolved": 60},
+        "requests": {"total": 10, "succeeded": 4, "pending": 5, "in_flight": 1},
+    },
+}
+
+DURABLE_SYNC_WAITING_SNAPSHOT: dict[str, object] = {
+    "run_id": "run-fixture-01",
+    "run_status": "waiting",
+    "next_action": "",
+    "progress": {
+        "items": {"expected": 100, "accepted": 40, "unresolved": 60},
+        "requests": {"total": 10, "succeeded": 4, "pending": 5, "in_flight": 1},
+    },
+}
+
+DURABLE_SYNC_CANCEL_REQUESTED_SNAPSHOT: dict[str, object] = {
+    "run_id": "run-fixture-01",
+    "run_status": "running",
+    "cancellation": {"requested": True},
+    "next_action": "",
+    "progress": {
+        "items": {"expected": 100, "accepted": 50, "unresolved": 50},
+        "requests": {"total": 10, "succeeded": 5, "pending": 4, "in_flight": 1},
+    },
+}
+
+DURABLE_SYNC_PARTIAL_SNAPSHOT: dict[str, object] = {
+    "run_id": "run-fixture-01",
+    "run_status": "completed_with_errors",
+    "next_action": "check_or_derive",
+    "progress": {
+        "items": {"expected": 100, "accepted": 88, "unresolved": 12},
+        "requests": {
+            "total": 10,
+            "succeeded": 8,
+            "retryable_failed": 1,
+            "terminal_failed": 1,
+            "outcome_unknown": 2,
+        },
+    },
+}
+
+DURABLE_SYNC_CANCELLED_SNAPSHOT: dict[str, object] = {
+    "run_id": "run-fixture-01",
+    "run_status": "cancelled",
+    "next_action": "resume",
+    "progress": {
+        "items": {"expected": 100, "accepted": 60, "unresolved": 40},
+        "requests": {"total": 10, "succeeded": 6, "pending": 4, "in_flight": 0},
+    },
+}
+
+DURABLE_SYNC_COMPLETED_SNAPSHOT: dict[str, object] = {
+    "run_id": "run-fixture-01",
+    "run_status": "completed",
+    "next_action": "check",
+    "progress": {
+        "items": {"expected": 100, "accepted": 100, "unresolved": 0},
+        "requests": {"total": 10, "succeeded": 10, "pending": 0, "in_flight": 0},
+    },
+}
+
+DURABLE_SYNC_FAILED_SNAPSHOT: dict[str, object] = {
+    "run_id": "run-fixture-01",
+    "run_status": "failed",
+    "next_action": "derive",
+    "progress": {
+        "items": {"expected": 100, "accepted": 10, "unresolved": 90},
+        "requests": {"total": 10, "succeeded": 1, "terminal_failed": 3},
+    },
+}
+
+MV_BOOTSTRAP_STDERR_SEQUENCE: tuple[str, ...] = (
+    "MV context preparation: 20 segments, 4 reused, 16 pending.",
+    "MV context embedding request: 1-16/16",
+    "MV context checkpoint progress: 16/16 saved, 0 resumed.",
+    "MV context embedding progress: 16/16",
+    "MV context preparation complete: 20 segments.",
+)
+
+RENPY_SOURCE_INDEX_STDERR_SEQUENCE: tuple[str, ...] = (
+    "- Total segments scanned from files: 40",
+    "- New/updated segments (need embeddings): 30",
+    "- Unchanged segments (reusing embeddings): 10",
+    "Reused embeddings written: 10",
+    "Generating embeddings for 30 segments",
+    "Source index embedding progress: 40/40 scanned, 15 embedded, 25 stored",
+    "Sync complete.",
+)

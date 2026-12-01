@@ -19,6 +19,7 @@ import re
 import json
 import hashlib
 from collections.abc import Mapping
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable
@@ -109,16 +110,20 @@ from gui_qt.reports.bootstrap_report import (
     BootstrapProgressState,
     BootstrapProgressTracker,
     BootstrapSummary,
+    bootstrap_progress_snapshot,
     create_bootstrap_progress_state,
     create_bootstrap_progress_tracker,
-    format_bootstrap_progress_bar_label,
-    format_bootstrap_progress_facts,
     read_batch_context_flags,
     running_bootstrap_summary,
     stale_bootstrap_summary,
     summarize_rag_bootstrap_output,
     summarize_source_index_bootstrap_output,
     update_bootstrap_progress_from_line,
+)
+from gui_qt.reports.progress_display import (
+    ProgressIdentity,
+    format_progress_fact_lines,
+    matches_progress_identity,
 )
 from gui_qt.dialogs.apply_failure_dialog import ApplyFailureDialog
 from gui_qt.reports.apply_failure_report import (
@@ -197,7 +202,11 @@ from gui_qt.reports.keyword_merge_report import (
     read_keyword_candidate_snapshot,
     summarize_keyword_merge_result,
 )
-from gui_qt.reports.keyword_report import summarize_keyword_result_from_manifest
+from gui_qt.reports.keyword_report import (
+    summarize_keyword_result_from_manifest,
+    sync_keyword_progress_from_manifest,
+    sync_keyword_progress_snapshot,
+)
 from gui_qt.reports.revision_report import (
     summarize_revision_apply_envelope,
     summarize_revision_apply_output,
@@ -219,7 +228,11 @@ from gui_qt.reports.split_report import (
     translation_split_ready,
 )
 from gui_qt.workflows.split_batch_workflow import SplitBatchQueueWorkflow
-from gui_qt.workflows.sync_translation_workflow import SyncTranslationWorkflow, durable_sync_facts
+from gui_qt.workflows.sync_translation_workflow import (
+    SyncTranslationWorkflow,
+    durable_sync_facts,
+    durable_sync_progress_snapshot,
+)
 from gui_qt.widgets.split_status_delegate import SPLIT_ACTION_DATA_ROLE, SplitStatusActionDelegate
 from gui_qt.widgets.split_status_table_helpers import is_split_action_column, split_action_item_payload
 from gui_qt.dialogs.retry_preview_dialog import RetryPreviewDialog
@@ -515,6 +528,7 @@ from gui_qt.workflows.workflow_factory import create_workflow, resume_workflow
 from gui_qt.reports.workflow_progress import (
     WorkflowProgressState,
     create_workflow_progress_state,
+    strip_progress_eta_suffix,
     update_workflow_progress_from_line,
 )
 from gui_qt.widgets.widget_helpers import (
@@ -761,6 +775,7 @@ class MainWindow(QMainWindow):
         self._durable_status_output_lines: list[str] = []
         self._durable_status_poll_active = False
         self._durable_status_run_id = ""
+        self._durable_status_project_key = ""
         self._durable_status_identity_dir = None
         self._durable_status_runner = None
         self._durable_status_poll_timer = QTimer(self)
@@ -789,6 +804,8 @@ class MainWindow(QMainWindow):
         self._bootstrap_progress_tracker: BootstrapProgressTracker | None = None
         self._workflow_progress: WorkflowProgressState | None = None
         self._workflow_progress_base_facts: list[str] = []
+        self._workflow_progress_run_id: str = ""
+        self._progress_stopping: bool = False
         self._bootstrap_progress_eta_timer = QTimer(self)
         self._bootstrap_progress_eta_timer.setInterval(1000)
         self._bootstrap_progress_eta_timer.timeout.connect(
@@ -10100,6 +10117,7 @@ class MainWindow(QMainWindow):
         if display.progress is not None:
             self._workflow_progress = display.progress
             self._workflow_progress_base_facts = list(display.facts)
+            self._workflow_progress_run_id = str(display.selected_manifest_path or "")
             self._apply_workflow_progress_ui()
         self._sync_timeline_from_workflow_status(
             display.status,
@@ -10236,6 +10254,8 @@ class MainWindow(QMainWindow):
         self._bootstrap_progress_tracker = None
         self._workflow_progress = None
         self._workflow_progress_base_facts = []
+        self._workflow_progress_run_id = ""
+        self._progress_stopping = False
         if hasattr(self, "_bootstrap_progress_eta_timer"):
             self._bootstrap_progress_eta_timer.stop()
         if hasattr(self, "workflow_progress_bar"):
@@ -10249,35 +10269,125 @@ class MainWindow(QMainWindow):
     def _clear_workflow_progress_ui(self) -> None:
         self._workflow_progress = None
         self._workflow_progress_base_facts = []
+        self._workflow_progress_run_id = ""
+        self._progress_stopping = False
         if hasattr(self, "workflow_progress_bar"):
             self.workflow_progress_bar.setVisible(False)
         if hasattr(self, "workflow_progress_label"):
             self.workflow_progress_label.setVisible(False)
 
+    def _adapt_workflow_progress_for_display(self) -> object | None:
+        state = getattr(self, "_workflow_progress", None)
+        if state is None:
+            return None
+        if getattr(state, "kind", "") == "sync_keywords":
+            project_key = str(self.state.get_game_root() or "")
+            run_id = str(
+                getattr(self._workflow, "manifest_path", "")
+                or getattr(self, "_workflow_progress_run_id", "")
+                or ""
+            )
+            stopping = bool(getattr(self, "_progress_stopping", False)) and (
+                getattr(self, "_active_command", "") == "translation_workflow"
+            )
+            return sync_keyword_progress_snapshot(
+                state,
+                project_key=project_key,
+                run_id=run_id,
+                stopping=stopping,
+            )
+        return state
+
     def _apply_workflow_progress_ui(self) -> None:
         if not hasattr(self, "workflow_progress_bar"):
             return
 
+        adapted = self._adapt_workflow_progress_for_display()
         page = self._workflow_status_page()
         if page is not None and callable(getattr(page, "set_workflow_progress", None)):
-            page.set_workflow_progress(self._workflow_progress)
-            state = self._workflow_progress
-            facts = list(self._workflow_progress_base_facts)
-            if state is not None:
-                for fact in state.facts:
-                    if fact and fact not in facts:
-                        facts.append(fact)
+            page.set_workflow_progress(adapted)
+            if adapted is not None and hasattr(adapted, "extra_facts"):
+                facts = format_progress_fact_lines(
+                    adapted,
+                    base_facts=self._workflow_progress_base_facts,
+                )
+            else:
+                state = self._workflow_progress
+                facts = list(self._workflow_progress_base_facts)
+                if state is not None:
+                    for fact in state.facts:
+                        if fact and fact not in facts:
+                            facts.append(fact)
             if callable(getattr(page, "set_workflow_facts", None)):
                 page.set_workflow_facts(facts)
             return
 
         apply_progress_to_widgets(
             self.workflow_progress_bar,
-            self._workflow_progress,
+            adapted,
             label_widget=getattr(self, "workflow_progress_label", None),
             facts_widget=getattr(self, "workflow_facts_label", None),
             base_facts=self._workflow_progress_base_facts,
         )
+
+    def _restore_sync_keyword_progress_after_interrupt(
+        self,
+        last_progress: WorkflowProgressState | None,
+        *,
+        manifest_path: str = "",
+        update_status: str = "",
+    ) -> None:
+        """Keep last trusted sync_keywords progress visible after stop or non-zero exit."""
+        from .work_modes import WorkMode
+
+        keywords_page = getattr(self, "keywords_page", None)
+        if keywords_page is None:
+            return
+        state_obj = getattr(self, "state", None)
+        game_root = state_obj.get_game_root() if state_obj is not None else None
+        project_key = str(game_root or "")
+        restored_progress: WorkflowProgressState | None = None
+        restored_run_id = str(manifest_path or "")
+
+        candidate_path: Path | str | None = manifest_path or None
+        if candidate_path is None and state_obj is not None and game_root is not None:
+            try:
+                candidate_path = state_obj.get_latest_manifest_path_for_mode(
+                    game_root,
+                    WorkMode.SYNC_KEYWORD_EXTRACTION,
+                )
+            except ValueError:
+                candidate_path = None
+        if candidate_path and state_obj is not None:
+            try:
+                loaded_manifest = state_obj.load_resume_manifest(
+                    candidate_path,
+                    work_mode=WorkMode.SYNC_KEYWORD_EXTRACTION,
+                )
+            except ValueError:
+                loaded_manifest = None
+            if isinstance(loaded_manifest, dict):
+                manifest_progress = sync_keyword_progress_from_manifest(loaded_manifest)
+                if manifest_progress.visible:
+                    restored_progress = manifest_progress
+                    restored_run_id = str(candidate_path)
+
+        if restored_progress is None and last_progress is not None and last_progress.visible:
+            fallback_status = "paused_resumable" if update_status == "stopped" else "failed"
+            restored_progress = replace(
+                last_progress,
+                status=fallback_status,
+                remaining_seconds=None,
+                label=strip_progress_eta_suffix(last_progress.label),
+            )
+
+        snapshot = sync_keyword_progress_snapshot(
+            restored_progress,
+            project_key=project_key,
+            run_id=restored_run_id,
+        )
+        if snapshot is not None:
+            keywords_page.set_workflow_progress(snapshot)
 
     def _workflow_progress_kind_for_step(self, step: Any) -> str:
         spec = work_mode_spec(self._current_work_mode())
@@ -10299,56 +10409,25 @@ class MainWindow(QMainWindow):
             self._apply_bootstrap_progress_ui()
 
     def _adapt_bootstrap_progress_for_page(self) -> object | None:
-        """Adapt BootstrapProgressState into the generic page progress shape.
-
-        Maps ``total_segments``/``stored_segments`` onto the ``total``/``current``
-        fields TaskStatusSection renders, and carries the formatted label and
-        facts instead of dropping them (#298 review).
-        """
-        from types import SimpleNamespace
-
+        """Adapt ``BootstrapProgressState`` into a ``UnifiedProgressSnapshot``."""
         state = self._bootstrap_progress
         if state is None:
             return None
-        if state.kind == "rag" and not (state.phase.startswith("mv_") or state.phase == "done"):
-            progress = self._workflow_progress
-            if progress is not None and progress.visible:
-                return progress
-            return SimpleNamespace(
-                visible=True,
-                indeterminate=True,
-                total=0,
-                current=0,
-                label="正在处理…",
-                facts=[],
-            )
+        stopping = bool(getattr(self, "_progress_stopping", False))
         tracker = self._bootstrap_progress_tracker
         if tracker is not None:
             tracker.observe(state)
-        facts = format_bootstrap_progress_facts(state)
-        if state.phase.startswith("mv_") or (state.total_segments <= 0 and state.stored_segments <= 0):
-            return SimpleNamespace(
-                visible=True,
-                indeterminate=True,
-                total=0,
-                current=0,
-                label=format_bootstrap_progress_bar_label(state),
-                facts=facts,
-            )
-        total = max(int(state.total_segments), 1)
-        current = min(max(int(state.stored_segments), 0), total)
         remaining = (
             tracker.estimate_remaining_seconds(state)
-            if tracker is not None
+            if tracker is not None and not stopping
             else None
         )
-        return SimpleNamespace(
-            visible=True,
-            indeterminate=False,
-            total=total,
-            current=current,
-            label=format_bootstrap_progress_bar_label(state, remaining),
-            facts=facts,
+        return bootstrap_progress_snapshot(
+            state,
+            workflow_progress=self._workflow_progress,
+            remaining_seconds=remaining,
+            project_key=str(self.state.get_game_root() or ""),
+            stopping=stopping,
         )
 
     def _apply_bootstrap_progress_ui(self) -> None:
@@ -10366,9 +10445,15 @@ class MainWindow(QMainWindow):
 
         label_widget = getattr(self, "workflow_progress_label", None)
         state = self._bootstrap_progress
-        if self._active_command == "bootstrap_rag" and self.kill_btn.isEnabled():
+        if self._active_command == "bootstrap_rag" and (
+            self.kill_btn.isEnabled() or bool(getattr(self, "_progress_stopping", False))
+        ):
             workflow_state = getattr(self, "_workflow_progress", None)
-            if workflow_state is not None and workflow_state.visible:
+            if (
+                workflow_state is not None
+                and workflow_state.visible
+                and not bool(getattr(self, "_progress_stopping", False))
+            ):
                 self._apply_workflow_progress_ui()
                 return
             apply_progress_to_widgets(
@@ -10387,11 +10472,15 @@ class MainWindow(QMainWindow):
             return
 
         adapted = self._adapt_bootstrap_progress_for_page()
-        facts_widget = (
-            getattr(self, "workflow_facts_label", None)
-            if getattr(adapted, "facts", None)
-            else None
+        has_facts = bool(
+            adapted is not None
+            and (
+                getattr(adapted, "extra_facts", None)
+                or getattr(adapted, "metrics", None)
+                or getattr(adapted, "facts", None)
+            )
         )
+        facts_widget = getattr(self, "workflow_facts_label", None) if has_facts else None
         apply_progress_to_widgets(
             self.workflow_progress_bar,
             adapted,
@@ -12245,6 +12334,8 @@ class MainWindow(QMainWindow):
         self._clear_log_view()
         self._show_workbench_log_drawer()
         self._bootstrap_output_lines = []
+        self._progress_stopping = False
+        self._workflow_progress_run_id = ""
         progress = create_bootstrap_progress_state(kind)
         self._bootstrap_progress = progress
         self._bootstrap_progress_tracker = (
@@ -12567,12 +12658,14 @@ class MainWindow(QMainWindow):
         if step_key not in {"sync-start", "sync-resume", "sync-derive"}:
             return
         self._durable_status_run_id = self._workflow.run_id if step_key == "sync-resume" else ""
+        self._durable_status_project_key = str(self.state.get_game_root() or "")
         self._durable_status_poll_active = True
         self._durable_status_poll_timer.start(3000)
 
     def _durable_status_launch_args(self, step) -> list[str]:
         if step.key in {"sync-start", "sync-derive"}:
             self._durable_status_run_id = ""
+        self._durable_status_project_key = str(self.state.get_game_root() or "")
         if step.key not in {"sync-start", "sync-derive"} or not self._durable_status_polling_supported():
             return step.args
         directory = QTemporaryDir()
@@ -12591,6 +12684,7 @@ class MainWindow(QMainWindow):
             runner.kill()
         if not preserve_identity:
             self._durable_status_identity_dir = None
+            self._durable_status_project_key = ""
 
     def _poll_durable_status(self) -> None:
         if not self._durable_status_poll_active or self._shutdown_requested:
@@ -12654,11 +12748,35 @@ class MainWindow(QMainWindow):
         snapshot_run_id = str(snapshot.get("run_id") or "").strip()
         if not expected_run_id or snapshot_run_id != expected_run_id:
             return
+        current_project_key = str(self.state.get_game_root() or "")
+        poll_project_key = str(
+            getattr(self, "_durable_status_project_key", "") or current_project_key
+        )
+        run_dir = str((envelope.get("artifacts") or {}).get("run_dir") or "")
+        expected_identity = ProgressIdentity(
+            project_key=current_project_key,
+            task_kind="sync_translation",
+            run_id=expected_run_id,
+        )
+        progress_snapshot = durable_sync_progress_snapshot(
+            snapshot,
+            project_key=poll_project_key,
+            run_dir=run_dir,
+        )
+        if progress_snapshot is None or not matches_progress_identity(
+            expected_identity,
+            progress_snapshot.identity,
+        ):
+            return
         page = getattr(self, "sync_translation_page", None)
         if page is None:
             return
-        page.set_run_snapshot(snapshot)
-        run_dir = str((envelope.get("artifacts") or {}).get("run_dir") or "")
+        page.set_run_snapshot(
+            snapshot,
+            project_key=current_project_key,
+            run_dir=run_dir,
+            stopping=bool(getattr(self, "_progress_stopping", False)),
+        )
         page.set_workflow_facts(durable_sync_facts(snapshot, run_dir=run_dir))
 
     def _on_resume_translation(self):
@@ -12822,6 +12940,33 @@ class MainWindow(QMainWindow):
         if self._is_doctor_active():
             self._stop_doctor_command("cancelled")
             return
+        runner_active = callable(getattr(self.runner, "is_active", None)) and bool(
+            self.runner.is_active()
+        )
+        active_cmd = str(getattr(self, "_active_command", "") or "")
+        if runner_active or active_cmd:
+            self._progress_stopping = True
+            eta_timer = getattr(self, "_bootstrap_progress_eta_timer", None)
+            if eta_timer is not None:
+                eta_timer.stop()
+            if active_cmd in {"bootstrap_source_index", "bootstrap_rag"} and getattr(
+                self, "_bootstrap_progress", None
+            ) is not None:
+                self._apply_bootstrap_progress_ui()
+            elif active_cmd == "translation_workflow":
+                if isinstance(self._workflow, SyncTranslationWorkflow):
+                    sync_page = getattr(self, "sync_translation_page", None)
+                    if sync_page is not None and callable(
+                        getattr(sync_page, "mark_stopping", None)
+                    ):
+                        sync_page.mark_stopping(
+                            project_key=str(self.state.get_game_root() or "")
+                        )
+                elif (
+                    getattr(self, "_workflow_progress", None) is not None
+                    and getattr(self._workflow_progress, "kind", "") == "sync_keywords"
+                ):
+                    self._apply_workflow_progress_ui()
         self.runner.kill()
         self._sync_revision_page_controls()
 
@@ -14525,6 +14670,8 @@ class MainWindow(QMainWindow):
         if self._workflow.manifest_path:
             facts.append(format_manifest_path_fact(self._workflow.manifest_path))
         self._workflow_progress_base_facts = list(facts)
+        self._workflow_progress_run_id = str(self._workflow.manifest_path or "")
+        self._progress_stopping = False
         progress_kind = self._workflow_progress_kind_for_step(step)
         self._workflow_progress = (
             create_workflow_progress_state(progress_kind)
@@ -14534,6 +14681,18 @@ class MainWindow(QMainWindow):
         self._workflow_step_output_lines = []
         self._set_workflow_summary("running", step.heading, step.message, facts)
         self._apply_workflow_progress_ui()
+        if isinstance(self._workflow, SyncTranslationWorkflow) and step.key in {
+            "sync-start",
+            "sync-derive",
+        }:
+            sync_page = getattr(self, "sync_translation_page", None)
+            if sync_page is not None and callable(
+                getattr(sync_page, "set_run_preparing", None)
+            ):
+                sync_page.set_run_preparing(
+                    project_key=str(self.state.get_game_root() or ""),
+                    run_id=str(getattr(self._workflow, "run_id", "") or ""),
+                )
         if step.script_basename == "gemini_translate.py":
             script_path = self.state.get_sync_script_path()
         else:
@@ -15543,7 +15702,11 @@ class MainWindow(QMainWindow):
                 ).strip()
                 if snapshot_run_id:
                     self._durable_status_run_id = snapshot_run_id
-                self.sync_translation_page.set_run_snapshot(snapshot)
+                self.sync_translation_page.set_run_snapshot(
+                    snapshot,
+                    project_key=str(self.state.get_game_root() or ""),
+                    run_dir=str(getattr(workflow, "run_dir", "") or ""),
+                )
                 run_is_terminal = str(snapshot.get("run_status") or "") in {
                     "completed",
                     "completed_with_errors",
@@ -15633,6 +15796,12 @@ class MainWindow(QMainWindow):
             and not update.should_continue
             and update.status == "done"
         )
+        last_sync_kw_progress = (
+            getattr(self, "_workflow_progress", None)
+            if step_key == "sync-keywords"
+            else None
+        )
+        last_sync_kw_manifest_path = str(getattr(workflow, "manifest_path", "") or "")
         if not archive_completed:
             self._set_workflow_update(update)
         self._clear_workflow_progress_ui()
@@ -15674,6 +15843,16 @@ class MainWindow(QMainWindow):
                 self._set_writeback_summary(
                     idle_writeback_summary_for_work_mode(finish_spec.mode)
                 )
+        if (
+            not sync_keyword_completed
+            and step_key == "sync-keywords"
+            and finish_spec.mode == WorkMode.SYNC_KEYWORD_EXTRACTION
+        ):
+            self._restore_sync_keyword_progress_after_interrupt(
+                last_sync_kw_progress,
+                manifest_path=last_sync_kw_manifest_path,
+                update_status=update.status,
+            )
         if update.status == "failed":
             message = (
                 "项目分析失败，请查看诊断与运行日志。"

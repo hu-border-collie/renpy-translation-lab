@@ -4,10 +4,15 @@ from __future__ import annotations
 import re
 
 from gui_qt.reports.check_report import WritebackSummary
+from gui_qt.reports.progress_display import (
+    ProgressCounter,
+    ProgressIdentity,
+    UnifiedProgressSnapshot,
+)
 from gui_qt.workflows.translation_workflow import WorkflowUpdate
 from gui_qt.reports.sync_usage_report import collect_sync_usage_facts
-from gui_qt.reports.workflow_progress import WorkflowProgressState
-from gui_qt.user_copy import MODEL_CONTRACT_COPY, SYNC_KEYWORD_COPY
+from gui_qt.reports.workflow_progress import WorkflowProgressState, strip_progress_eta_suffix
+from gui_qt.user_copy import MODEL_CONTRACT_COPY, PROGRESS_DISPLAY_COPY, SYNC_KEYWORD_COPY
 
 
 def _count(value: object) -> int | None:
@@ -75,6 +80,12 @@ def sync_keyword_progress_from_manifest(manifest: dict[str, object]) -> Workflow
     """Keep the latest pending-queue denominator; support pre-queue manifests."""
     summary = manifest.get('sync_summary')
     summary = summary if isinstance(summary, dict) else {}
+    total, saved, _successful, failed, valid = _sync_keyword_manifest_counts(manifest)
+    incomplete = _count(summary.get('contract_partial_requests')) or 0
+    partial = manifest.get('job_state') == 'SYNC_PARTIAL' or bool(failed) or bool(incomplete)
+    completed = manifest.get('job_state') == 'SYNC_COMPLETED'
+    status = 'partial' if partial else 'completed' if completed else 'paused_resumable'
+
     pending = _count(summary.get('pending_request_count'))
     processed = _count(summary.get('processed_pending_request_count'))
     if pending is not None and processed is not None:
@@ -85,8 +96,8 @@ def sync_keyword_progress_from_manifest(manifest: dict[str, object]) -> Workflow
         return WorkflowProgressState(
             kind='sync_keywords', current=current, total=pending, label=label,
             visible=pending > 0,
+            status=status,
         )
-    total, saved, _successful, _failed, valid = _sync_keyword_manifest_counts(manifest)
     current = valid if valid is not None else saved
     label = ''
     if current is not None and total:
@@ -95,6 +106,58 @@ def sync_keyword_progress_from_manifest(manifest: dict[str, object]) -> Workflow
     return WorkflowProgressState(
         kind='sync_keywords', current=current or 0, total=total, label=label,
         visible=current is not None and total > 0,
+        status=status,
+    )
+
+
+def sync_keyword_progress_snapshot(
+    state: WorkflowProgressState | None,
+    *,
+    project_key: str = "",
+    run_id: str = "",
+    stopping: bool = False,
+) -> UnifiedProgressSnapshot | None:
+    """Build a unified snapshot for sync_keywords live progress or manifest restore."""
+    if state is None or not state.visible:
+        return None
+    if stopping:
+        status = "stopping"
+    elif state.status:
+        status = state.status
+    else:
+        status = "preparing" if state.indeterminate else "running"
+
+    base_label = str(state.label or "").strip()
+    if stopping or status != "running":
+        base_label = strip_progress_eta_suffix(base_label)
+    if stopping:
+        raw_label = (
+            f"{base_label} · {PROGRESS_DISPLAY_COPY['stopping_suffix']}"
+            if base_label
+            else PROGRESS_DISPLAY_COPY["stopping_label"]
+        )
+    else:
+        raw_label = base_label
+
+    primary = (
+        ProgressCounter(current=state.current, total=state.total)
+        if not state.indeterminate and state.total > 0
+        else None
+    )
+    return UnifiedProgressSnapshot(
+        identity=ProgressIdentity(
+            project_key=project_key,
+            task_kind="sync_keywords",
+            run_id=run_id,
+        ),
+        status=status,
+        visible=True,
+        primary=primary,
+        indeterminate=bool(state.indeterminate),
+        eta_seconds=None,
+        raw_label=raw_label,
+        extra_facts=tuple(state.facts),
+        source="sync_keywords",
     )
 
 

@@ -14,10 +14,18 @@ from typing import Any
 
 from foundation import cli_contract
 
+from gui_qt.reports.progress_display import (
+    ProgressCounter,
+    ProgressIdentity,
+    ProgressMetric,
+    ProgressStage,
+    UnifiedProgressSnapshot,
+)
 from gui_qt.workflows.batch_workflow_support import machine_output_args
 from gui_qt.workflows.translation_workflow import WorkflowStep, WorkflowUpdate
 from gui_qt.user_copy import (
     DURABLE_SYNC_RUN_COPY,
+    PROGRESS_DISPLAY_COPY,
     SYNC_TRANSLATION_STEP_COPY,
     format_quality_gate_fact,
     format_safety_fact,
@@ -64,6 +72,175 @@ def snapshot_of(envelope: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def run_status_of(snapshot: Mapping[str, Any] | None) -> str:
     return str((snapshot or {}).get("run_status") or "").strip()
+
+
+def _opt_non_neg_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def durable_sync_progress_snapshot(
+    snapshot: Mapping[str, Any] | None,
+    *,
+    project_key: str = "",
+    run_dir: str = "",
+    stopping: bool = False,
+) -> UnifiedProgressSnapshot | None:
+    """Build a read-only ``UnifiedProgressSnapshot`` from a durable Sync public snapshot."""
+    del run_dir
+    if not isinstance(snapshot, Mapping) or not snapshot:
+        return None
+
+    run_id = str(snapshot.get("run_id") or "").strip()
+    run_status = run_status_of(snapshot)
+    progress = _as_mapping(snapshot.get("progress"))
+    items = _as_mapping(progress.get("items"))
+    requests = _as_mapping(progress.get("requests"))
+    cancellation = _as_mapping(snapshot.get("cancellation"))
+    cancel_requested = bool(cancellation.get("requested"))
+    next_action = str(snapshot.get("next_action") or "").strip()
+
+    expected = _opt_non_neg_int(items.get("expected"))
+    accepted = _opt_non_neg_int(items.get("accepted"))
+    unresolved = _opt_non_neg_int(items.get("unresolved"))
+    req_total = _opt_non_neg_int(requests.get("total"))
+    req_succeeded = _opt_non_neg_int(requests.get("succeeded"))
+    retryable_failed = _opt_non_neg_int(requests.get("retryable_failed"))
+    terminal_failed = _opt_non_neg_int(requests.get("terminal_failed"))
+    outcome_unknown = _opt_non_neg_int(requests.get("outcome_unknown"))
+
+    has_known_total = (expected is not None and expected > 0) or (
+        req_total is not None and req_total > 0
+    )
+
+    if run_status == "completed":
+        status = "completed"
+    elif run_status == "completed_with_errors":
+        status = "partial"
+    elif run_status == "failed":
+        status = "failed"
+    elif run_status == "cancelled":
+        status = "paused_resumable"
+    elif stopping or cancel_requested:
+        status = "stopping"
+    elif run_status in {"created", "preparing", "planning", "queued"}:
+        status = "preparing"
+    elif run_status in {"waiting", "backoff", "rate_limited"}:
+        status = "waiting"
+    elif run_status in {"running", "in_progress", "resuming"}:
+        status = "running" if has_known_total else "preparing"
+    else:
+        status = "running" if has_known_total else "preparing"
+
+    if expected is not None and expected > 0:
+        primary: ProgressCounter | None = ProgressCounter(
+            label=PROGRESS_DISPLAY_COPY["durable_items_label"],
+            current=accepted if accepted is not None else 0,
+            total=expected,
+            unit="条",
+            show_percent=True,
+        )
+        indeterminate = False
+    elif req_total is not None and req_total > 0:
+        primary = ProgressCounter(
+            label=PROGRESS_DISPLAY_COPY["durable_requests_label"],
+            current=req_succeeded if req_succeeded is not None else 0,
+            total=req_total,
+            unit="请求",
+            show_percent=True,
+        )
+        indeterminate = False
+    else:
+        primary = None
+        indeterminate = status not in {"completed", "partial", "failed", "paused_resumable"}
+
+    metrics: list[ProgressMetric] = []
+    if primary is None:
+        metrics.append(
+            ProgressMetric(
+                category="unknown",
+                label=PROGRESS_DISPLAY_COPY["durable_effective_progress_label"],
+                value=None,
+            )
+        )
+    elif (expected is not None and expected > 0) and (req_total is not None and req_total > 0):
+        metrics.append(
+            ProgressMetric(
+                category="valid",
+                label=PROGRESS_DISPLAY_COPY["durable_requests_label"],
+                value=req_succeeded,
+                total=req_total,
+                unit="请求",
+            )
+        )
+    if unresolved is not None and unresolved > 0:
+        metrics.append(
+            ProgressMetric(
+                category="incomplete",
+                label=PROGRESS_DISPLAY_COPY["durable_unresolved_label"],
+                value=unresolved,
+                unit="条",
+            )
+        )
+    if retryable_failed is not None and retryable_failed > 0:
+        metrics.append(
+            ProgressMetric(
+                category="failed",
+                label=PROGRESS_DISPLAY_COPY["durable_retryable_failed_label"],
+                value=retryable_failed,
+            )
+        )
+    if terminal_failed is not None and terminal_failed > 0:
+        metrics.append(
+            ProgressMetric(
+                category="failed",
+                label=PROGRESS_DISPLAY_COPY["durable_terminal_failed_label"],
+                value=terminal_failed,
+            )
+        )
+    if outcome_unknown is not None and outcome_unknown > 0:
+        metrics.append(
+            ProgressMetric(
+                category="unknown",
+                label=DURABLE_SYNC_RUN_COPY["outcome_unknown_fact"],
+                value=outcome_unknown,
+            )
+        )
+
+    stage_label = (
+        PROGRESS_DISPLAY_COPY["status_labels"]["stopping"]
+        if status == "stopping"
+        else DURABLE_SYNC_RUN_COPY["status_labels"].get(
+            run_status,
+            run_status or DURABLE_SYNC_RUN_COPY["status_unknown"],
+        )
+    )
+    next_action_hint = (
+        DURABLE_SYNC_RUN_COPY["next_action_labels"].get(next_action, next_action)
+        if next_action
+        else ""
+    )
+    return UnifiedProgressSnapshot(
+        identity=ProgressIdentity(
+            project_key=project_key,
+            task_kind="sync_translation",
+            run_id=run_id,
+        ),
+        status=status,
+        visible=True,
+        stage=ProgressStage(label=stage_label),
+        primary=primary,
+        indeterminate=indeterminate,
+        metrics=tuple(metrics),
+        next_action_hint=next_action_hint,
+        eta_seconds=None,
+        source="durable_sync_snapshot",
+    )
 
 
 def durable_sync_facts(

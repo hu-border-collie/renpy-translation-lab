@@ -13,10 +13,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.reports.progress_display import (
+    coerce_progress_snapshot,
+    format_progress_bar_text,
+    format_progress_fact_lines,
+)
 from gui_qt.widgets.empty_state import EmptyStateWidget
 from ..user_copy import (
     CONTEXT_LIBRARY_COPY,
     ENGINE_SNAPSHOT_COPY,
+    PROGRESS_DISPLAY_COPY,
     PROJECT_ANALYSIS_COPY,
     TASK_PROJECT_GATE_COPY,
 )
@@ -349,7 +355,8 @@ class ContextLibraryPage(QFrame):
         kind: str = "",
     ) -> None:
         """Render bootstrap progress inside the context page (#298)."""
-        if state is None or not getattr(state, "visible", False):
+        snapshot = coerce_progress_snapshot(state)
+        if snapshot is None or not snapshot.visible:
             self.bootstrap_status_section.set_progress(None)
             self.bootstrap_status_section.setVisible(False)
             # Clear the stale snapshot so session freeze cannot persist a
@@ -357,14 +364,25 @@ class ContextLibraryPage(QFrame):
             self.bootstrap_status_section.set_status("", "", "", [])
             return
         self.bootstrap_status_section.setVisible(True)
-        heading = "正在预建记忆库" if kind == "rag" else "正在预建原文索引"
+        bar_text = format_progress_bar_text(snapshot)
+        fact_lines = format_progress_fact_lines(snapshot)
+        if snapshot.status == "stopping":
+            badge_status = "warning"
+            heading = (
+                PROGRESS_DISPLAY_COPY["bootstrap_rag_stopping_heading"]
+                if kind == "rag"
+                else PROGRESS_DISPLAY_COPY["bootstrap_source_index_stopping_heading"]
+            )
+        else:
+            badge_status = "running"
+            heading = "正在预建记忆库" if kind == "rag" else "正在预建原文索引"
         self.bootstrap_status_section.set_status(
-            "running",
+            badge_status,
             heading,
-            getattr(state, "label", "") or "",
-            list(getattr(state, "facts", []) or []),
+            bar_text,
+            fact_lines,
         )
-        self.bootstrap_status_section.set_progress(state)
+        self.bootstrap_status_section.set_progress(snapshot)
 
     def set_workflow_status(
         self,

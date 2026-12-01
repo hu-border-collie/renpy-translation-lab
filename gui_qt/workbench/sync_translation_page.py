@@ -22,9 +22,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.reports.progress_display import (
+    ProgressIdentity,
+    ProgressStage,
+    UnifiedProgressSnapshot,
+)
 from gui_qt.widgets.empty_state import EmptyStateWidget
-from gui_qt.workflows.sync_translation_workflow import TERMINAL_RUN_STATUSES
-from ..user_copy import DURABLE_SYNC_RUN_COPY, SUGARCUBE_PROJECT_COPY, TASK_PROJECT_GATE_COPY
+from gui_qt.workflows.sync_translation_workflow import (
+    TERMINAL_RUN_STATUSES,
+    durable_sync_progress_snapshot,
+)
+from ..user_copy import (
+    DURABLE_SYNC_RUN_COPY,
+    PROGRESS_DISPLAY_COPY,
+    SUGARCUBE_PROJECT_COPY,
+    TASK_PROJECT_GATE_COPY,
+)
 from ..work_modes import WorkMode
 from ..workbench_session import WorkbenchModeSession
 from .page_contract import WorkbenchPageActions
@@ -52,6 +65,8 @@ class SyncTranslationPage(QFrame):
         self._run_status = ""
         self._run_next_action = ""
         self._run_snapshot: dict[str, Any] = {}
+        self._run_progress: UnifiedProgressSnapshot | None = None
+        self._project_key = ""
         self._host_resume_enabled = True
 
         outer = QVBoxLayout(self)
@@ -197,6 +212,11 @@ class SyncTranslationPage(QFrame):
     ) -> None:
         """Render workflow progress inside the page (#298)."""
         self.status_section.set_status(status, heading, message, facts)
+        if status in {"", "idle", "stale"}:
+            if status == "stale":
+                self._run_progress = None
+        elif self._run_progress is not None:
+            self.status_section.set_progress(self._run_progress)
 
     def set_workflow_progress(self, state: object | None) -> None:
         """Render an optional progress bar inside the page."""
@@ -236,10 +256,19 @@ class SyncTranslationPage(QFrame):
     def run_id(self) -> str:
         return self._run_id
 
-    def set_run_snapshot(self, snapshot: Mapping[str, Any] | None) -> None:
+    def set_run_snapshot(
+        self,
+        snapshot: Mapping[str, Any] | None,
+        *,
+        project_key: str = "",
+        run_dir: str = "",
+        stopping: bool = False,
+    ) -> None:
         """Render the public durable snapshot and refresh run controls."""
         if not isinstance(snapshot, Mapping) or not snapshot:
             return
+        if project_key:
+            self._project_key = str(project_key)
         run_id = str(snapshot.get("run_id") or "").strip()
         if run_id:
             self._run_id = run_id
@@ -261,7 +290,61 @@ class SyncTranslationPage(QFrame):
             self.run_status_label.setText(
                 f"{DURABLE_SYNC_RUN_COPY['status_label']}：{status_label}"
             )
+        self._run_progress = durable_sync_progress_snapshot(
+            snapshot,
+            project_key=project_key or self._project_key,
+            run_dir=run_dir,
+            stopping=stopping,
+        )
+        self.status_section.set_progress(self._run_progress)
         self._refresh_run_controls()
+
+    def set_run_preparing(self, *, project_key: str = "", run_id: str = "") -> None:
+        """Show preparing indeterminate progress before the first durable snapshot arrives."""
+        if project_key:
+            self._project_key = str(project_key)
+        self._run_progress = UnifiedProgressSnapshot(
+            identity=ProgressIdentity(
+                project_key=project_key or self._project_key,
+                task_kind="sync_translation",
+                run_id=run_id,
+            ),
+            status="preparing",
+            visible=True,
+            stage=ProgressStage(label=PROGRESS_DISPLAY_COPY["status_labels"]["preparing"]),
+            indeterminate=True,
+            source="durable_sync_preparing",
+        )
+        self.status_section.set_progress(self._run_progress)
+
+    def mark_stopping(self, *, project_key: str = "") -> None:
+        """Transition durable sync progress into stopping without claiming cancelled."""
+        if project_key:
+            self._project_key = str(project_key)
+        effective_project = project_key or self._project_key
+        if self._run_snapshot:
+            self._run_progress = durable_sync_progress_snapshot(
+                self._run_snapshot,
+                project_key=effective_project,
+                stopping=True,
+            )
+        else:
+            self._run_progress = UnifiedProgressSnapshot(
+                identity=ProgressIdentity(
+                    project_key=effective_project,
+                    task_kind="sync_translation",
+                    run_id=self._run_id,
+                ),
+                status="stopping",
+                visible=True,
+                stage=ProgressStage(
+                    label=PROGRESS_DISPLAY_COPY["status_labels"]["stopping"]
+                ),
+                indeterminate=True,
+                raw_label=PROGRESS_DISPLAY_COPY["stopping_label"],
+                source="durable_sync_stopping",
+            )
+        self.status_section.set_progress(self._run_progress)
 
     def current_run_is_terminal(self) -> bool:
         return self._run_terminal
@@ -309,6 +392,8 @@ class SyncTranslationPage(QFrame):
         self._run_status = ""
         self._run_next_action = ""
         self._run_snapshot = {}
+        self._run_progress = None
+        self._project_key = ""
         self.set_start_enabled(False)
         self.clear_preview()
         self.set_task_running(False)
