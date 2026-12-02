@@ -1155,8 +1155,27 @@ def load_rotation_settings(config):
             print("Model rotation: disabled")
 
 
+def read_sync_macro_setting(base_dir, configured_file, *, allowed_roots=None):
+    """Read the project-bound Sync setting and return text, status and a diagnostic."""
+    path = _resolve_path(base_dir, configured_file)
+    roots = [base_dir] if allowed_roots is None else allowed_roots
+    if path and not any(_canonical_path_within(root, path) for root in roots):
+        return "", "outside_project", (
+            f"Sync macro setting file {path} is outside the project; ignoring it "
+            "(macro_setting.md must live under game_root or its recognized MV package/project root)."
+        )
+    if not path or not os.path.isfile(path):
+        return "", "missing", ""
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            text = handle.read().strip()
+    except (OSError, UnicodeError) as exc:
+        return "", "unreadable", f"Failed to read sync macro setting file {path}: {exc}"
+    return text, "ready" if text else "empty", ""
+
+
 def load_sync_translation_settings(
-    config, *, tolerate_routing_errors=False, allow_litellm_import=True,
+    config, *, tolerate_routing_errors=False, allow_litellm_import=True, read_macro_setting=True,
 ):
     """Load sync translation settings and project-bound Macro content.
 
@@ -1293,31 +1312,19 @@ def load_sync_translation_settings(
         SYNC_MACRO_SETTING_FILE = macro_setting_file.strip()
     else:
         SYNC_MACRO_SETTING_FILE = DEFAULT_SYNC_MACRO_SETTING_FILE
-    resolved_macro = _resolve_path(BASE_DIR, SYNC_MACRO_SETTING_FILE)
     macro_text = ''
     macro_roots = [BASE_DIR]
     if BASE_DIR:
         from engine_adapters.project_config import mv_project_asset_roots, project_engine
         if project_engine(config, config_file=TRANSLATOR_CONFIG) == 'rpgmaker_mv':
             macro_roots = mv_project_asset_roots(BASE_DIR)
-    if resolved_macro and not any(_canonical_path_within(root, resolved_macro) for root in macro_roots):
-        print(
-            f"Warning: Sync macro setting file {resolved_macro} is outside the "
-            "project; ignoring it (macro_setting.md must live under game_root "
-            "or its recognized MV package/project root).",
-            flush=True,
+    if read_macro_setting:
+        macro_text, _status, warning = read_sync_macro_setting(
+            BASE_DIR, SYNC_MACRO_SETTING_FILE, allowed_roots=macro_roots,
         )
-        resolved_macro = ''
-    if resolved_macro and os.path.isfile(resolved_macro):
-        try:
-            with open(resolved_macro, 'r', encoding='utf-8-sig') as handle:
-                macro_text = handle.read()
-        except OSError as exc:
-            print(
-                f"Warning: Failed to read sync macro setting file {resolved_macro}: {exc}",
-                flush=True,
-            )
-    SYNC_MACRO_SETTING = macro_text.strip() if macro_text else ''
+        if warning:
+            print(f"Warning: {warning}", flush=True)
+    SYNC_MACRO_SETTING = macro_text
     SYNC_MACRO_FINGERPRINT = sha256_text(SYNC_MACRO_SETTING) if SYNC_MACRO_SETTING else ''
 
     if MAX_ITEMS != previous_items:
@@ -1997,6 +2004,7 @@ def load_translator_settings(
     persist_corrected_game_root: bool = True,
     tolerate_routing_errors: bool = False,
     allow_litellm_import: bool = True,
+    read_sync_macro_setting_file: bool = True,
 ):
     """Loads per-game settings (game root, tl subdir) from translator_config.json or env.
 
@@ -2010,6 +2018,7 @@ def load_translator_settings(
     is kept for doctor reporting instead of refusing the load.
     ``allow_litellm_import=False`` keeps GUI-only snapshots off the SDK import
     path; worker and CLI execution retain full validation by default.
+    Durable SugarCube planning reads the file against its explicit project root.
     """
     global BASE_DIR, TL_DIR, TL_SUBDIR, ENV_GAME_ROOT, WORK_GAME_DIR, SOURCE_GAME_DIR, GLOSSARY_FILE
     global PREP_ENABLED, PREP_UNPACK_RPA, PREP_GENERATE_TEMPLATE, PREP_REFRESH_EXISTING_TEMPLATE, PREP_LANGUAGE
@@ -2174,6 +2183,7 @@ def load_translator_settings(
         config,
         tolerate_routing_errors=tolerate_routing_errors,
         allow_litellm_import=allow_litellm_import,
+        read_macro_setting=read_sync_macro_setting_file,
     )
     from providers.model_routing_reader import runtime_settings_view
     try:

@@ -57,6 +57,9 @@ class SugarCubeProductTests(unittest.TestCase):
             json.dumps({'normalize_map': terms}, ensure_ascii=False), encoding='utf-8',
         )
 
+    def macro(self, content):
+        (self.root / 'macro_setting.md').write_text(content, encoding='utf-8')
+
     def save_config(self):
         self.config_file.write_text(json.dumps(self.config), encoding='utf-8')
 
@@ -353,6 +356,7 @@ class SugarCubeProductTests(unittest.TestCase):
     def test_resume_uses_the_frozen_plan_after_start_stops_before_dispatch(self):
         self.approve()
         self.glossary(ferry='旧渡船')
+        self.macro('Use the original tone.')
         self.config['model_routing'] = {
             'schema_version': 1,
             'providers': {'gemini': {
@@ -381,6 +385,8 @@ class SugarCubeProductTests(unittest.TestCase):
         self.config['sugarcube'].update(max_total_attempts_per_run=1, max_elapsed_seconds=1, max_in_flight=1)
         self.save_config()
         self.glossary(ferry='新渡船')
+        # A changed file, even an unreadable one, cannot affect frozen requests.
+        (self.root / 'macro_setting.md').write_bytes(b'\xff')
         overlap = Barrier(2, timeout=10)
 
         def respond_concurrently(payload, *_args, **_kwargs):
@@ -399,11 +405,15 @@ class SugarCubeProductTests(unittest.TestCase):
         hints = [hint for call in self.model.call_args_list
                  for hint in json.loads(call.args[0]['contents']).get('project_context', {}).get('glossary', [])]
         self.assertEqual([hint['target'] for hint in hints], ['旧渡船'])
+        for call in self.model.call_args_list:
+            self.assertEqual(json.loads(call.args[0]['contents'])['project_context']['setting'],
+                             ['Use the original tone.'])
         self.check(run)
 
     def test_incomplete_single_target_can_be_derived_without_repeating_winners(self):
         self.approve()
         self.glossary(ferry='旧渡船', earned='旧术语')
+        self.macro('Original character voice.')
         def omit_placeholder(payload, *_args, **_kwargs):
             response = self.respond(payload)
             for row in response['parsed']['translations']:
@@ -420,10 +430,12 @@ class SugarCubeProductTests(unittest.TestCase):
 
         self.model.reset_mock(side_effect=True)
         self.glossary(ferry='新渡船', earned='获得')
+        self.macro('Latest character voice.')
 
         def return_term_as_id(payload, *_args, **_kwargs):
             answer = self.respond(payload)
             answer['parsed']['translations'].append({'id': 'earned', 'translation': 'GLOSSARY_LEAK'})
+            answer['parsed']['translations'].append({'id': 'setting', 'translation': 'MACRO_LEAK'})
             return answer
 
         self.model.side_effect = return_term_as_id
@@ -436,6 +448,7 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(prompt['project_context']['glossary'], [
             {'source': 'earned', 'target': '获得', 'kind': 'normalize'},
         ])
+        self.assertEqual(prompt['project_context']['setting'], ['Latest character voice.'])
         child = derived['result']['run_id']
         child_store = SyncRunStore(self.root / 'logs/sync_runs', child)
         self.assertNotIn('earned', {row['item_id'] for row in child_store.list_item_results()})
@@ -445,6 +458,38 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(applied['status'], 'applied', applied)
         self.assertEqual(preview.read_bytes(), self.output.read_bytes())
         self.assertNotIn(b'GLOSSARY_LEAK', self.output.read_bytes())
+        self.assertNotIn(b'MACRO_LEAK', self.output.read_bytes())
+
+    def test_preflight_validates_macro_path_and_reports_whole_block_overflow(self):
+        self.approve()
+        _, absent = self.cli('translate-preflight', '--strategy', 'sync')
+        self.assertEqual(absent['result']['macro_setting']['status'], 'unconfigured')
+        with TemporaryDirectory() as outside:
+            file = Path(outside) / 'outside.md'
+            file.write_text('Foreign project settings.', encoding='utf-8')
+            self.config['sync'] = {'macro_setting_file': str(file)}
+            self.save_config()
+            _, rejected = self.cli('translate-preflight', '--strategy', 'sync')
+        report = rejected['result']['macro_setting']
+        self.assertEqual((report['status'], report['estimated_units']), ('outside_project', 0))
+        self.assertIn('SUGARCUBE_MACRO_SETTING_UNAVAILABLE', {r['code'] for r in rejected['result']['risks']})
+        self.config['sync']['macro_setting_file'] = 'style.md'
+        self.save_config()
+        style = self.root / 'style.md'
+        style.write_text('Use a measured tone. ' * 50, encoding='utf-8-sig')
+        _, overflow = self.cli('translate-preflight', '--strategy', 'sync')
+        report = overflow['result']['macro_setting']
+        self.assertEqual((report['status'], report['estimated_units']), ('over_budget', 0))
+        self.assertGreater(report['required_units_per_request'], 512)
+        self.assertIn('SUGARCUBE_MACRO_SETTING_OVER_BUDGET', {r['code'] for r in overflow['result']['risks']})
+        style.write_text('Use a measured tone.', encoding='utf-8-sig')
+        self.glossary(ferry='渡船')
+        _, fitted = self.cli('translate-preflight', '--strategy', 'sync')
+        result = fitted['result']
+        self.assertEqual(result['macro_setting']['status'], 'included')
+        for key in ('estimated_units', 'cross_passage_rows_evicted', 'same_passage_rows_evicted'):
+            self.assertEqual(result['priority_context'][key], result['glossary'][key] + result['macro_setting'][key])
+        self.model.assert_not_called()
 
     def test_configured_quality_blockers_prevent_apply(self):
         self.config['batch'] = {'quality_gate': {'rules': {'ascii_ellipsis': 'blocker'}}}

@@ -12765,6 +12765,19 @@ class MainWindow(QMainWindow):
             terms = glossary.get("omitted_terms")
             if isinstance(terms, list) and terms:
                 budget_line += copy["glossary_omitted"].format(terms="、".join(map(str, terms[:8])))
+        macro = payload.get("macro_setting")
+        if isinstance(macro, Mapping) and {
+            "status", "required_units_per_request", "budget_per_request", "included_requests", "estimated_units",
+        } <= macro.keys():
+            budget_line += copy["macro_budget"].format_map({
+                **macro,
+                "status": copy["macro_statuses"].get(str(macro["status"]), macro["status"]),
+            })
+        priority = payload.get("priority_context")
+        if isinstance(priority, Mapping) and {
+            "estimated_units", "cross_passage_rows_evicted", "same_passage_rows_evicted",
+        } <= priority.keys():
+            budget_line += copy["priority_context_budget"].format_map(priority)
         return copy["body"].format(
             model=profile.get("model") or "(unknown)",
             profile=profile.get("id") or "",

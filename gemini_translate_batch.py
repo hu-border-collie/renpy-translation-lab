@@ -22448,7 +22448,7 @@ def build_arg_parser():
         'coverage, existing quality summary, context sources and risks '
         'without any provider or embedding call. Unknown cost is not shown '
         'as zero; stale or missing quality reports are not shown as a pass. '
-        'SugarCube also reports run limits and glossary matches, usage and truncation.'
+        'SugarCube also reports run limits plus glossary and macro setting budgets.'
     )
     preflight_parser = subparsers.add_parser(
         'translate-preflight',
@@ -23280,8 +23280,9 @@ def build_arg_parser():
             'sugarcube.max_total_attempts_per_run, sugarcube.max_elapsed_seconds, and '
             'sugarcube.max_in_flight to override the defaults '
             '(100 attempts, 3600 seconds, one in-flight request). '
-            'SugarCube matches glossary_file against current targets using '
-            'sugarcube.glossary_input_budget (512 estimated units by default).'
+            'SugarCube injects glossary_file matches and the project sync.macro_setting_file. '
+            'Set sugarcube.glossary_input_budget and sugarcube.macro_setting_input_budget '
+            'to change the default of 512 estimated units each.'
         ),
     )
     add_durable_sync_output_arguments(sync_start_parser)
@@ -24249,7 +24250,9 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
     # loaders project both Sync and Batch and must read the project defaults.
     with primary_profile_override(None):
         legacy.load_config(require_api_key=False)
-        legacy.load_translator_settings(persist_corrected_game_root=False)
+        legacy.load_translator_settings(
+            persist_corrected_game_root=False, read_sync_macro_setting_file=False,
+        )
         legacy.require_supported_generation_target()
         load_batch_settings()
     snapshot = _sugarcube_snapshot(require_review=require_provider)
@@ -24264,6 +24267,7 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
     profile = resolved_profile.to_manifest_dict()
     plan_build = None
     glossary = None
+    macro_setting, macro_file_status, macro_warning = None, '', ''
     run_budget, budget_risk = None, None
     policy = ExecutorPolicy.from_mapping({
         name: value for name in ('max_total_attempts_per_run', 'max_elapsed_seconds', 'max_in_flight')
@@ -24279,6 +24283,13 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
             normalize_glossary_data(read_json_object(Path(glossary_path), 'glossary'))
             if os.path.isfile(glossary_path) else {}
         )
+        macro_setting, macro_file_status, macro_warning = legacy.read_sync_macro_setting(
+            snapshot.settings.root, legacy.SYNC_MACRO_SETTING_FILE,
+        )
+        sync_config = config.get('sync')
+        explicit_macro = isinstance(sync_config, dict) and sync_config.get('macro_setting_file')
+        if macro_file_status == 'missing' and not explicit_macro:
+            macro_file_status = 'unconfigured'
         plan_build = snapshot.sync.build_plan(
             context_window_tokens=window,
             max_output_tokens=min(legacy.SYNC_MAX_OUTPUT_TOKENS, max(1, window // 2)),
@@ -24288,6 +24299,8 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
             model_profile_snapshot=profile,
             glossary=glossary,
             glossary_input_budget=snapshot.settings.glossary_input_budget,
+            macro_setting=macro_setting,
+            macro_setting_input_budget=snapshot.settings.macro_setting_input_budget,
         )
         run_budget, budget_risk = _sugarcube_run_budget(len(plan_build.requests), policy)
     generate = build_production_generate_once(
@@ -24301,10 +24314,12 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
         default_policy=policy,
         glossary=glossary, glossary_input_budget=snapshot.settings.glossary_input_budget,
         baseline_texts=plan_build.baseline_texts if plan_build is not None else None,
+        macro_setting=macro_setting, macro_setting_input_budget=snapshot.settings.macro_setting_input_budget,
     )
     return service, SimpleNamespace(plan_build=plan_build, adapter_snapshot=snapshot,
                                     pending_jobs=[snapshot] if snapshot.sync.occurrences else [],
-                                    routing_plan=routing, run_budget=run_budget, budget_risk=budget_risk)
+                                    routing_plan=routing, run_budget=run_budget, budget_risk=budget_risk,
+                                    macro_file_status=macro_file_status, macro_warning=macro_warning)
 
 
 def _durable_sync_production_service(*, require_provider, resume_store=None, query_preparation=None):
@@ -25355,7 +25370,9 @@ def _run_translate_preflight(args):
         context_sources = {
             'rag': False, 'source_index': False, 'story_memory': False,
             'project_analysis_brief': False, 'local_context': {},
-            'macro_setting_file': '',
+            'macro_setting_file': (
+                legacy.SYNC_MACRO_SETTING_FILE if context.macro_file_status == 'ready' else ''
+            ),
         }
     else:
         context_sources = {
@@ -25376,6 +25393,27 @@ def _run_translate_preflight(args):
 
     risks = []
     if sugarcube_mode:
+        from execution.sugarcube_sync import glossary_preflight, macro_setting_preflight
+
+        settings = context.adapter_snapshot.settings
+        glossary = glossary_preflight(plan, settings.glossary_input_budget)
+        macro = macro_setting_preflight(plan, settings.macro_setting_input_budget, context.macro_file_status)
+        if macro['over_budget_requests']:
+            risks.append(_preflight_risk(
+                'SUGARCUBE_MACRO_SETTING_OVER_BUDGET', 'warning',
+                f"宏设定整体需要 {macro['required_units_per_request']} 个输入估算单位，"
+                f"超过每请求上限 {macro['budget_per_request']}，已整段跳过。"
+                "请精简文件或调整 sugarcube.macro_setting_input_budget。",
+            ))
+        if macro['over_input_requests']:
+            risks.append(_preflight_risk(
+                'SUGARCUBE_MACRO_SETTING_INPUT_LIMIT', 'warning',
+                f"{macro['over_input_requests']} 个请求在保留必要上下文后装不下整段宏设定，已跳过。",
+            ))
+        if context.macro_warning:
+            risks.append(_preflight_risk(
+                'SUGARCUBE_MACRO_SETTING_UNAVAILABLE', 'warning', context.macro_warning,
+            ))
         if context.budget_risk:
             risks.append(context.budget_risk)
         if context.adapter_snapshot.relocation_error:
@@ -25559,10 +25597,13 @@ def _run_translate_preflight(args):
                 risks.append(_preflight_risk('MV_CONTEXT_NOT_PREPARED', 'warning',
                     f"MV {name}: {state.get('status')} ({state.get('reason')}); 本次将降级为空检索上下文。"))
     if sugarcube_mode:
-        from execution.sugarcube_sync import glossary_preflight
-
         payload['run_budget'] = context.run_budget
-        payload['glossary'] = glossary_preflight(plan, context.adapter_snapshot.settings.glossary_input_budget)
+        payload['glossary'] = glossary
+        payload['macro_setting'] = macro
+        payload['priority_context'] = {
+            key: glossary[key] + macro[key]
+            for key in ('estimated_units', 'cross_passage_rows_evicted', 'same_passage_rows_evicted')
+        }
     if str(getattr(args, 'output', '') or '') != 'json':
         print(
             f"Preflight {status}: strategy={strategy} "
@@ -25589,6 +25630,15 @@ def _run_translate_preflight(args):
                   f"{glossary['cross_passage_rows_evicted']} cross-passage rows displaced")
             if glossary['omitted_terms']:
                 print('  Omitted glossary terms: ' + ', '.join(glossary['omitted_terms']))
+            priority = payload['priority_context']
+            print(f"  Macro setting: {macro['status']}, {macro['included_requests']} requests included, "
+                  f"{macro['required_units_per_request']} estimated units needed per request "
+                  f"({macro['budget_per_request']} allowed), {macro['estimated_units']} used in total, "
+                  f"{macro['over_budget_requests']} over macro budget, "
+                  f"{macro['over_input_requests']} over input window")
+            print(f"  Priority context total: {priority['estimated_units']} estimated units, "
+                  f"{priority['cross_passage_rows_evicted']} cross-passage and "
+                  f"{priority['same_passage_rows_evicted']} same-passage rows displaced")
         for line in preflight_display.format_preflight_summary_lines(payload):
             print(f'  {line}')
         for risk in risks:

@@ -2,13 +2,16 @@
 
 import json
 from dataclasses import asdict, dataclass, replace
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from engine_adapters import SugarCubeAdapter, ValidatedTranslation
 from engine_adapters.contracts import CandidateInventory, ProjectDiscovery
-from engine_adapters.project_config import DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET
+from engine_adapters.project_config import (
+    DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
+    DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET,
+)
 from engine_adapters.sugarcube_requests import (
     SugarCubeRequestBudget,
     build_sugarcube_request_preview,
@@ -33,9 +36,33 @@ _BASE_REQUEST_DIGEST = "sugarcube_request_before_project_context_sha256"
 
 @dataclass
 class SugarCubePlanBuild(plans.PlanBuild):
-    """Keep the ordinary rows needed to project fresh glossary on derivation."""
+    """Keep ordinary rows needed to apply fresh project context on derivation."""
 
     baseline_texts: dict[str, list]
+
+
+@dataclass(frozen=True)
+class _MacroSetting:
+    text: str
+    budget: int
+
+    @cached_property
+    def required_units(self):
+        return _context_units({"setting": [self.text]}) if self.text else 0
+
+
+@dataclass
+class _BlockFit:
+    included: int
+    used: int
+    over_budget: list
+    over_input: list
+    cross_passage_rows_evicted: int
+    same_passage_rows_evicted: int
+
+
+def _context_units(context):
+    return len(plans.canonical_json({"project_context": context})) - 1 if context else 0
 
 
 def _output_estimate(rows):
@@ -165,12 +192,13 @@ def _fit_priority_context(payload, instruction, input_limit, blocks):
     for name, (entries, budget) in blocks.items():
         admitted, over_budget, over_input = [], [], []
         used = 0
-        prior_cost = len(plans.canonical_json({"project_context": context})) - 1 if context else 0
+        prior_cost = _context_units(context)
+        before_eviction = evicted
         for entry in entries:
             trial_block = [*admitted, entry]
             trial_context = {**context, name: trial_block}
             # The serialized delta includes JSON keys, delimiters and escaping.
-            cost = len(plans.canonical_json({"project_context": trial_context})) - 1 - prior_cost
+            cost = _context_units(trial_context) - prior_cost
             if cost > budget:
                 over_budget.append(entry)
                 continue
@@ -187,8 +215,11 @@ def _fit_priority_context(payload, instruction, input_limit, blocks):
                 continue
             selected, context, admitted, used = trial, trial_context, trial_block, cost
             evicted += len(removed_ids)
-        details[name] = (len(admitted), used, over_budget, over_input)
-    return selected, details, sum(row[0] for row in removable[:evicted]), evicted
+        cross = sum(row[0] for row in removable[before_eviction:evicted])
+        details[name] = _BlockFit(
+            len(admitted), used, over_budget, over_input, cross, evicted - before_eviction - cross,
+        )
+    return selected, details
 
 
 def glossary_preflight(plan, budget):
@@ -205,36 +236,71 @@ def glossary_preflight(plan, budget):
     return {"budget_per_request": budget, **totals, "omitted_terms": sorted(omitted)}
 
 
+def macro_setting_preflight(plan, budget, file_status):
+    """Summarize admission of the whole setting without exposing its text."""
+    fields = ("included_requests", "estimated_units", "cross_passage_rows_evicted",
+              "same_passage_rows_evicted", "over_budget_requests", "over_input_requests")
+    summary = dict.fromkeys(fields, 0)
+    required = 0
+    for chunk in plan.chunks:
+        if detail := chunk.context_window_spec.get("macro_setting"):
+            for field in fields:
+                summary[field] += detail[field]
+            required = max(required, detail["required_units_per_request"])
+    status = file_status
+    if file_status == "ready":
+        status = ("disabled" if budget == 0 else "over_budget" if summary["over_budget_requests"]
+                  else "input_limited" if summary["over_input_requests"] else "included")
+    return {
+        "status": status, "budget_per_request": budget, "required_units_per_request": required,
+        **summary,
+    }
+
+
 def _target_texts(payload):
     wanted = set(payload["expected_ids"])
     return [row for row in payload["texts"] if row["occurrence_id"] in wanted]
 
 
-def _fit_glossary(payload, instruction, input_limit, glossary, budget):
-    if not glossary:
-        return payload, {}
-    hits = plans.retrieve_lexical_glossary_hits(
-        _target_texts(payload), normalize_map=glossary.get("normalize_map"),
-        preserve_terms=glossary.get("preserve_terms"),
-        non_translatable_exact=glossary.get("non_translatable_exact"),
-    )
-    if not hits:
-        return payload, {}
-    hits.sort(key=lambda hit: (hit["kind"] == "normalize", hit["source"]))
-    selected, details, cross, evicted = _fit_priority_context(
-        payload, instruction, input_limit, {"glossary": (hits, budget)},
-    )
-    included, used, over_budget, over_input = details["glossary"]
-    return selected, {
-        "matched": len(hits), "included": included, "estimated_units": used,
-        "cross_passage_rows_evicted": cross, "same_passage_rows_evicted": evicted - cross,
-        "truncated_by_budget": len(over_budget), "truncated_by_input": len(over_input),
-        "omitted_terms": [hit["source"] for hit in (*over_budget, *over_input)],
-    }
+def _fit_project_context(payload, instruction, input_limit, glossary, glossary_budget, macro):
+    blocks = {}
+    hits = []
+    if glossary:
+        hits = plans.retrieve_lexical_glossary_hits(
+            _target_texts(payload), normalize_map=glossary.get("normalize_map"),
+            preserve_terms=glossary.get("preserve_terms"),
+            non_translatable_exact=glossary.get("non_translatable_exact"),
+        )
+    if hits:
+        hits.sort(key=lambda hit: (hit["kind"] == "normalize", hit["source"]))
+        blocks["glossary"] = hits, glossary_budget
+    if macro.text and macro.budget >= macro.required_units:
+        blocks["setting"] = [macro.text], macro.budget
+    selected, fit = _fit_priority_context(payload, instruction, input_limit, blocks) if blocks else (payload, {})
+    diagnostics = {}
+    if terms := fit.get("glossary"):
+        diagnostics["glossary"] = {
+            "matched": len(hits), "included": terms.included, "estimated_units": terms.used,
+            "cross_passage_rows_evicted": terms.cross_passage_rows_evicted,
+            "same_passage_rows_evicted": terms.same_passage_rows_evicted,
+            "truncated_by_budget": len(terms.over_budget), "truncated_by_input": len(terms.over_input),
+            "omitted_terms": [hit["source"] for hit in (*terms.over_budget, *terms.over_input)],
+        }
+    if macro.text:
+        setting = fit.get("setting", _BlockFit(0, 0, [], [], 0, 0))
+        diagnostics["macro_setting"] = {
+            "included_requests": setting.included, "estimated_units": setting.used,
+            "required_units_per_request": macro.required_units,
+            "cross_passage_rows_evicted": setting.cross_passage_rows_evicted,
+            "same_passage_rows_evicted": setting.same_passage_rows_evicted,
+            "over_budget_requests": int(0 < macro.budget < macro.required_units),
+            "over_input_requests": len(setting.over_input),
+        }
+    return selected, diagnostics
 
 
-def _glossary_reuse_match(saved, current):
-    """Match the exact pre-glossary roots without accepting other prompt changes."""
+def _project_context_reuse_match(saved, current):
+    """Match the exact pre-context roots while allowing refreshed project guidance."""
     def base_digest(request):
         return (request.get("transport_metadata", {}).get(_BASE_REQUEST_DIGEST)
                 or payload_sha256(dict(request)))
@@ -252,6 +318,7 @@ def _derive_request(
     glossary_budget=DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
     input_limit=None,
     baseline_texts=None,
+    macro=None,
 ) -> dict[str, Any]:
     """Narrow the frozen return set while retaining every scene row and reference."""
     request = plans.TranslationRequest.from_dict(parent)
@@ -262,18 +329,22 @@ def _derive_request(
     ]:
         raise ValueError("sugarcube.sync.invalid_retry_scope")
     payload["expected_ids"] = list(expected_ids)
-    if "project_context" in payload:
+    if "project_context" in payload and glossary is None and macro is None:
         # Retries can only use entries present in the immutable parent prompt.
         target_text = "\n".join(row["text"] for row in _target_texts(payload))
-        glossary_hits = [hit for hit in payload.pop("project_context")["glossary"]
+        context = payload["project_context"]
+        glossary_hits = [hit for hit in context.pop("glossary", [])
                          if hit["source"] in target_text]
-        if glossary_hits and glossary is None:
-            payload["project_context"] = {"glossary": glossary_hits}
-    if glossary is not None:
+        if glossary_hits:
+            context["glossary"] = glossary_hits
+        if not context:
+            payload.pop("project_context")
+    if glossary is not None or macro is not None:
+        payload.pop("project_context", None)
         if baseline_texts and parent["request_id"] in baseline_texts:
             payload["texts"] = baseline_texts[parent["request_id"]]
-        payload, _ = _fit_glossary(
-            payload, request.system_instruction, input_limit, glossary, glossary_budget,
+        payload, _ = _fit_project_context(
+            payload, request.system_instruction, input_limit, glossary, glossary_budget, macro or _MacroSetting("", 0),
         )
     prompt = plans.canonical_json(payload)
     return _fingerprint(replace(
@@ -336,6 +407,8 @@ class SugarCubeSync:
         model_profile_snapshot: Mapping[str, Any] | None = None,
         glossary: Mapping[str, Any] | None = None,
         glossary_input_budget: int = DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
+        macro_setting: str = "",
+        macro_setting_input_budget: int = DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET,
     ) -> plans.PlanBuild:
         """Freeze prompts with the selected grouping and input and output budgets."""
         if (
@@ -379,6 +452,7 @@ class SugarCubeSync:
             self.source_identity, policy, profile, [scene.request_id for scene in preview.requests],
         ]))
         chunks, requests = [], []
+        macro = _MacroSetting(macro_setting, macro_setting_input_budget)
         baseline_texts = {}
         doc = self.project.source_documents[0]
         for scene in preview.requests:
@@ -412,10 +486,10 @@ class SugarCubeSync:
                     },
                 ))
                 baseline = selected
-                selected, glossary_detail = _fit_glossary(
-                    selected, instruction, input_limit, glossary, glossary_input_budget,
+                selected, diagnostics = _fit_project_context(
+                    selected, instruction, input_limit, glossary, glossary_input_budget, macro,
                 )
-                if glossary_detail.get("included"):
+                if selected is not baseline:
                     if selected["texts"] != baseline["texts"]:
                         baseline_texts[request.request_id] = baseline["texts"]
                     prompt = plans.canonical_json(selected)
@@ -436,7 +510,7 @@ class SugarCubeSync:
                         "scene_context_omitted": scene.context_omitted,
                         "token_context_omitted": len(payload["texts"]) + len(payload["references"])
                         - len(selected["texts"]) - len(selected["references"]),
-                        **({"glossary": glossary_detail} if glossary_detail else {}),
+                        **diagnostics,
                     },
                 ))
                 requests.append(request)
@@ -494,6 +568,8 @@ class SugarCubeSync:
         glossary: Mapping[str, Any] | None = None,
         glossary_input_budget: int = DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
         baseline_texts: Mapping[str, list] | None = None,
+        macro_setting: str | None = None,
+        macro_setting_input_budget: int = DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET,
     ) -> SyncRunService:
         """Use the shared durable queue with an injected single-call model transport."""
         def resolve_items(_request, expected_ids):
@@ -526,6 +602,7 @@ class SugarCubeSync:
                 _derive_request, glossary=glossary, glossary_budget=glossary_input_budget,
                 input_limit=min(available, policy.get("input_budget_tokens", available)),
                 baseline_texts=baseline_texts,
+                macro=_MacroSetting(macro_setting, macro_setting_input_budget) if macro_setting is not None else None,
             )
 
         return SyncRunService(
@@ -538,7 +615,7 @@ class SugarCubeSync:
             game_root=game_root,
             pricing_config=pricing_config,
             reuse_validator=validate_reuse,
-            reuse_request_matcher=_glossary_reuse_match,
+            reuse_request_matcher=_project_context_reuse_match,
             reuse_child_builder_factory=reuse_child_builder,
             default_policy=default_policy,
         )
