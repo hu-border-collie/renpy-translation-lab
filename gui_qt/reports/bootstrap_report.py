@@ -6,8 +6,19 @@ import time
 from dataclasses import dataclass, replace
 
 from gui_qt.reports.duration_format import format_remaining_duration_zh
+from gui_qt.reports.progress_display import (
+    ProgressCounter,
+    ProgressIdentity,
+    UnifiedProgressSnapshot,
+)
 from gui_qt.reports.summary_helpers import extend_facts_with_notices
-from gui_qt.user_copy import BOOTSTRAP_PROGRESS_COPY, format_bootstrap_fact, MV_PREPARATION_COPY
+from gui_qt.reports.workflow_progress import WorkflowProgressState, strip_progress_eta_suffix
+from gui_qt.user_copy import (
+    BOOTSTRAP_PROGRESS_COPY,
+    MV_PREPARATION_COPY,
+    PROGRESS_DISPLAY_COPY,
+    format_bootstrap_fact,
+)
 from gui_qt.user_copy import BOOTSTRAP_FAILURE_COPY, BOOTSTRAP_FAILURE_REASONS, BOOTSTRAP_FAILURE_STAGES
 from typing import Any
 
@@ -397,6 +408,136 @@ def format_bootstrap_progress_facts(state: BootstrapProgressState) -> list[str]:
     if state.phase == "pruning":
         facts.append("正在清理失效片段…")
     return facts
+
+
+def bootstrap_progress_snapshot(
+    state: BootstrapProgressState | None,
+    *,
+    workflow_progress: WorkflowProgressState | None = None,
+    remaining_seconds: int | None = None,
+    project_key: str = "",
+    stopping: bool = False,
+) -> UnifiedProgressSnapshot | None:
+    """Build a unified snapshot for source-index or RAG bootstrap progress."""
+    if state is None:
+        return None
+    task_kind = "bootstrap_rag" if state.kind == "rag" else "bootstrap_source_index"
+    identity = ProgressIdentity(project_key=project_key, task_kind=task_kind)
+
+    if state.kind == "rag" and not (state.phase.startswith("mv_") or state.phase == "done"):
+        if workflow_progress is not None and workflow_progress.visible:
+            status = (
+                "stopping"
+                if stopping
+                else (
+                    workflow_progress.status
+                    or ("preparing" if workflow_progress.indeterminate else "running")
+                )
+            )
+            base_label = str(workflow_progress.label or "").strip()
+            if stopping or status != "running":
+                base_label = strip_progress_eta_suffix(base_label)
+            if stopping:
+                raw_label = (
+                    f"{base_label} · {PROGRESS_DISPLAY_COPY['stopping_suffix']}"
+                    if base_label
+                    else PROGRESS_DISPLAY_COPY["stopping_label"]
+                )
+            else:
+                raw_label = base_label
+            primary = (
+                None
+                if (workflow_progress.indeterminate or workflow_progress.total <= 0)
+                else ProgressCounter(
+                    current=workflow_progress.current,
+                    total=workflow_progress.total,
+                )
+            )
+            return UnifiedProgressSnapshot(
+                identity=identity,
+                status=status,
+                visible=True,
+                primary=primary,
+                indeterminate=bool(workflow_progress.indeterminate),
+                eta_seconds=None,
+                raw_label=raw_label,
+                extra_facts=tuple(workflow_progress.facts),
+                source="bootstrap_rag_stdout",
+            )
+        return UnifiedProgressSnapshot(
+            identity=identity,
+            status="stopping" if stopping else "preparing",
+            visible=True,
+            indeterminate=True,
+            raw_label=(
+                PROGRESS_DISPLAY_COPY["stopping_label"]
+                if stopping
+                else PROGRESS_DISPLAY_COPY["default_busy_label"]
+            ),
+            source="bootstrap_rag",
+        )
+
+    facts = tuple(format_bootstrap_progress_facts(state))
+    if stopping:
+        status = "stopping"
+    elif state.phase == "done":
+        status = "completed"
+    elif state.phase in {"starting", "mv_preparing"}:
+        status = "preparing"
+    else:
+        status = "running"
+
+    if state.phase.startswith("mv_") or (
+        state.total_segments <= 0 and state.stored_segments <= 0
+    ):
+        base_label = str(format_bootstrap_progress_bar_label(state) or "").strip()
+        raw_label = (
+            (
+                f"{base_label} · {PROGRESS_DISPLAY_COPY['stopping_suffix']}"
+                if base_label
+                else PROGRESS_DISPLAY_COPY["stopping_label"]
+            )
+            if stopping
+            else base_label
+        )
+        return UnifiedProgressSnapshot(
+            identity=identity,
+            status=status,
+            visible=True,
+            primary=None,
+            indeterminate=True,
+            eta_seconds=None,
+            raw_label=raw_label,
+            extra_facts=facts,
+            source="bootstrap_progress",
+        )
+
+    total = max(int(state.total_segments), 1)
+    current = min(max(int(state.stored_segments), 0), total)
+    effective_remaining = remaining_seconds if status == "running" else None
+    base_label = str(
+        format_bootstrap_progress_bar_label(state, effective_remaining) or ""
+    ).strip()
+    raw_label = (
+        (
+            f"{base_label} · {PROGRESS_DISPLAY_COPY['stopping_suffix']}"
+            if base_label
+            else PROGRESS_DISPLAY_COPY["stopping_label"]
+        )
+        if stopping
+        else base_label
+    )
+    return UnifiedProgressSnapshot(
+        identity=identity,
+        status=status,
+        visible=True,
+        primary=ProgressCounter(current=current, total=total, unit="片段"),
+        indeterminate=False,
+        eta_seconds=None,
+        raw_label=raw_label,
+        extra_facts=facts,
+        source="bootstrap_progress",
+    )
 
 
 def running_bootstrap_summary(kind: str) -> BootstrapSummary:

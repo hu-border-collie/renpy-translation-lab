@@ -36,6 +36,15 @@ class WorkflowProgressState:
     keyword_queue_known: bool = False
     keyword_queue_failed: int = 0
     keyword_queue_incomplete: int = 0
+    status: str = ""
+
+
+_ETA_SUFFIX_RE = re.compile(r"\s*·\s*(?:约剩\s+\S.*|即将完成)$")
+
+
+def strip_progress_eta_suffix(label: str) -> str:
+    """Remove any formatted trailing ETA segment from a progress label."""
+    return _ETA_SUFFIX_RE.sub("", str(label or "")).strip()
 
 
 _SOURCE_INDEX_BUILD_TOTAL_RE = re.compile(
@@ -79,8 +88,13 @@ _WORKFLOW_ETA_MIN_PROGRESS_UNITS = 2
 
 def create_workflow_progress_state(kind: str) -> WorkflowProgressState | None:
     if kind == "sync_keywords":
-        return WorkflowProgressState(kind=kind, label=SYNC_KEYWORD_COPY['scanning'],
-                                     visible=True, indeterminate=True)
+        return WorkflowProgressState(
+            kind=kind,
+            label=SYNC_KEYWORD_COPY['scanning'],
+            visible=True,
+            indeterminate=True,
+            status="preparing",
+        )
     if kind == "work_bootstrap":
         return WorkflowProgressState(
             kind=kind,
@@ -189,6 +203,7 @@ def _update_keyword_progress(text: str, state: WorkflowProgressState) -> Workflo
             keyword_restored_records=reused, keyword_queue_failed=failed,
             keyword_queue_incomplete=incomplete,
             label=_keyword_pending_label(0, pending),
+            status="preparing" if pending == 0 else "running",
         )
         return replace(updated, facts=_keyword_record_facts(updated))
     match = _KEYWORD_PENDING_PROGRESS_RE.match(text)
@@ -197,13 +212,23 @@ def _update_keyword_progress(text: str, state: WorkflowProgressState) -> Workflo
         if total != state.total:
             return state
         current = min(max(current, state.current), total)
-        updated = replace(state, current=current, label=_keyword_pending_label(current, total))
+        updated = replace(
+            state,
+            current=current,
+            label=_keyword_pending_label(current, total),
+            status="running",
+        )
         return replace(updated, facts=_keyword_record_facts(updated))
     match = _KEYWORD_SAVED_RE.match(text)
     if match:
         saved, total, loaded = map(int, match.groups())
         if state.keyword_queue_known:
-            updated = replace(state, keyword_saved_records=saved, keyword_loaded_records=loaded)
+            updated = replace(
+                state,
+                keyword_saved_records=saved,
+                keyword_loaded_records=loaded,
+                status="running",
+            )
             return replace(updated, facts=_keyword_record_facts(updated))
         # Historical rows include failures. Advance this pass only when the
         # active request has finished and its replacement record is durable.
@@ -212,6 +237,7 @@ def _update_keyword_progress(text: str, state: WorkflowProgressState) -> Workflo
             state, current=current, total=total, visible=True, indeterminate=False,
             keyword_saved_records=saved, keyword_loaded_records=loaded,
             label=SYNC_KEYWORD_COPY['processed'].format(current=current, total=total),
+            status="running",
         )
         return replace(updated, facts=_keyword_record_facts(updated))
     match = _SYNC_REQUEST_PROGRESS_RE.match(text)
@@ -222,6 +248,7 @@ def _update_keyword_progress(text: str, state: WorkflowProgressState) -> Workflo
             visible=True, indeterminate=False,
             label=(_keyword_pending_label(state.current, state.total) if state.keyword_queue_known
                    else SYNC_KEYWORD_COPY['processed'].format(current=state.current, total=total)),
+            status="running",
         )
         return replace(updated, facts=(
             *_keyword_record_facts(updated), SYNC_KEYWORD_COPY['current_request'].format(key=key),
@@ -229,7 +256,19 @@ def _update_keyword_progress(text: str, state: WorkflowProgressState) -> Workflo
     match = _KEYWORD_PHASE_RE.match(text)
     if match:
         phase, key = match.groups()
-        return replace(state, facts=(*_keyword_record_facts(state), f"{SYNC_KEYWORD_COPY[phase]}：{key}"))
+        if phase == "waiting":
+            return replace(
+                state,
+                status="waiting",
+                remaining_seconds=None,
+                label=strip_progress_eta_suffix(state.label),
+                facts=(*_keyword_record_facts(state), f"{SYNC_KEYWORD_COPY[phase]}：{key}"),
+            )
+        return replace(
+            state,
+            status="running",
+            facts=(*_keyword_record_facts(state), f"{SYNC_KEYWORD_COPY[phase]}：{key}"),
+        )
     return state
 
 
@@ -557,6 +596,16 @@ def _with_progress_timing(
 
     remaining_seconds = None
     label = updated.label
+    if updated.status not in {"", "running"}:
+        return replace(
+            updated,
+            label=strip_progress_eta_suffix(label),
+            started_at=started_at,
+            last_sample_at=last_sample_at,
+            last_sample_current=last_sample_current,
+            seconds_per_unit=seconds_per_unit,
+            remaining_seconds=None,
+        )
     if seconds_per_unit is not None:
         remaining_seconds = max(0, int((total - current) * seconds_per_unit + 0.5))
         if remaining_seconds > 0:
