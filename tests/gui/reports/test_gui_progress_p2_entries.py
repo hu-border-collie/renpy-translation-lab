@@ -15,7 +15,6 @@ try:
     from gui_qt.app import MainWindow
     from gui_qt.dialogs.workspace_setup_dialog import WorkspaceSetupDialog
     from gui_qt.widgets.games_registry_panel import GamesRegistryPanel
-    from gui_qt.work_modes import WorkMode
 except ImportError as exc:
     QApplication = None  # type: ignore[assignment,misc]
     QLabel = None  # type: ignore[assignment,misc]
@@ -23,7 +22,6 @@ except ImportError as exc:
     MainWindow = None  # type: ignore[assignment,misc]
     WorkspaceSetupDialog = None  # type: ignore[assignment,misc]
     GamesRegistryPanel = None  # type: ignore[assignment,misc]
-    WorkMode = None  # type: ignore[assignment,misc]
     IMPORT_ERROR = exc
 else:
     IMPORT_ERROR = None
@@ -48,7 +46,7 @@ from gui_qt.reports.workflow_progress import (
 )
 from gui_qt.user_copy import PROGRESS_DISPLAY_COPY
 from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
-from gui_qt.work_modes import work_mode_spec
+from gui_qt.work_modes import WorkMode, work_mode_spec
 from tests.fixtures.progress_events import (
     PROJECT_ANALYSIS_STDERR_SEQUENCE,
     REGISTRY_TASK_PROGRESS_EVENTS,
