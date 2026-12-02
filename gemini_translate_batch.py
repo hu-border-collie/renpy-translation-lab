@@ -23226,7 +23226,8 @@ def build_arg_parser():
         epilog=(
             'Ren\'Py replays saved query responses with the same startup arguments. '
             'After SYNC_PLAN_QUERY_INVALID_RESPONSE, a new --client-token starts fresh '
-            'and sends new queries.'
+            'and sends new queries. SugarCube uses sugarcube.request_grouping '
+            '(file_order by default, or scene) for new runs.'
         ),
     )
     add_durable_sync_output_arguments(sync_start_parser)
@@ -24113,6 +24114,7 @@ def _collect_sugarcube_doctor():
             'output_html': str(settings.output_html),
             'output_exists': settings.output_html.exists(),
             'selected_count': len(snapshot.sync.occurrences),
+            'request_grouping': settings.request_grouping,
         }
         count = info['selected_count']
         coverage = summarize_coverage_for_doctor(snapshot, review_path=resolve_coverage_review_path())
@@ -24178,6 +24180,7 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
                 max_output_tokens=min(legacy.SYNC_MAX_OUTPUT_TOKENS, max(1, window // 2)),
                 input_budget_tokens=getattr(capabilities, 'context_budget_tokens', None),
                 scene_budget=SugarCubeRequestBudget(legacy.MAX_ITEMS, legacy.MAX_CHARS),
+                request_grouping=snapshot.settings.request_grouping,
                 model_profile_snapshot=profile,
             )
         load_batch_settings()

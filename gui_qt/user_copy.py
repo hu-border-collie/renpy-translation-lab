@@ -1885,12 +1885,20 @@ SUGARCUBE_PROJECT_COPY = {
     "output_description": "填写项目内独立的输出路径，例如 build/zh.html。",
     "scope_label": "SugarCube 候选 ID",
     "scope_description": "逐行填写已审阅的候选 ID。留空时使用覆盖审阅确认的可译候选。",
+    "grouping_label": "SugarCube 请求分组",
+    "grouping_description": "新任务默认按导出 HTML 顺序切块。可切换为场景分组。续跑沿用已保存的请求。",
+    "sync_message": "SugarCube 使用耐久 Sync。新任务默认按文件顺序分组，可在项目设置切换。检查通过后可以打开 HTML 预览，再写出独立译版。",
     "ready_heading": "SugarCube 项目可同步翻译",
     "blocked_heading": "SugarCube 项目需要检查",
     "ready_message": "可以在同步翻译页启动任务，并在检查通过后打开 HTML 预览。",
     "review_required": "请导出覆盖报告，完成并导入当前 HTML 的覆盖审阅。",
     "relative_resources": "原始 HTML 使用了相对资源路径。请先提供资源已内嵌的单文件导出。",
     "preview_label": "在浏览器打开 HTML 预览",
+}
+
+SUGARCUBE_REQUEST_GROUPING_LABELS = {
+    "file_order": "文件顺序",
+    "scene": "场景分组",
 }
 
 DURABLE_SYNC_RUN_COPY = {

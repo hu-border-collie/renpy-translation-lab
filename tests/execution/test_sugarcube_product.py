@@ -11,6 +11,7 @@ from unittest import mock
 
 import gemini_translate_batch as batch
 import translator_runtime as runtime
+from execution.sync_run_store import SyncRunStore
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / 'fixtures' / 'sugarcube_2373' / 'short_event.html'
@@ -148,6 +149,10 @@ class SugarCubeProductTests(unittest.TestCase):
         _, doctor = self.cli('doctor')
         self.assertEqual(doctor['result']['engine_status']['status'], 'ready', doctor)
         self.assertEqual(doctor['result']['sugarcube']['format_version'], '2.37.3')
+        self.assertEqual(doctor['result']['sugarcube']['request_grouping'], 'file_order')
+        plan = SyncRunStore(self.root / 'logs/sync_runs', run).get_plan(verify_hash=True)
+        self.assertEqual(plan['plan']['context_policy']['request_grouping'], 'file_order')
+        self.assertEqual(self.model.call_count, 1)
         _, premature = self.cli('apply', run, '--force')
         self.assertNotEqual(premature['status'], 'applied', premature)
         preview = self.check(run)
@@ -201,16 +206,24 @@ class SugarCubeProductTests(unittest.TestCase):
 
     def test_resume_uses_the_frozen_plan_after_start_stops_before_dispatch(self):
         self.approve()
+        self.config['sugarcube']['request_grouping'] = 'scene'
+        self.save_config()
         marker = self.root / 'run_id.json'
         marker.write_text('{}', encoding='utf-8')
         _, failed = self.cli('sync-start', '--run-id-file', str(marker))
         self.assertEqual(failed['error']['code'], 'SYNC_RUN_ID_FILE_FAILED', failed)
         self.model.assert_not_called()
+        run = failed['error']['details']['run_id']
+        plan = SyncRunStore(self.root / 'logs/sync_runs', run).get_plan(verify_hash=True)
+        self.assertEqual(plan['plan']['context_policy']['request_grouping'], 'scene')
+        del self.config['sugarcube']['request_grouping']
+        self.save_config()
         with mock.patch('execution.sugarcube_sync.build_sugarcube_request_preview') as replan:
-            _, resumed = self.cli('sync-resume', failed['error']['details']['run_id'])
+            _, resumed = self.cli('sync-resume', run)
         replan.assert_not_called()
         self.assertEqual(resumed['status'], 'completed', resumed)
-        self.check(resumed['result']['run_id'])
+        self.assertEqual(self.model.call_count, 2)
+        self.check(run)
 
     def test_incomplete_single_target_can_be_derived_without_repeating_winners(self):
         self.approve()

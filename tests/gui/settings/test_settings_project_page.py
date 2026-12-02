@@ -138,6 +138,18 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         self.assertEqual(self.page.collect()["engine"], "sugarcube")
         self.assertEqual(self.page.validate(), [])
 
+    def test_sugarcube_request_grouping_defaults_to_file_order_and_allows_scene(self) -> None:
+        key = "sugarcube_request_grouping"
+        widget = self.page.field_widgets[key]
+        self.assertIsInstance(widget, QComboBox)
+        self.page.load({"engine": "sugarcube"})
+        self.assertEqual(widget.currentText(), "文件顺序")
+        self.assertEqual(self.page.collect()[key], "file_order")
+        widget.setCurrentIndex(widget.findData("scene"))
+        self.assertEqual(widget.currentText(), "场景分组")
+        self.assertEqual(self.page.collect()[key], "scene")
+        self.assertEqual(self.page.validate(), [])
+
     def test_explicit_null_engine_preserves_none_and_blocks_until_selected(self) -> None:
         self.page.load({"engine": None})
         self.assertIsNone(self.page.collect()["engine"])

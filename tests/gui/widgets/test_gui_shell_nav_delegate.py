@@ -13,7 +13,7 @@ try:
     from PySide6.QtWidgets import QApplication, QFrame, QListWidget, QListWidgetItem, QStyleOptionViewItem
 
     from gui_qt.appearance.icon_provider import fluent_icon
-    from gui_qt.appearance.theme import apply_theme, clear_theme_caches
+    from gui_qt.appearance.theme_helpers import load_theme_stylesheet
     from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
     from gui_qt.widgets.shell_nav_delegate import ShellNavItemDelegate
 except ImportError as exc:
@@ -37,20 +37,22 @@ def _colors_in_image(image: QImage) -> set[str]:
     return colors
 
 
+def _themed_sidebar(width: int, theme_name: str) -> QFrame:
+    sidebar = QFrame()
+    sidebar.setObjectName("app_sidebar")
+    sidebar.setFixedSize(width, 300)
+    sidebar._theme_preference = theme_name  # type: ignore[attr-defined]
+    # Qt repolishes all widgets when the application stylesheet changes.
+    # Keep it local to the fixture to avoid the native crash seen in Linux CI.
+    sidebar.setStyleSheet(load_theme_stylesheet(_RESOURCES_DIR, theme_name))
+    return sidebar
+
+
 @gui_test_support.skip_unless_gui(QApplication is None, IMPORT_ERROR)
 class GuiShellNavDelegateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls._app = QApplication.instance() or QApplication([])
-
-    def setUp(self) -> None:
-        self._original_stylesheet = self._app.styleSheet()
-        clear_theme_caches()
-
-    def tearDown(self) -> None:
-        clear_theme_caches()
-        self._app.setStyleSheet(self._original_stylesheet)
-        self._app.processEvents()
 
     def test_indicator_geometry_and_size_hints(self) -> None:
         rect = ShellNavItemDelegate.indicator_rect(QRect(0, 100, 196, 36))
@@ -116,12 +118,8 @@ class GuiShellNavDelegateTests(unittest.TestCase):
     def test_paints_active_indicator_pill_and_section_headers_across_themes(self) -> None:
         for theme_name, tokens in (("light", LIGHT_TOKENS), ("dark", DARK_TOKENS)):
             with self.subTest(theme=theme_name):
-                apply_theme(self._app, _RESOURCES_DIR, theme_name)
                 dark = theme_name == "dark"
-
-                sidebar = QFrame()
-                sidebar.setObjectName("app_sidebar")
-                sidebar.setFixedSize(224, 300)
+                sidebar = _themed_sidebar(224, theme_name)
 
                 nav = QListWidget(sidebar)
                 nav.setObjectName("shell_nav")
@@ -189,12 +187,8 @@ class GuiShellNavDelegateTests(unittest.TestCase):
     def test_compact_mode_size_hints_and_pixel_rendering(self) -> None:
         for theme_name, tokens in (("light", LIGHT_TOKENS), ("dark", DARK_TOKENS)):
             with self.subTest(theme=theme_name):
-                apply_theme(self._app, _RESOURCES_DIR, theme_name)
                 dark = theme_name == "dark"
-
-                sidebar = QFrame()
-                sidebar.setObjectName("app_sidebar")
-                sidebar.setFixedSize(56, 300)
+                sidebar = _themed_sidebar(56, theme_name)
 
                 nav = QListWidget(sidebar)
                 nav.setObjectName("shell_nav")

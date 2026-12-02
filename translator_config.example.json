@@ -10,6 +10,7 @@
   "sugarcube": {
     "source_html": "",
     "output_html": "",
+    "request_grouping": "file_order",
     "candidate_ids": []
   },
   "workspace_root": "",

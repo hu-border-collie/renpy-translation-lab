@@ -71,8 +71,9 @@ def _populate_choice_combo(
 ) -> None:
     choices = field.choices or ()
     combo.clear()
+    labels = field.choice_labels or {}
     for choice in choices:
-        combo.addItem(choice, choice)
+        combo.addItem(labels.get(choice, choice), choice)
     if field.allow_empty and "" not in choices:
         combo.addItem("", "")
     if is_valid:
