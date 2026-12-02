@@ -333,6 +333,13 @@ def build_cli_commands(
                 ['bootstrap-rag', '--skip-prepare', '--retry-unknown-rag', '<CONFIRMATION_TOKEN>', '--output', 'json'],
             ),
         ),
+        DiagnosticsCommand(
+            label=BOOTSTRAP_PROGRESS_COPY["source_index_retry_command"],
+            command=format_cli_command(python_exe, batch_script_path, [
+                'bootstrap-source-index', '--skip-prepare', '--retry-unknown-source-index',
+                '<CONFIRMATION_TOKEN>', '--output', 'json',
+            ]),
+        ),
     ] if engine == "renpy" else []
     if engine == "renpy":
         recovery_commands.append(DiagnosticsCommand(

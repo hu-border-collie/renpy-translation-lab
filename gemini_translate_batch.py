@@ -46,7 +46,8 @@ from context_engine.embedding_backend import EmbeddingBackendError, EmbeddingBat
 from execution import batch_export
 from execution.repair_recovery import RepairRun
 from execution.sync_rag_embedding import (
-    SyncRagEmbeddingCheckpoint, SyncRagRecovery, SyncRagRetryDeferred, SyncRagUnknownOutcome,
+    SyncRagDispatchScopeChanged, SyncRagEmbeddingCheckpoint, SyncRagInvalidResponse,
+    SyncRagRecovery, SyncRagRetryDeferred, SyncRagStaleConfirmation, SyncRagUnknownOutcome,
 )
 from execution.sync_response_checkpoint import SyncResponseCheckpointError
 from providers import batch_cost_estimate
@@ -17339,33 +17340,13 @@ def print_rag_bootstrap_summary(summary):
         print('The saved response failed validation. Repeating this bootstrap replays it locally.')
 
 
-def embed_source_segments(records):
-    embedded_records = []
-    batch_size = 16
-    for start in range(0, len(records), batch_size):
-        batch = records[start:start + batch_size]
-        vectors = embed_texts([record['source_text'] for record in batch], RAG_DOCUMENT_TASK_TYPE)
-        for record, vector in zip(batch, vectors):
-            enriched = dict(record)
-            enriched['embedding'] = vector
-            enriched['embedding_metadata'] = {
-                'embedding_model': RAG_EMBEDDING_MODEL,
-                'embedding_task_type': RAG_DOCUMENT_TASK_TYPE,
-                'embedding_dim': len(vector),
-                'embedding_text_checksum': hash_text(record.get('source_text', '')),
-            }
-            enriched['updated_at'] = datetime.now().isoformat(timespec='seconds')
-            embedded_records.append(enriched)
-    return embedded_records
-
-
 def source_segment_has_current_embedding(existing, record):
     if not existing or existing.get('source_checksum') != record.get('source_checksum'):
         return False
     embedding = existing.get('embedding')
-    if not isinstance(embedding, list) or not embedding:
-        return False
-    if len(embedding) != RAG_OUTPUT_DIMENSIONALITY:
+    if not isinstance(embedding, list) or len(embedding) != RAG_OUTPUT_DIMENSIONALITY or not all(
+        type(value) in (int, float) and math.isfinite(value) for value in embedding
+    ):
         return False
     metadata = existing.get('embedding_metadata') or {}
     return (
@@ -17401,7 +17382,7 @@ def _source_segments_by_embedding_checksum(segments):
 def print_source_index_bootstrap_summary(summary):
     print('Source Index bootstrap final summary:')
     for key in (
-        'enabled', 'status', 'prepared', 'reason',
+        'enabled', 'status', 'prepared', 'reason', 'scan_scope',
         'unknown_batches', 'confirmation_token', 'receipt_name',
         'store_dir',
         'files_scanned',
@@ -17432,157 +17413,224 @@ def print_source_index_bootstrap_summary(summary):
         print('The saved response failed validation. Repeating this bootstrap replays it locally.')
 
 
+def _source_index_scan():
+    jobs = sorted(all_rag_file_jobs(), key=lambda job: job['file_rel_path'])
+    records = collect_source_segments_for_jobs(jobs)
+    fingerprints = {
+        row['source_id']: stable_json_sha256({
+            key: value for key, value in row.items() if key not in {'created_at', 'updated_at'}
+        }) for row in records
+    }
+    scope = stable_json_sha256({
+        'project_root': os.path.normcase(os.path.realpath(legacy.BASE_DIR)) if legacy.BASE_DIR else '',
+        'tl_root': os.path.normcase(os.path.realpath(legacy.TL_DIR)),
+        'files': [(job['file_rel_path'], os.path.normcase(os.path.realpath(job['file_path']))) for job in jobs],
+        'segments': list(fingerprints.items()),
+    })
+    return jobs, records, fingerprints, scope
+
+
+def _stale_source_index_confirmation():
+    return cli_contract.MachineContractError(
+        'The confirmation no longer matches a pending RenPy source index batch. Run bootstrap-source-index again.',
+        code_name='SOURCE_INDEX_RETRY_CONFIRMATION_STALE', suggested_action='refresh_source_index_bootstrap',
+    )
+
+
+class _SourceIndexMaterialChanged(ValueError):
+    """The inputs no longer match the source index being published."""
+
+
 def bootstrap_source_index(skip_prepare=False, prune=True, strategy='', *, retry_token=''):
-    """Build the source index, with explicit confirmation for unknown MV batches."""
-    if legacy.current_project_engine() == 'rpgmaker_mv':
+    """Resume source index embedding batches and publish a fully checked index."""
+    engine = legacy.current_project_engine()
+    if engine == 'rpgmaker_mv':
         from execution.mv_preprocessing import bootstrap, context_execution
         return bootstrap(legacy, 'source', prune=prune,
             execution=context_execution(_read_translator_config_object(), strategy),
             embedding_source=sys.modules[__name__], retry_token=retry_token)
-    if retry_token:
+    if retry_token and engine != 'renpy':
         raise cli_contract.MachineContractError(
-            '--retry-unknown-source-index is supported for RPG Maker MV source index bootstrap.',
-            code_name='SOURCE_INDEX_RETRY_UNSUPPORTED', suggested_action='use_mv_source_index_bootstrap',
+            '--retry-unknown-source-index is supported for RenPy and RPG Maker MV source index bootstrap.',
+            code_name='SOURCE_INDEX_RETRY_UNSUPPORTED', suggested_action='use_supported_source_index_bootstrap',
             semantic_exit_code=cli_contract.EXIT_USAGE,
         )
+    if retry_token and not re.fullmatch(r'[0-9a-f]{64}', retry_token):
+        raise _stale_source_index_confirmation()
     if strategy and strategy != 'gemini_batch':
-        raise ValueError('Ren\'Py bootstrap uses Gemini Batch context settings.')
-    if not skip_prepare:
+        raise ValueError("Ren'Py bootstrap uses Gemini Batch context settings.")
+    if not (skip_prepare or retry_token):
         legacy.run_prepare_steps()
     if not os.path.isdir(legacy.TL_DIR):
         raise SystemExit(f'TL dir does not exist: {legacy.TL_DIR}')
 
-    store = get_source_index_store()
-    store.load()
-    identity_status = _attach_batch_store_document_identity(store, rebuild=False)
-    if not identity_status.get('ready'):
-        print(
-            'Warning: source index embedding identity is missing or incompatible; '
-            'rebuilding the store with the selected embedding backend. '
-            'Existing vectors will not be reused.'
-        )
-        identity_status = _attach_batch_store_document_identity(store, rebuild=True)
-        store.load()
-
-    scan_jobs = all_rag_file_jobs()
-    scanned_segments = collect_source_segments_for_jobs(scan_jobs)
-    store.set_metadata(last_scanned_total=len(scanned_segments))
-
-    stored_before = store.count_segments()
-    scanned_ids = {seg['source_id'] for seg in scanned_segments}
-
-    records_to_embed = []
-    records_with_reused_embedding = []
-    reusable_by_checksum = None
-
-    for record in scanned_segments:
-        existing = store.get_segment(record['source_id'])
-        if not existing:
-            if reusable_by_checksum is None:
-                reusable_by_checksum = _source_segments_by_embedding_checksum(store.segments.values())
-            existing = reusable_by_checksum.get((record.get('source_checksum'), hash_text(record.get('source_text', ''))))
-
-        if source_segment_has_current_embedding(existing, record):
-            enriched = dict(record)
-            enriched['embedding'] = existing['embedding']
-            enriched['embedding_metadata'] = existing['embedding_metadata']
-            if 'created_at' in existing:
-                enriched['created_at'] = existing['created_at']
-            records_with_reused_embedding.append(enriched)
-        else:
-            records_to_embed.append(record)
-
-    stale_segments = []
-    for source_id, seg in store.segments.items():
-        if source_id not in scanned_ids:
-            stale_segments.append(seg)
-
-    stale_count = len(stale_segments)
-    stale_details = [
-        {
-            'source_id': seg['source_id'],
-            'file_rel_path': seg['file_rel_path'],
-            'line_start': seg['line_start'],
-            'line_end': seg['line_end'],
-        }
-        for seg in stale_segments
-    ]
-
-    print("=" * 60)
-    print("Source Index Sync Stats (Pre-run):")
-    print(f"- Store directory: {store.store_dir}")
-    print(f"- Files scanned: {len(scan_jobs)}")
-    print(f"- Total segments scanned from files: {len(scanned_segments)}")
-    print(f"- Total segments stored previously: {stored_before}")
-    print(f"- Unchanged segments (reusing embeddings): {len(records_with_reused_embedding)}")
-    print(f"- New/updated segments (need embeddings): {len(records_to_embed)}")
-    print(f"- Stale segments in database: {stale_count}")
-    if stale_count > 0:
-        print("  Stale segments details:")
-        for item in stale_details:
-            print(f"    * {item['file_rel_path']}:{item['line_start']}-{item['line_end']} (ID: {item['source_id']})")
-    print("=" * 60)
-    sys.stdout.flush()
-
+    store = get_source_index_store(update_metadata=False)
     summary = {
-        'enabled': True,
-        'store_dir': store.store_dir,
-        'files_scanned': len(scan_jobs),
-        'scanned': len(scanned_segments),
-        'history_records_before': stored_before,
-        'reused_embeddings': len(records_with_reused_embedding),
-        'embedding_pending': len(records_to_embed),
-        'stale_count': stale_count,
-        'prune_enabled': prune,
-        'embedded': 0,
-        'upserted': 0,
-        'pruned': 0,
+        'enabled': True, 'prepared': False, 'status': 'building', 'scan_scope': 'renpy_source_segments',
+        'store_dir': store.store_dir, 'scanned': 0, 'files_scanned': 0, 'prune_enabled': prune,
+        'embedded': 0, 'resumed_embeddings': 0, 'reused_embeddings': 0, 'checkpointed_embeddings': 0,
+        'upserted': 0, 'pruned': 0,
     }
-
-    if not records_to_embed and (not stale_segments or not prune):
-        summary['history_records_after'] = store.count_segments()
-        print("No new embeddings required, and no stale segments to prune.")
+    try:
+        with store.write_session('bootstrap_source_index'):
+            return _bootstrap_renpy_source_index(store, summary, prune=prune, retry_token=retry_token)
+    except (OSError, JsonSourceIndexStoreLockError, atomic_io.AtomicWriteTransactionError) as exc:
+        diagnostics = embedding_runtime.public_error_diagnostics(exc)
+        summary.update(status='failed', prepared=False, failure_stage='store_write',
+                       error='source_index_store_unavailable', **diagnostics)
         return summary
 
+
+def _bootstrap_renpy_source_index(store, summary, *, prune, retry_token):
+    checkpoint_path = Path(store.store_dir) / 'source_index_embedding_checkpoint.jsonl'
+    failure_stage = 'material_validation'
+    batch_info = {}
     try:
-        if records_with_reused_embedding:
-            reused_upserted = store.upsert_segments(records_with_reused_embedding)
-            summary['upserted'] += reused_upserted
-            print(f"Reused embeddings written: {reused_upserted}.")
-            sys.stdout.flush()
+        jobs, records, fingerprints, scope = _source_index_scan()
+        summary.update(files_scanned=len(jobs), scanned=len(records),
+                       history_records_before=len(store.segments), history_records_after=len(store.segments))
+        settings = current_batch_embedding_settings()
+        identity = settings.document_identity()
+        native_task = settings.native_document_task_type
+        request_identity = settings.request_identity(embedding_runtime.semantic_task_type(native_task))
+        compatible = store.embedding_compatibility(settings.query_identity()).compatible
+        previous = store.segments if compatible else {}
+        stale = set(previous) - fingerprints.keys()
+        summary['stale_count'] = len(stale)
+        if store.segments and not compatible:
+            print('Source index identity changed. Existing vectors will be kept until the replacement is ready.')
 
-        if records_to_embed:
-            print(f"Generating embeddings for {len(records_to_embed)} segments...")
-            sys.stdout.flush()
-            batch_size = 16
-            for start in range(0, len(records_to_embed), batch_size):
-                batch = records_to_embed[start:start + batch_size]
-                embedded_records = embed_source_segments(batch)
-                summary['embedded'] += len(embedded_records)
-                summary['upserted'] += store.upsert_segments(embedded_records)
-                processed = min(start + len(batch), len(records_to_embed))
-                print(
-                    "Source index embedding progress: "
-                    f"{processed}/{len(records_to_embed)} scanned, "
-                    f"{summary['embedded']} embedded, "
-                    f"{store.count_segments()} stored."
-                )
-                sys.stdout.flush()
+        failure_stage = 'checkpoint_load'
+        binding = stable_json_sha256([scope, identity.to_dict()])
+        recovery = SyncRagRecovery(
+            stable_json_sha256([binding, request_identity.fingerprint, settings.timeout_seconds]), retry_token=retry_token)
+        checkpoint = SyncRagEmbeddingCheckpoint(
+            checkpoint_path, binding, identity.output_dimension, recovery=recovery, scope_dispatch=True)
 
-        if stale_segments and prune:
-            print(f"Pruning {stale_count} stale segments...")
-            sys.stdout.flush()
-            prune_count = store.delete_segments([seg['source_id'] for seg in stale_segments])
-            summary['pruned'] = prune_count
+        ready, pending = {}, []
+        reusable_by_checksum = None
+        for record in records:
+            source_id = record['source_id']
+            existing = previous.get(source_id)
+            if not existing and previous:
+                if reusable_by_checksum is None:
+                    reusable_by_checksum = _source_segments_by_embedding_checksum(previous.values())
+                existing = reusable_by_checksum.get((record['source_checksum'], hash_text(record['source_text'])))
+            vector = checkpoint.get(source_id, fingerprints[source_id])
+            if source_segment_has_current_embedding(existing, record):
+                enriched = {**record, 'embedding': existing['embedding'],
+                            'embedding_metadata': existing['embedding_metadata']}
+                for key in ('created_at', 'updated_at'):
+                    if key in existing:
+                        enriched[key] = existing[key]
+                ready[source_id] = enriched
+            elif vector is not None:
+                ready[source_id] = _embedded_source_segment(record, vector, settings)
+                summary['resumed_embeddings'] += 1
+            else:
+                pending.append(record)
+        summary.update(reused_embeddings=len(ready), embedding_pending=len(pending),
+                       checkpointed_embeddings=summary['resumed_embeddings'])
+        print(f"Source index preparation: {len(records)} segments, {len(ready)} reused, {len(pending)} pending.",
+              flush=True)
+        print(f"Source index checkpoint progress: {summary['checkpointed_embeddings']}/{len(records)} saved, "
+              f"{summary['resumed_embeddings']} resumed.", flush=True)
 
-        summary['history_records_after'] = store.count_segments()
-        print(f"Sync complete. Stored segments count is now: {summary['history_records_after']}.")
+        def build_adapter(*, single_attempt):
+            _require_batch_embedding_binding_for_retrieval()
+            return build_live_batch_embedding_adapter(settings, single_attempt=single_attempt)
+
+        for start in range(0, len(pending), 16):
+            batch = pending[start:start + 16]
+            batch_info = {'batch_start': start + 1, 'batch_end': start + len(batch), 'batch_total': len(pending)}
+            failure_stage = 'embedding_request'
+            request = EmbeddingBatchRequest(request_identity, tuple(row['source_text'] for row in batch),
+                                            settings.timeout_seconds)
+            before = checkpoint.replayed_embeddings
+            vectors = checkpoint.receive_batch(request, build_adapter, record_fingerprints=[
+                (row['source_id'], fingerprints[row['source_id']]) for row in batch])
+            replayed = checkpoint.replayed_embeddings - before
+            failure_stage = 'checkpoint_save'
+            checkpoint.save([
+                {'id': row['source_id'], 'fingerprint': fingerprints[row['source_id']], 'embedding': vector}
+                for row, vector in zip(batch, vectors)
+            ])
+            ready.update((row['source_id'], _embedded_source_segment(row, vector, settings))
+                         for row, vector in zip(batch, vectors))
+            summary['embedded'] += len(batch) - replayed
+            summary['resumed_embeddings'] += replayed
+            summary['reused_embeddings'] += replayed
+            summary['checkpointed_embeddings'] += len(batch)
+            print(f"Source index embedding progress: {start + len(batch)}/{len(pending)}", flush=True)
+            print(f"Source index checkpoint progress: {summary['checkpointed_embeddings']}/{len(records)} saved, "
+                  f"{summary['resumed_embeddings']} resumed.", flush=True)
+
+        if retry_token and not recovery.matched:
+            raise SyncRagStaleConfirmation()
+        checkpoint.require_no_dispatch()
+        batch_info = {}
+
+        def validate_material():
+            print('Source index validation started.', flush=True)
+            if _source_index_scan()[3] != scope:
+                raise _SourceIndexMaterialChanged()
+
+        snapshot = ready if prune else {**previous, **ready}
+        metadata = {
+            'schema_version': SOURCE_INDEX_SCHEMA_VERSION, 'project_slug': guess_project_slug(),
+            'embedding_model': settings.model, 'document_task_type': native_task,
+            'output_dimensionality': identity.output_dimension, 'last_scanned_total': len(records),
+        }
+        failure_stage = 'store_write'
+        if (not compatible or snapshot != previous or not os.path.isfile(store.segments_path)
+                or any(store.metadata.get(key) != value for key, value in metadata.items())):
+            print('Source index persistence started.', flush=True)
+            store.replace_segments_for_identity(snapshot.values(), identity=identity, metadata=metadata,
+                                                validate_material=validate_material)
+        else:
+            validate_material()
+        summary.update(status='ready', prepared=True, pruned=len(stale) if prune else 0,
+                       upserted=sum(previous.get(key) != row for key, row in ready.items()),
+                       history_records_after=len(snapshot))
+        print(f'Source index preparation complete: {len(records)} segments.', flush=True)
+    except SyncRagStaleConfirmation as exc:
+        raise _stale_source_index_confirmation() from exc
+    except SyncRagUnknownOutcome as exc:
+        diagnostics = embedding_runtime.public_error_diagnostics(exc.__cause__) if exc.__cause__ else {}
+        diagnostics['retryable'] = False
+        summary.update(status='outcome_unknown', unknown_batches=1, confirmation_token=exc.confirmation_token,
+                       failure_stage='receipt_save' if exc.receipt_save_failed else failure_stage,
+                       error=str(exc), **batch_info, **diagnostics)
+    except SyncRagRetryDeferred as exc:
+        if not recovery.matched:
+            raise _stale_source_index_confirmation() from exc
+        summary.update(status='resume_required', **batch_info)
+    except _SourceIndexMaterialChanged:
+        summary.update(status='failed', failure_stage='material_validation', error='source_index_material_changed')
     except Exception as exc:
-        print(f'Warning: Failed to update Source Index store: {exc}')
-        summary['error'] = str(exc)
-        summary['history_records_after'] = store.count_segments()
-
+        diagnostics = embedding_runtime.public_error_diagnostics(exc)
+        error = diagnostics.get('failure_reason', 'source_index_bootstrap_failed')
+        if isinstance(exc, SyncRagInvalidResponse):
+            failure_stage, error = 'embedding_response_validation', 'saved_response_invalid'
+            summary['receipt_name'] = exc.receipt_name
+            diagnostics['failure_reason'] = error
+        elif isinstance(exc, SyncRagDispatchScopeChanged):
+            error = 'outstanding_dispatch_scope_changed'
+            diagnostics['failure_reason'] = error
+        summary.update(status='failed', failure_stage=failure_stage, error=error, **batch_info, **diagnostics)
+    else:
+        try:
+            checkpoint.clear_published(checkpoint_path)
+        except OSError:
+            print('Warning: completed source index checkpoint could not be removed.', flush=True)
     return summary
+
+
+def _embedded_source_segment(record, vector, settings):
+    return {**record, 'embedding': vector, 'embedding_metadata': {
+        'embedding_model': settings.model, 'embedding_task_type': settings.native_document_task_type,
+        'embedding_dim': len(vector), 'embedding_text_checksum': hash_text(record['source_text']),
+    }, 'updated_at': datetime.now().isoformat(timespec='seconds')}
 
 
 def _stale_batch_rag_confirmation():
@@ -22890,7 +22938,7 @@ def build_arg_parser():
         'bootstrap-source-index',
         help='Prebuild source-only index: Batch TL originals or MV audited source occurrences with the selected strategy\'s embedding settings.',
         description=(
-            'Prebuild the source-only index. MV saves provider receipts before validation and resumes matching '
+            'Prebuild the source-only index. Saves provider receipts before validation and resumes matching '
             'checkpoints on rerun. Unknown dispatches require confirmation to retry; only a fully validated store '
             'becomes ready. Failures include safe exception, stage and batch diagnostics in text/JSON output.'
         ),
@@ -22911,7 +22959,7 @@ def build_arg_parser():
     )
     bootstrap_source_index_parser.add_argument(
         '--retry-unknown-source-index', default='', metavar='CONFIRMATION_TOKEN',
-        help='Confirm possible duplicate billing and retry only the matching MV source index batch. '
+        help='Confirm possible duplicate billing and retry only the matching source index batch. '
              'Use the same inputs, execution strategy and embedding settings.',
     )
     add_machine_output_argument(bootstrap_source_index_parser)
@@ -26146,13 +26194,6 @@ def dispatch_command(parser, args):
             legacy.load_translator_settings()
         legacy.load_glossary()
         load_batch_settings()
-        if (
-            command == 'bootstrap-source-index'
-            and legacy.current_project_engine() != 'rpgmaker_mv'
-            and current_batch_embedding_settings().backend == embedding_runtime.BACKEND_GEMINI
-            and not getattr(args, 'retry_unknown_source_index', '')
-        ):
-            legacy._require_gemini_api_key()
         print_banner()
 
         if command == 'translate-preflight':

@@ -2,9 +2,13 @@
 import json
 import os
 import socket
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -12,6 +16,7 @@ import gemini_translate_batch as batch_mod
 from context_engine import prompt_context
 from context_engine.embedding_runtime import parse_embedding_runtime_settings
 from context_engine.rag_memory import JsonSourceIndexStore, JsonSourceIndexStoreLockError, now_iso
+from foundation import cli_contract
 
 
 def seed_source_index_identity(store, *, dim=None):
@@ -25,6 +30,31 @@ def seed_source_index_identity(store, *, dim=None):
         }
     )
     store.set_embedding_identity(settings.document_identity())
+
+
+def source_index_adapter(vectors):
+    return mock.Mock(receive=mock.Mock(return_value={
+        'response_payload': {
+            'schema_version': 1, 'invalid_usage': False,
+            'rows': [{'index': index, 'vector': vector} for index, vector in enumerate(vectors)],
+        },
+        'usage_metadata': {'input_tokens': 21, 'total_tokens': 21, 'metadata': {}},
+    }))
+
+
+@contextmanager
+def renpy_source_bootstrap(root, model='gemini-embedding-001'):
+    with (
+        mock.patch.multiple(batch_mod, SOURCE_INDEX_STORE_DIR=str(root / 'index'), _SOURCE_INDEX_STORE=None,
+                            RAG_OUTPUT_DIMENSIONALITY=3, RAG_SEGMENT_LINES=1, RAG_EMBEDDING_BACKEND='gemini',
+                            RAG_EMBEDDING_MODEL=model, load_batch_settings=mock.DEFAULT),
+        mock.patch.multiple(batch_mod.legacy, BASE_DIR=str(root), TL_DIR=str(root / 'tl'),
+                            INCLUDE_FILES=set(), INCLUDE_PREFIXES=set(), API_KEYS=[],
+                            MODEL_ROUTING_CONFIG=None, load_config=mock.DEFAULT,
+                            load_translator_settings=mock.DEFAULT, load_glossary=mock.DEFAULT),
+        mock.patch.object(batch_mod.legacy, 'current_project_engine', return_value='renpy'),
+    ):
+        yield
 
 
 class SourceIndexStoreTests(unittest.TestCase):
@@ -179,20 +209,22 @@ class SourceIndexStoreTests(unittest.TestCase):
             with mock.patch.object(batch_mod, 'RAG_OUTPUT_DIMENSIONALITY', 3):
                 seed_source_index_identity(store, dim=3)
             store.upsert_segments([*previous, direct_invalid])
+            adapter = source_index_adapter([[0.8, 0.8, 0.8]])
             with (
                 mock.patch.object(batch_mod.legacy, 'TL_DIR', tmp),
                 mock.patch.object(batch_mod, 'get_source_index_store', return_value=store),
                 mock.patch.object(batch_mod, 'all_rag_file_jobs', return_value=[]),
                 mock.patch.object(batch_mod, 'collect_source_segments_for_jobs', return_value=scanned),
                 mock.patch.object(batch_mod, 'RAG_OUTPUT_DIMENSIONALITY', 3),
-                mock.patch.object(batch_mod, 'embed_texts', return_value=[[0.8, 0.8, 0.8]]) as embed,
+                mock.patch.object(batch_mod, 'build_live_batch_embedding_adapter', return_value=adapter),
                 mock.patch.object(batch_mod, 'source_segment_has_current_embedding',
                                   wraps=batch_mod.source_segment_has_current_embedding) as validate,
             ):
                 summary = batch_mod.bootstrap_source_index(skip_prepare=True)
             self.assertEqual(summary['reused_embeddings'], size - 1)
             self.assertEqual(summary['embedded'], 1)
-            embed.assert_called_once_with([previous[-1]['source_text']], batch_mod.RAG_DOCUMENT_TASK_TYPE)
+            adapter.receive.assert_called_once()
+            self.assertEqual(adapter.receive.call_args.args[0].inputs, (previous[-1]['source_text'],))
             self.assertLessEqual(validate.call_count, size * 3)
             store.load()
             self.assertEqual(set(store.segments), {row['source_id'] for row in scanned})
@@ -248,16 +280,15 @@ class SourceIndexStoreTests(unittest.TestCase):
                     seed_source_index_identity(store, dim=3)
                 store.upsert_segments([stale_record, unchanged_record])
 
-                mock_embeddings = [[0.9, 0.9, 0.9]]
                 with (
-                    mock.patch('gemini_translate_batch.embed_texts', return_value=mock_embeddings) as embed_mock,
+                    mock.patch('gemini_translate_batch.build_live_batch_embedding_adapter') as build,
                     mock.patch('gemini_translate_batch.all_rag_file_jobs', return_value=[{'file_rel_path': 'script.rpy', 'file_path': str(rpy_path)}]),
                     mock.patch('gemini_translate_batch.RAG_OUTPUT_DIMENSIONALITY', 3),
                     mock.patch('gemini_translate_batch.RAG_SEGMENT_LINES', 1),
                 ):
                     summary = batch_mod.bootstrap_source_index(skip_prepare=True, prune=True)
 
-                embed_mock.assert_not_called()
+                build.assert_not_called()
                 self.assertEqual(summary['scanned'], 1)
                 self.assertEqual(summary['reused_embeddings'], 1)
                 self.assertEqual(summary['embedding_pending'], 0)
@@ -303,15 +334,16 @@ class SourceIndexStoreTests(unittest.TestCase):
                 JsonSourceIndexStore(str(store_dir)).upsert_segments([outdated_record])
 
                 mock_embeddings = [[0.8, 0.8, 0.8]]
+                adapter = source_index_adapter(mock_embeddings)
                 with (
-                    mock.patch('gemini_translate_batch.embed_texts', return_value=mock_embeddings) as embed_mock,
+                    mock.patch('gemini_translate_batch.build_live_batch_embedding_adapter', return_value=adapter),
                     mock.patch('gemini_translate_batch.all_rag_file_jobs', return_value=[{'file_rel_path': 'script.rpy', 'file_path': str(rpy_path)}]),
                     mock.patch('gemini_translate_batch.RAG_OUTPUT_DIMENSIONALITY', 3),
                     mock.patch('gemini_translate_batch.RAG_SEGMENT_LINES', 1),
                 ):
                     summary = batch_mod.bootstrap_source_index(skip_prepare=True, prune=True)
 
-                embed_mock.assert_called_once()
+                adapter.receive.assert_called_once()
                 self.assertEqual(summary['reused_embeddings'], 0)
                 self.assertEqual(summary['embedding_pending'], 1)
                 self.assertEqual(summary['embedded'], 1)
@@ -352,9 +384,9 @@ class SourceIndexStoreTests(unittest.TestCase):
                 stale_record = self.make_segment('stale_id', file_rel_path='script.rpy', source='Old stale text', start=1, end=2)
                 store.upsert_segments([stale_record])
 
-                mock_embeddings = [[0.1, 0.2, 0.3]]
                 with (
-                    mock.patch('gemini_translate_batch.embed_texts', return_value=mock_embeddings),
+                    mock.patch('gemini_translate_batch.build_live_batch_embedding_adapter',
+                               return_value=source_index_adapter([[0.1, 0.2, 0.3]])),
                     mock.patch('gemini_translate_batch.all_rag_file_jobs', return_value=[{'file_rel_path': 'script.rpy', 'file_path': str(rpy_path)}]),
                     mock.patch('gemini_translate_batch.RAG_OUTPUT_DIMENSIONALITY', 3),
                     mock.patch('gemini_translate_batch.RAG_SEGMENT_LINES', 1),
@@ -371,6 +403,195 @@ class SourceIndexStoreTests(unittest.TestCase):
             finally:
                 batch_mod.SOURCE_INDEX_STORE_DIR = old_store_dir
                 batch_mod.legacy.TL_DIR = old_tl_dir
+
+
+class SourceIndexRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.tl = self.root / 'tl'
+        self.tl.mkdir()
+        self.store = JsonSourceIndexStore(self.root / 'index')
+        with renpy_source_bootstrap(self.root):
+            seed_source_index_identity(self.store)
+        self.store.upsert_segments([{
+            'source_id': 'previous', 'file_rel_path': 'previous.rpy',
+            'source_text': 'Previous fixture', 'embedding': [0.1, 0.2, 0.3],
+        }])
+        self.published = [Path(self.store.segments_path), Path(self.store.metadata_path)]
+        self.previous = [path.read_bytes() for path in self.published]
+        self.index = self.root / 'index'
+
+    def write_fixture(self, count=1):
+        (self.tl / 'new.rpy').write_text(
+            ''.join(f'old "Original source index fixture {index}"\nnew ""\n' for index in range(count)),
+            encoding='utf-8',
+        )
+
+    def interrupt(self, phase):
+        result = subprocess.run(
+            [sys.executable, '-B', '-c', """
+import os
+from pathlib import Path
+import sys
+from unittest import mock
+from execution import sync_rag_embedding
+from foundation import atomic_io
+from tests.context_engine.test_source_index import batch_mod as batch, renpy_source_bootstrap
+
+root, phase = Path(sys.argv[1]), sys.argv[2]
+client = mock.Mock()
+def embed(*, contents, **kwargs):
+    if phase == 'dispatch' and client.models.embed_content.call_count == 2:
+        os._exit(75)
+    return {
+        'embeddings': [{'values': [1.0] * (2 if phase == 'invalid_receipt' else 3)} for _ in contents],
+        'usage_metadata': {'total_token_count': 23},
+        'private_field': 'original-private-fixture',
+    }
+
+client.models.embed_content.side_effect = embed
+write_record = sync_rag_embedding.write_record
+def persist_receipt(path, data):
+    write_record(path, data)
+    if phase in {'valid_receipt', 'invalid_receipt'} and path.name.endswith('.receipt.json'):
+        os._exit(75)
+
+replace_file = os.replace
+def replace_then_stop(staged, target):
+    replace_file(staged, target)
+    if phase == 'publish' and Path(target).name == 'source_segments.jsonl':
+        os._exit(75)
+
+with (renpy_source_bootstrap(root, 'replacement-fixture'),
+      mock.patch.object(batch.legacy, 'API_KEYS', ['original-fixture']),
+      mock.patch.object(batch, 'create_batch_client', return_value=client),
+      mock.patch.object(sync_rag_embedding, 'write_record', side_effect=persist_receipt),
+      mock.patch.object(atomic_io.os, 'replace', side_effect=replace_then_stop)):
+    batch.bootstrap_source_index(skip_prepare=True)
+""", str(self.root), phase], cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=40,
+        )
+        self.assertEqual(result.returncode, 75, (result.stdout, result.stderr))
+
+    def bootstrap(self, *options):
+        parser = batch_mod.build_arg_parser()
+        args = parser.parse_args([
+            'bootstrap-source-index', '--skip-prepare', '--output', 'json', '--strict-exit-codes', *options,
+        ])
+        with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()):
+            code = batch_mod.run_machine_command(parser, args)
+        return code, json.loads(stdout.getvalue())
+
+    def test_unknown_batch_requires_exact_confirmation_without_replacing_published_index(self):
+        self.write_fixture(33)
+        self.interrupt('dispatch')
+        self.assertEqual([path.read_bytes() for path in self.published], self.previous)
+        adapter = source_index_adapter([[1.0, 0.0, 0.0]] * 16)
+        with (
+            renpy_source_bootstrap(self.root, 'replacement-fixture'),
+            mock.patch.object(batch_mod, 'build_live_batch_embedding_adapter', return_value=adapter) as build,
+        ):
+            code, envelope = self.bootstrap()
+            result = envelope['result']
+            self.assertEqual((code, result['status'], result['resumed_embeddings']),
+                             (cli_contract.EXIT_NEEDS_ACTION, 'outcome_unknown', 16))
+            token = result['confirmation_token']
+            self.assertEqual(self.bootstrap()[1]['result']['confirmation_token'], token)
+            code, stale = self.bootstrap('--retry-unknown-source-index', '0' * 64)
+            self.assertEqual(code, cli_contract.EXIT_INVALID_STATE)
+            self.assertEqual(stale['error']['code'], 'SOURCE_INDEX_RETRY_CONFIRMATION_STALE')
+            source_file = self.tl / 'new.rpy'
+            original = source_file.read_bytes()
+            source_file.write_bytes(original.replace(b'fixture 0"', b'changed fixture 0"', 1))
+            code, stale = self.bootstrap('--retry-unknown-source-index', token)
+            self.assertEqual(code, cli_contract.EXIT_INVALID_STATE)
+            source_file.write_bytes(original)
+            build.assert_not_called()
+
+            code, envelope = self.bootstrap('--retry-unknown-source-index', token)
+            self.assertEqual((code, envelope['status']), (cli_contract.EXIT_NEEDS_ACTION, 'resume_required'))
+            adapter.receive.assert_called_once()
+            self.assertEqual(len(adapter.receive.call_args.args[0].inputs), 16)
+            self.assertEqual([path.read_bytes() for path in self.published], self.previous)
+
+            adapter.receive.return_value = source_index_adapter([[1.0, 0.0, 0.0]]).receive.return_value
+            code, envelope = self.bootstrap()
+            self.assertEqual((code, envelope['status']), (cli_contract.EXIT_OK, 'ready'))
+            self.assertEqual(envelope['result']['resumed_embeddings'], 32)
+            self.assertEqual(len(adapter.receive.call_args.args[0].inputs), 1)
+        self.assertEqual(JsonSourceIndexStore(self.index).count_segments(), 33)
+        self.assertFalse(list(self.index.glob('source_index_embedding_checkpoint*')))
+
+    def test_invalid_receipt_keeps_usage_and_replays_without_provider(self):
+        self.write_fixture()
+        self.interrupt('invalid_receipt')
+        [receipt] = self.index.glob('*.receipt.json')
+        raw = receipt.read_bytes()
+        payload = json.loads(raw)['payload']['response']
+        self.assertEqual(payload['usage_metadata']['total_tokens'], 23)
+        self.assertNotIn(b'original-private-fixture', raw)
+        with (
+            renpy_source_bootstrap(self.root, 'replacement-fixture'),
+            mock.patch.object(batch_mod, 'build_live_batch_embedding_adapter') as build,
+        ):
+            for _ in range(2):
+                code, envelope = self.bootstrap()
+                self.assertEqual((code, envelope['status']), (cli_contract.EXIT_BLOCKED, 'failed'))
+                self.assertEqual(envelope['result']['receipt_name'], receipt.name)
+            build.assert_not_called()
+        self.assertEqual(receipt.read_bytes(), raw)
+        self.assertEqual([path.read_bytes() for path in self.published], self.previous)
+
+    def test_valid_receipt_replays_without_credentials(self):
+        self.write_fixture()
+        self.interrupt('valid_receipt')
+        with (
+            renpy_source_bootstrap(self.root, 'replacement-fixture'),
+            mock.patch.object(batch_mod, 'build_live_batch_embedding_adapter') as build,
+        ):
+            code, envelope = self.bootstrap()
+            build.assert_not_called()
+        self.assertEqual((code, envelope['status']), (cli_contract.EXIT_OK, 'ready'))
+        self.assertEqual(envelope['result']['resumed_embeddings'], 1)
+        self.assertEqual(envelope['result']['embedded'], 0)
+
+    def test_interrupted_publication_restores_old_pair_and_rebuilds_offline(self):
+        self.write_fixture()
+        self.interrupt('publish')
+        store = JsonSourceIndexStore(self.index)
+        self.assertEqual(store.count_segments(), 0)
+        self.assertEqual(store.metadata, {})
+        with store.write_session('fixture_recover_replacement'):
+            self.assertEqual([path.read_bytes() for path in self.published], self.previous)
+        with (
+            renpy_source_bootstrap(self.root, 'replacement-fixture'),
+            mock.patch.object(batch_mod, 'build_live_batch_embedding_adapter') as build,
+        ):
+            code, envelope = self.bootstrap()
+            build.assert_not_called()
+        self.assertEqual((code, envelope['status']), (cli_contract.EXIT_OK, 'ready'))
+        self.assertEqual(envelope['result']['resumed_embeddings'], 1)
+
+    def test_source_change_during_build_rolls_back_publication(self):
+        self.write_fixture()
+        adapter = source_index_adapter([[1.0, 0.0, 0.0]])
+        receipt = adapter.receive.return_value
+
+        def change_source(_request):
+            self.write_fixture(2)
+            return receipt
+
+        adapter.receive.side_effect = change_source
+        with (
+            renpy_source_bootstrap(self.root, 'replacement-fixture'),
+            mock.patch.object(batch_mod, 'build_live_batch_embedding_adapter', return_value=adapter),
+        ):
+            code, envelope = self.bootstrap()
+        self.assertEqual((code, envelope['status']), (cli_contract.EXIT_BLOCKED, 'failed'))
+        self.assertEqual(envelope['result']['error'], 'source_index_material_changed')
+        self.assertEqual([path.read_bytes() for path in self.published], self.previous)
+        self.assertEqual(len(list(self.index.glob('*.receipt.json'))), 1)
 
 
 class SourceIndexIntegrationTests(unittest.TestCase):

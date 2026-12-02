@@ -19,6 +19,9 @@ CLI 是自动化操作的事实来源。必要时可以使用 GUI 做可视验�
 
 Ren’Py 的 `bootstrap-rag --skip-prepare --output json --strict-exit-codes` 可离线重放匹配的已保存响应。若 `status=outcome_unknown`，确认可能重复计费后，把 `result.confirmation_token` 传给同一预建命令的 `--retry-unknown-rag`。若 `status=resume_required`，再执行普通预建命令继续剩余批次。详见[历史库预建](context_systems.md)。
 
+Ren’Py 的 `bootstrap-source-index` 使用同样的恢复流程，确认参数为 `--retry-unknown-source-index`。
+全部向量通过校验并保存后，才会发布新的原文索引。详见[原文索引预建](context_systems.md#batch-原文索引)。
+
 MV 使用[独立源／目标与支持窗口](rpgmaker_mv_sync.md)，先做覆盖审阅，按需运行
 `sync-keywords --output json`、`bootstrap-source-index --skip-prepare --output json`、
 `bootstrap-rag --skip-prepare --output json`。两种 bootstrap 跟随保存的执行策略，也可用

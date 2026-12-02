@@ -112,6 +112,21 @@ class GuiBootstrapReportTests(unittest.TestCase):
                 self.assertNotIn("扫描", format_bootstrap_progress_bar_label(state))
                 self.assertEqual(state.stored_segments, total)
 
+    def test_renpy_source_checkpoint_progress_reaches_done_after_publication(self):
+        state = create_bootstrap_progress_state("source_index")
+        for line in (
+            "Source index preparation: 20 segments, 4 reused, 16 pending.",
+            "Source index embedding progress: 16/16",
+            "Source index checkpoint progress: 16/20 saved, 4 resumed.",
+            "Source index persistence started.",
+            "Source index validation started.",
+        ):
+            state = update_bootstrap_progress_from_line(line, state)
+            self.assertEqual(state.stored_segments, 0)
+        self.assertEqual((state.checkpointed_embeddings, state.resumed_embeddings), (16, 4))
+        state = update_bootstrap_progress_from_line("Source index preparation complete: 20 segments.", state)
+        self.assertEqual((state.phase, state.stored_segments), ("done", 20))
+
     def test_mv_preparation_result_preserves_empty_missing_and_failed(self):
         for parser, header in ((summarize_rag_bootstrap_output, 'RAG bootstrap summary:'),
                                (summarize_source_index_bootstrap_output, 'Source Index bootstrap final summary:')):

@@ -15275,7 +15275,7 @@ class MainWindow(QMainWindow):
             self._set_workflow_from_bootstrap_summary(summary)
             self._active_command = ""
             self._set_task_running(False)
-            retry_title = "batch_history_retry_title" if history else "mv_source_index_retry_title"
+            retry_title = "batch_history_retry_title" if history else "source_index_retry_title"
             if (
                 summary.confirmation_token and not getattr(self.runner, "stop_requested", False)
                 and message_box_question(

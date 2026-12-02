@@ -1614,6 +1614,8 @@ class GuiTaskPageTests(unittest.TestCase):
                 ]
                 if mode == WorkMode.BOOTSTRAP_SOURCE_INDEX or mv_batch:
                     self.window._bootstrap_output_lines.append("- prepared: False")
+                if mode == WorkMode.BOOTSTRAP_SOURCE_INDEX and not mv_batch:
+                    self.window._bootstrap_output_lines.append("- scan_scope: renpy_source_segments")
                 self.window._on_finished(3)
                 confirm.assert_called_once()
                 self.assertEqual(confirm.call_args.kwargs["default"], "no")
