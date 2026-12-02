@@ -85,6 +85,7 @@ class SettingsRegistryTests(unittest.TestCase):
                 "litellm_model",
                 "custom_litellm_providers",
                 "theme",
+                "accent",
                 "rag_enabled",
                 "source_index_enabled",
                 "bootstrap_on_build",
@@ -146,6 +147,7 @@ class SettingsRegistryTests(unittest.TestCase):
             "batch_model_combo",
             "sync_backend_combo",
             "theme_combo",
+            "accent_combo",
         ):
             page_key = registry.page_for_lazy_attr(attr)
             self.assertIsNotNone(page_key)
@@ -156,7 +158,7 @@ class SettingsRegistryTests(unittest.TestCase):
         keys = registry.config_keys_for_pages({"models", "appearance"})
         self.assertEqual(keys, frozenset({"sync_model", "sync_embedding_model",
                                            "batch_model", "batch_embedding_model",
-                                           "batch_thinking_level", "theme"}))
+                                           "batch_thinking_level", "theme", "accent"}))
 
     def test_duplicate_page_key_is_rejected(self) -> None:
         registry = SettingsPageRegistry(

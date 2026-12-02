@@ -10,10 +10,12 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
+from gui_qt.appearance.theme_helpers import ACCENT_SYSTEM
+from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS, derive_accent_tokens
 
 try:
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QPalette
     from PySide6.QtWidgets import QApplication, QWidget
 
     from gui_qt.app import MainWindow
@@ -30,6 +32,8 @@ try:
     from gui_qt.widgets.wizard_timeline import WizardTimeline
 except ImportError as exc:
     QApplication = None  # type: ignore[assignment,misc]
+    QColor = None  # type: ignore[assignment,misc]
+    QPalette = None  # type: ignore[assignment,misc]
     QWidget = None  # type: ignore[assignment,misc]
     MainWindow = None  # type: ignore[assignment,misc]
     IMPORT_ERROR = exc
@@ -306,6 +310,65 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                     3.0,
                 )
 
+    def test_derived_system_accents_preserve_contrast_and_fallback_across_hues(self) -> None:
+        chromatic_accents = (
+            "#881798",  # Windows purple
+            "#FF2D55",  # macOS pink
+            "#E95420",  # Ubuntu orange
+            "#107C10",  # Fluent green
+            "#FFFF00",  # Extreme bright yellow
+            "#00FFFF",  # Extreme cyan
+            "#D13438",  # Crimson red
+        )
+        preserved_semantic_keys = (
+            "badge_success_fg",
+            "badge_success_bg",
+            "badge_warning_fg",
+            "badge_warning_bg",
+            "badge_danger_fg",
+            "badge_danger_bg",
+            "badge_info_fg",
+            "badge_info_bg",
+            "toast_success_bg",
+            "toast_warning_bg",
+            "toast_error_bg",
+        )
+        for theme_name, base_tokens in (("light", LIGHT_TOKENS), ("dark", DARK_TOKENS)):
+            # Grayscale / invalid inputs safely fall back to Fluent default blue.
+            for neutral in ("#000000", "#808080", "#FFFFFF", "not-a-color", ""):
+                fallback = derive_accent_tokens(theme_name, neutral)
+                self.assertEqual(fallback, base_tokens, msg=f"{theme_name}:{neutral}")
+
+            for seed in chromatic_accents:
+                derived = derive_accent_tokens(theme_name, seed)
+                self.assertEqual(set(derived), set(base_tokens))
+                for key in preserved_semantic_keys:
+                    self.assertEqual(derived[key], base_tokens[key], msg=f"{theme_name}:{seed}:{key}")
+                for fg_key, bg_key in (
+                    ("fg_on_accent", "gradient_primary_start"),
+                    ("fg_on_accent", "gradient_primary_hover_start"),
+                    ("fg_on_accent", "gradient_primary_pressed_start"),
+                    ("accent_primary", "bg_subtle_pressed"),
+                    ("fg_progress", "gradient_progress_start"),
+                    ("fg_table_selected_solid", "bg_table_selected_solid"),
+                    ("fg_on_accent", "timeline_active"),
+                ):
+                    with self.subTest(theme=theme_name, seed=seed, pair=f"{fg_key}/{bg_key}"):
+                        self.assertGreaterEqual(
+                            _contrast_ratio(derived[fg_key], derived[bg_key]),
+                            4.5,
+                        )
+                for fg_key, bg_key in (
+                    ("gradient_progress_start", "bg_progress"),
+                    ("accent_primary", "progress_track_bg"),
+                    ("nav_indicator", "bg_subtle_pressed"),
+                ):
+                    with self.subTest(theme=theme_name, seed=seed, pair=f"{fg_key}/{bg_key}"):
+                        self.assertGreaterEqual(
+                            _contrast_ratio(derived[fg_key], derived[bg_key]),
+                            3.0,
+                        )
+
 
 @gui_test_support.skip_unless_gui(MainWindow is None, IMPORT_ERROR)
 class GuiThemeRuntimeHelpersTests(unittest.TestCase):
@@ -314,11 +377,13 @@ class GuiThemeRuntimeHelpersTests(unittest.TestCase):
         cls._app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
+        self._original_palette = QPalette(self._app.palette())
         self._original_stylesheet = self._app.styleSheet()
         clear_theme_caches()
 
     def tearDown(self) -> None:
         clear_theme_caches()
+        self._app.setPalette(self._original_palette)
         self._app.setStyleSheet(self._original_stylesheet)
         self._app.processEvents()
 
@@ -438,6 +503,36 @@ class GuiThemeRuntimeHelpersTests(unittest.TestCase):
             with mock.patch("gui_qt.app.is_syncing_color_scheme", return_value=False):
                 window._on_system_color_scheme_changed(Qt.ColorScheme.Dark)
             self.assertEqual(apply_calls, 1)
+        finally:
+            gui_test_support.close_main_window(window)
+            window.deleteLater()
+            self._app.processEvents()
+
+    def test_apply_theme_system_accent_reads_palette_and_previews_in_window(self) -> None:
+        palette = QPalette(self._app.palette())
+        role = getattr(QPalette.ColorRole, "Accent", QPalette.ColorRole.Highlight)
+        palette.setColor(role, QColor("#881798"))
+        self._app.setPalette(palette)
+
+        apply_theme(
+            self._app,
+            _RESOURCES_DIR,
+            "light",
+            accent_preference=ACCENT_SYSTEM,
+        )
+        derived = current_theme_tokens()
+        self.assertNotEqual(derived["accent_primary"], LIGHT_TOKENS["accent_primary"])
+        self.assertIn(derived["accent_primary"], self._app.styleSheet())
+
+        window = MainWindow(qt_app=self._app, bootstrap_config={"gui": {"theme": "light", "accent": "default"}})
+        try:
+            self.assertEqual(window._accent_preference, "default")
+            window._set_accent_preference(ACCENT_SYSTEM, persist=False)
+            self.assertEqual(window._accent_preference, ACCENT_SYSTEM)
+            self.assertEqual(
+                current_theme_tokens(window)["accent_primary"],
+                derived["accent_primary"],
+            )
         finally:
             gui_test_support.close_main_window(window)
             window.deleteLater()

@@ -25,7 +25,10 @@ from gui_qt.settings.settings_schema import (
     resolve_project_analysis_flags_for_save,
     validate_advanced_settings,
 )
-from gui_qt.appearance.theme_helpers import write_gui_theme_to_config
+from gui_qt.appearance.theme_helpers import (
+    write_gui_accent_to_config,
+    write_gui_theme_to_config,
+)
 from ..user_copy import CUSTOM_LITELLM_PROVIDER_COPY, MODEL_ROUTING_RUNTIME_COPY
 from .registry import WORKSPACE_MANAGED_KEYS
 
@@ -292,6 +295,8 @@ def apply_collected_settings(
 
     if "theme" in collected:
         write_gui_theme_to_config(config, collected.get("theme"))
+    if "accent" in collected:
+        write_gui_accent_to_config(config, collected.get("accent"))
 
     advanced_values = {
         field.key: collected[field.key]

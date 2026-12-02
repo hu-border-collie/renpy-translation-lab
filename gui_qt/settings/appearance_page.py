@@ -1,8 +1,9 @@
-"""Independent Appearance Settings page (#202 Phase D).
+"""Independent Appearance Settings page (#202 Phase D / #606 P4a).
 
-Owns the ``theme`` combo. Theme preview is persist=False via a host callback.
-Font download/install stays on the host (FontInstallWorker + confirmation).
-Persistence still goes through MainWindow's single save transaction.
+Owns the ``theme`` and ``accent`` combos. Both previews run with
+``persist=False`` via host callbacks. Font download/install stays on the host
+(``FontInstallWorker`` + confirmation), and persistence flows through
+MainWindow's single save transaction.
 """
 from __future__ import annotations
 
@@ -20,9 +21,12 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.appearance.theme_helpers import (
+    ACCENT_DEFAULT,
+    ACCENT_SYSTEM,
     THEME_DARK,
     THEME_LIGHT,
     THEME_SYSTEM,
+    normalize_accent_preference,
     normalize_theme_preference,
 )
 from gui_qt.widgets.widget_helpers import NoWheelComboBox
@@ -40,16 +44,18 @@ APPEARANCE_IMMEDIATE_ACTION_IDS = _APPEARANCE_SPEC.immediate_action_ids
 
 APPEARANCE_WIDGET_ATTRS: tuple[str, ...] = (
     "theme_combo",
+    "accent_combo",
     "font_install_status_label",
     "download_fonts_btn",
     "font_install_progress",
 )
 
 ThemePreviewCallback = Callable[[str], None]
+AccentPreviewCallback = Callable[[str], None]
 
 
 class AppearanceSettingsPage(QObject):
-    """Settings page for GUI theme preview and recommended-font install chrome."""
+    """Settings page for GUI theme/accent preview and font install chrome."""
 
     page_key = APPEARANCE_PAGE_KEY
     nav_label = APPEARANCE_NAV_LABEL
@@ -62,12 +68,14 @@ class AppearanceSettingsPage(QObject):
         *,
         actions: SettingsPageActions | None = None,
         on_theme_preview: ThemePreviewCallback | None = None,
+        on_accent_preview: AccentPreviewCallback | None = None,
         on_download_fonts: Callable[[], None] | None = None,
         is_font_install_running: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(parent)
         self._actions = actions or SettingsPageActions()
         self._on_theme_preview = on_theme_preview
+        self._on_accent_preview = on_accent_preview
         self._on_download_fonts = on_download_fonts
         self._is_font_install_running = is_font_install_running
         self._loading = False
@@ -92,6 +100,8 @@ class AppearanceSettingsPage(QObject):
         try:
             if "theme" in snapshot:
                 self._set_theme_value(snapshot.get("theme"))
+            if "accent" in snapshot:
+                self._set_accent_value(snapshot.get("accent"))
             if not restore:
                 self._baseline = dict(self.collect())
         finally:
@@ -101,7 +111,13 @@ class AppearanceSettingsPage(QObject):
         preference = self.theme_combo.currentData()
         if not isinstance(preference, str):
             preference = THEME_SYSTEM
-        return {"theme": normalize_theme_preference(preference)}
+        accent = self.accent_combo.currentData()
+        if not isinstance(accent, str):
+            accent = ACCENT_DEFAULT
+        return {
+            "theme": normalize_theme_preference(preference),
+            "accent": normalize_accent_preference(accent),
+        }
 
     def validate(self) -> Sequence[SettingsIssue]:
         return []
@@ -111,12 +127,16 @@ class AppearanceSettingsPage(QObject):
             return
         self.load(self._baseline)
         # load() blocks combo signals, so re-apply the baseline preview on
-        # the host (QSS / _theme_preference).
+        # the host (QSS / _theme_preference / _accent_preference).
         self._emit_theme_preview(self.theme_combo.currentIndex())
+        self._emit_accent_preview(self.accent_combo.currentIndex())
 
     def focus_issue(self, issue: SettingsIssue) -> bool:
         if issue.field_key == "theme":
             self.theme_combo.setFocus()
+            return True
+        if issue.field_key == "accent":
+            self.accent_combo.setFocus()
             return True
         return False
 
@@ -124,6 +144,7 @@ class AppearanceSettingsPage(QObject):
         self._task_running = bool(running)
         idle = not self._task_running
         self.theme_combo.setEnabled(idle)
+        self.accent_combo.setEnabled(idle)
         font_busy = bool(
             self._is_font_install_running and self._is_font_install_running()
         )
@@ -139,6 +160,16 @@ class AppearanceSettingsPage(QObject):
             finally:
                 self.theme_combo.blockSignals(previous)
 
+    def _set_accent_value(self, value: object) -> None:
+        accent = normalize_accent_preference(value)
+        idx = self.accent_combo.findData(accent)
+        if idx >= 0:
+            previous = self.accent_combo.blockSignals(True)
+            try:
+                self.accent_combo.setCurrentIndex(idx)
+            finally:
+                self.accent_combo.blockSignals(previous)
+
     def _emit_theme_preview(self, _index: int) -> None:
         if self._loading:
             return
@@ -147,6 +178,15 @@ class AppearanceSettingsPage(QObject):
             return
         if callable(self._on_theme_preview):
             self._on_theme_preview(preference)
+
+    def _emit_accent_preview(self, _index: int) -> None:
+        if self._loading:
+            return
+        accent = self.accent_combo.currentData()
+        if not isinstance(accent, str):
+            return
+        if callable(self._on_accent_preview):
+            self._on_accent_preview(accent)
 
     def _emit_download_fonts(self) -> None:
         if callable(self._on_download_fonts):
@@ -164,7 +204,15 @@ class AppearanceSettingsPage(QObject):
         self.theme_combo.addItem("深色", THEME_DARK)
         self.theme_combo.currentIndexChanged.connect(self._emit_theme_preview)
         appearance_layout.addRow("主题：", self.theme_combo)
-        hint = QLabel("切换主题会立即预览；点击保存设置后才会写入 translator_config.json。")
+
+        self.accent_combo = NoWheelComboBox()
+        self.accent_combo.setObjectName("accent_combo")
+        self.accent_combo.addItem("默认蓝（Fluent）", ACCENT_DEFAULT)
+        self.accent_combo.addItem("跟随系统", ACCENT_SYSTEM)
+        self.accent_combo.currentIndexChanged.connect(self._emit_accent_preview)
+        appearance_layout.addRow("强调色：", self.accent_combo)
+
+        hint = QLabel("切换主题或强调色会立即预览；点击保存设置后才会写入 translator_config.json。")
         hint.setWordWrap(True)
         hint.setObjectName("config_hint_label")
         appearance_layout.addRow("", hint)

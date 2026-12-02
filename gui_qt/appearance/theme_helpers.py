@@ -12,6 +12,11 @@ THEME_DARK = "dark"
 VALID_THEME_PREFERENCES = frozenset({THEME_SYSTEM, THEME_LIGHT, THEME_DARK})
 DEFAULT_THEME_PREFERENCE = THEME_SYSTEM
 
+ACCENT_DEFAULT = "default"
+ACCENT_SYSTEM = "system"
+VALID_ACCENT_PREFERENCES = frozenset({ACCENT_DEFAULT, ACCENT_SYSTEM})
+DEFAULT_ACCENT_PREFERENCE = ACCENT_DEFAULT
+
 _TEMPLATE_FILENAME = "app_template.qss"
 
 
@@ -55,7 +60,33 @@ def write_gui_theme_to_config(config: dict[str, Any], preference: Any) -> None:
     gui["theme"] = normalize_theme_preference(preference)
 
 
-_STYLESHEET_CACHE: dict[tuple[str, str], str] = {}
+def normalize_accent_preference(value: Any) -> str:
+    """Normalize the ``gui.accent`` preference to ``default`` or ``system``."""
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in VALID_ACCENT_PREFERENCES:
+            return cleaned
+    return DEFAULT_ACCENT_PREFERENCE
+
+
+def read_gui_accent_from_config(config: dict[str, Any]) -> str:
+    """Read ``gui.accent`` from *config*, defaulting to ``default``."""
+    gui = config.get("gui")
+    if not isinstance(gui, dict):
+        return DEFAULT_ACCENT_PREFERENCE
+    return normalize_accent_preference(gui.get("accent"))
+
+
+def write_gui_accent_to_config(config: dict[str, Any], preference: Any) -> None:
+    """Persist ``gui.accent`` in *config* without clobbering other ``gui`` keys."""
+    gui = config.get("gui")
+    if not isinstance(gui, dict):
+        gui = {}
+        config["gui"] = gui
+    gui["accent"] = normalize_accent_preference(preference)
+
+
+_STYLESHEET_CACHE: dict[tuple[str, str, str], str] = {}
 
 
 def clear_stylesheet_cache() -> None:
@@ -63,21 +94,31 @@ def clear_stylesheet_cache() -> None:
     _STYLESHEET_CACHE.clear()
 
 
-def load_theme_stylesheet(resources_dir: Path, effective_theme: str) -> str:
+def load_theme_stylesheet(
+    resources_dir: Path,
+    effective_theme: str,
+    *,
+    accent_hex: str | None = None,
+) -> str:
     """Load and render the themed stylesheet.
 
     Prefers the token-based template (``app_template.qss`` + ``theme_tokens``).
     Falls back to legacy per-theme files (``app.qss`` / ``app_dark.qss``) if the
     template does not exist, ensuring a safe migration path.
     """
-    cache_key = (str(resources_dir.resolve()), effective_theme)
+    normalized_accent = str(accent_hex or "").strip().upper()
+    cache_key = (str(resources_dir.resolve()), effective_theme, normalized_accent)
     cached = _STYLESHEET_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
     template_path = resources_dir / _TEMPLATE_FILENAME
     if template_path.exists():
-        stylesheet = _render_template(template_path, effective_theme)
+        stylesheet = _render_template(
+            template_path,
+            effective_theme,
+            accent_hex=accent_hex,
+        )
     else:
         stylesheet = _load_legacy_stylesheet(resources_dir, effective_theme)
 
@@ -85,12 +126,17 @@ def load_theme_stylesheet(resources_dir: Path, effective_theme: str) -> str:
     return stylesheet
 
 
-def _render_template(template_path: Path, effective_theme: str) -> str:
+def _render_template(
+    template_path: Path,
+    effective_theme: str,
+    *,
+    accent_hex: str | None = None,
+) -> str:
     """Read the QSS template and substitute theme tokens."""
     from gui_qt.appearance.theme_tokens import tokens_for_theme
 
     raw = template_path.read_text(encoding="utf-8")
-    tokens = tokens_for_theme(effective_theme)
+    tokens = tokens_for_theme(effective_theme, accent_hex=accent_hex)
     return Template(raw).safe_substitute(tokens)
 
 

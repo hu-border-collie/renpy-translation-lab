@@ -1,6 +1,6 @@
 # GUI Fluent Design 外观改造方案
 
-状态：**P0（#608）、P1（#610）、P2（#614/#615/#619）与 P3（反馈组件）已实现**；P4 留作可选探索。日期：2026-11-26（2026-12-02 P3 更新）。
+状态：**P0（#608）、P1（#610）、P2（#614/#615/#619）、P3（#638）与 P4a（跟随系统强调色）已实现**；P4b（页面进入动效）待推进，Mica 暂跳过。日期：2026-11-26（2026-12-02 P4a 更新）。
 盘点基线：`d7727a9` → `main@526fbaf`（PySide6 6.11.1；[样式模板](../../gui_qt/resources/app_template.qss)约 1600 行，[主题 token](../../gui_qt/appearance/theme_tokens.py)每套约 170 个）。
 现行操作仍以 [GUI 工作台](../gui_workbench.md)为准；本方案只约定外观改造的范围、顺序和合同。
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | 实施路线 | 在现有 QSS 模板和 token 体系上改成 Fluent 风格（以下称“路线 A”）；不引入第三方 Fluent 控件库 |
 | 旧 Slate 配色 | **直接替换**，不保留为可选风格，不新增配置项 |
-| 强调色 | **固定使用 Windows 默认蓝**；跟随系统强调色留作 P4 探索 |
+| 强调色 | **默认固定使用 Windows 默认蓝，并在 P4a 新增可选配置 `gui.accent`（`default` / `system`）支持跟随系统强调色** |
 | 字体 | **保留**用户已安装的推荐字体（HarmonyOS Sans SC 优先），只调整其后的回退字体栈 |
 | 亮色主题下的日志区 | **保留深色控制台**，改为中性深灰 |
 | 开工 | 暂不开工；启动时从 P0 开始，每阶段一个独立 PR |
@@ -207,13 +207,13 @@ flowchart LR
 - [wizard_timeline.py](../../gui_qt/widgets/wizard_timeline.py)：按 Fluent 重新配色（进行中用强调色，完成用 success，失败用 critical）。
 - 进度条：Fluent ProgressBar 风格，4px 轨道加强调色填充；复用 [GUI 进度展示统一方案](gui-progress-unification.md)中已共享的进度样式 token。
 
-## 7. P4：可选探索（另行确认后再做）
+## 7. P4：可选探索
 
-| 项 | 说明 | 额外代价 |
+| 项 | 状态与说明 | 额外代价 |
 | --- | --- | --- |
-| 跟随系统强调色 | 从 `QPalette.ColorRole.Accent`（Qt 6.6+）推导整套强调色 | 新增配置 `gui.accent`，须同步 `translator_config.example.json`、runtime reader、`gui_qt/settings/settings_schema.py`、外观设置页、文档和测试 |
-| Mica 背景 | Windows 11 的 `DWMWA_SYSTEMBACKDROP_TYPE` | 与 QSS 不透明背景冲突；仅 Windows 11 生效 |
-| 页面进入动效 | 淡入加上移，167–250ms | `app.py` 对切页性能有专门优化，需做性能对比，并尊重减少动效设置 |
+| 跟随系统强调色（P4a） | **已实现。** 通过 `gui.accent`（`default` / `system`）与 `derive_accent_tokens` 从 `QPalette.ColorRole.Accent`（Qt 6.6+，三端通用）动态推导整套强调色并保证 WCAG 对比度 | 已同步 `translator_config.example.json`、runtime reader、`settings_schema.py`、外观设置页、文档与回归测试 |
+| Mica 背景 | **暂跳过。** Windows 11 的 `DWMWA_SYSTEMBACKDROP_TYPE` | 与 QSS 不透明背景及像素探针冲突；仅 Windows 11 生效 |
+| 页面进入动效（P4b） | **待推进。** 淡入加上移，167–250ms | `app.py` 对切页性能有专门优化，需做性能对比，并尊重减少动效设置 |
 
 ## 8. 测试、文档与验证
 
