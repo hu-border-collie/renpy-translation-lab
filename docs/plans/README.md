@@ -71,7 +71,7 @@
 
 | 方案 | 状态与实施顺序 |
 | --- | --- |
-| [GUI 进度展示统一方案](gui-progress-unification.md) | P0（合同、脱敏夹具与共用渲染）与 P1（同步关键词、耐久 `sync_translation`、`bootstrap_source_index`／`bootstrap_rag` 运行、等待、停止与恢复展示）已实现；接下来按 P2（批量/订正/终审与安装扫描等其余入口）推进迁移。 |
+| [GUI 进度展示统一方案](gui-progress-unification.md) | P0（合同与共用渲染）、P1（翻译主流程）与 P2（批量远端等待、订正/终审、项目分析、SDK/项目扫描/字体/扩展/LiteLLM 安装等全部 7 处控件入口）均已实现。 |
 | [GUI Fluent Design 外观改造方案](gui-fluent-redesign.md) | 2026-11-26 拟定，尚未开工。直接替换 Slate 配色，固定使用 Windows 默认蓝；按 P0 清理硬编码颜色、P1 Fluent token、P2 导航与图标、P3 反馈组件的顺序推进，P4 为可选探索。 |
 | [Twine SugarCube 引擎适配方案](twine-sugarcube-adapter.md) | 2026-11-30 更新。2.37.3 离线适配、场景计划及耐久 Sync 核心已合并。正式检查、独立 HTML 写回和 GUI 预览已加入原创夹具回归，真实模型与样本实玩待验收。 |
 

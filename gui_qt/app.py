@@ -122,8 +122,14 @@ from gui_qt.reports.bootstrap_report import (
 )
 from gui_qt.reports.progress_display import (
     ProgressIdentity,
+    UnifiedProgressSnapshot,
     format_progress_fact_lines,
     matches_progress_identity,
+)
+from gui_qt.reports.p2_progress_adapters import (
+    batch_remote_waiting_snapshot,
+    install_task_progress_snapshot,
+    workflow_progress_snapshot,
 )
 from gui_qt.dialogs.apply_failure_dialog import ApplyFailureDialog
 from gui_qt.reports.apply_failure_report import (
@@ -277,6 +283,7 @@ from .user_copy import (
     BOOTSTRAP_PROGRESS_COPY,
     DIAGNOSTICS_LOG_COPY,
     DOCTOR_RUN_COPY,
+    PROGRESS_DISPLAY_COPY,
     READINESS_COPY,
     RETRY_FOLLOWUP_COPY,
     REVISION_WRITEBACK_DIALOG_COPY,
@@ -3889,10 +3896,15 @@ class MainWindow(QMainWindow):
         button.setText(status.action_label)
         button.setEnabled(action_enabled_for_status(status))
         if progress is not None:
-            progress.setVisible(installing)
-            if installing:
-                progress.setRange(0, 0)
-                progress.setFormat("正在后台安装关系分析器…")
+            apply_progress_to_widgets(
+                progress,
+                install_task_progress_snapshot(
+                    task_kind="relation_analyzer_install",
+                    label=PROGRESS_DISPLAY_COPY["install_relation_analyzer_running"],
+                )
+                if installing
+                else None,
+            )
 
         if failure is not None:
             show_failure = status.state == FeatureInstallState.FAILED
@@ -10280,17 +10292,35 @@ class MainWindow(QMainWindow):
         state = getattr(self, "_workflow_progress", None)
         if state is None:
             return None
+        if isinstance(state, UnifiedProgressSnapshot):
+            return state
+        state_obj = getattr(self, "state", None)
+        project_key = (
+            str(state_obj.get_game_root() or "")
+            if state_obj is not None and callable(getattr(state_obj, "get_game_root", None))
+            else ""
+        )
+        workflow_obj = getattr(self, "_workflow", None)
+        run_id = str(
+            getattr(workflow_obj, "manifest_path", "")
+            or getattr(self, "_workflow_progress_run_id", "")
+            or ""
+        )
+        active_cmd = getattr(self, "_active_command", "")
+        stopping = bool(getattr(self, "_progress_stopping", False)) and active_cmd in {
+            "translation_workflow",
+            "project_analysis_workflow",
+            "bootstrap_work",
+        }
         if getattr(state, "kind", "") == "sync_keywords":
-            project_key = str(self.state.get_game_root() or "")
-            run_id = str(
-                getattr(self._workflow, "manifest_path", "")
-                or getattr(self, "_workflow_progress_run_id", "")
-                or ""
-            )
-            stopping = bool(getattr(self, "_progress_stopping", False)) and (
-                getattr(self, "_active_command", "") == "translation_workflow"
-            )
             return sync_keyword_progress_snapshot(
+                state,
+                project_key=project_key,
+                run_id=run_id,
+                stopping=stopping and active_cmd == "translation_workflow",
+            )
+        if isinstance(state, WorkflowProgressState):
+            return workflow_progress_snapshot(
                 state,
                 project_key=project_key,
                 run_id=run_id,
@@ -10407,6 +10437,8 @@ class MainWindow(QMainWindow):
 
     def _workflow_progress_kind_for_step(self, step: Any) -> str:
         spec = work_mode_spec(self._current_work_mode())
+        if step.key == "project-analysis-generate":
+            return "project_analysis"
         if spec.mode == WorkMode.BATCH_TRANSLATION and step.key == "build":
             return "source_index_build"
         if spec.mode == WorkMode.SYNC_TRANSLATION and step.key in {"preview", "apply"}:
@@ -10416,6 +10448,35 @@ class MainWindow(QMainWindow):
         if spec.mode == WorkMode.SYNC_REVISION:
             return "sync_revision"
         return ""
+
+    def _apply_batch_remote_waiting_progress(
+        self,
+        mode: WorkMode,
+        *,
+        manifest_path: str = "",
+    ) -> None:
+        """Render honest indeterminate waiting progress after submitting remote Batch work."""
+        state_obj = getattr(self, "state", None)
+        project_key = (
+            str(state_obj.get_game_root() or "")
+            if state_obj is not None and callable(getattr(state_obj, "get_game_root", None))
+            else ""
+        )
+        snap = batch_remote_waiting_snapshot(
+            task_kind=mode.value,
+            project_key=project_key,
+            run_id=str(manifest_path or ""),
+        )
+        page = self._workflow_status_page()
+        if page is not None and callable(getattr(page, "set_workflow_progress", None)):
+            page.set_workflow_progress(snap)
+            return
+        if hasattr(self, "workflow_progress_bar"):
+            apply_progress_to_widgets(
+                self.workflow_progress_bar,
+                snap,
+                label_widget=getattr(self, "workflow_progress_label", None),
+            )
 
     def _on_bootstrap_progress_eta_tick(self) -> None:
         if (
@@ -11097,7 +11158,13 @@ class MainWindow(QMainWindow):
             label.setText("正在从字体发布者的官方来源下载并校验，请稍候…")
         progress = getattr(self, "font_install_progress", None)
         if progress is not None:
-            progress.setVisible(True)
+            apply_progress_to_widgets(
+                progress,
+                install_task_progress_snapshot(
+                    task_kind="font_install",
+                    label=PROGRESS_DISPLAY_COPY["install_font_running"],
+                ),
+            )
 
         worker = FontInstallWorker(self)
         worker.completed.connect(self._on_recommended_fonts_downloaded)
@@ -11116,6 +11183,16 @@ class MainWindow(QMainWindow):
         if button is not None:
             button.setEnabled(True)
             button.setText("正在取消…")
+        progress = getattr(self, "font_install_progress", None)
+        if progress is not None:
+            apply_progress_to_widgets(
+                progress,
+                install_task_progress_snapshot(
+                    task_kind="font_install",
+                    label=PROGRESS_DISPLAY_COPY["install_font_stopping"],
+                    stopping=True,
+                ),
+            )
         self.statusBar().showMessage("正在取消字体下载…", 4000)
         return True
 
@@ -11125,7 +11202,7 @@ class MainWindow(QMainWindow):
             return
         progress = getattr(self, "font_install_progress", None)
         if progress is not None:
-            progress.setVisible(False)
+            apply_progress_to_widgets(progress, None)
         self._refresh_font_install_status()
         if getattr(result, "cancelled", False):
             self._show_settings_status("已取消推荐字体下载。", 4000)
@@ -12976,8 +13053,10 @@ class MainWindow(QMainWindow):
                 self, "_bootstrap_progress", None
             ) is not None:
                 self._apply_bootstrap_progress_ui()
-            elif active_cmd == "translation_workflow":
-                if isinstance(self._workflow, SyncTranslationWorkflow):
+            elif active_cmd in {"translation_workflow", "project_analysis_workflow", "bootstrap_work"}:
+                if active_cmd == "translation_workflow" and isinstance(
+                    getattr(self, "_workflow", None), SyncTranslationWorkflow
+                ):
                     sync_page = getattr(self, "sync_translation_page", None)
                     if sync_page is not None and callable(
                         getattr(sync_page, "mark_stopping", None)
@@ -12985,10 +13064,7 @@ class MainWindow(QMainWindow):
                         sync_page.mark_stopping(
                             project_key=str(self.state.get_game_root() or "")
                         )
-                elif (
-                    getattr(self, "_workflow_progress", None) is not None
-                    and getattr(self._workflow_progress, "kind", "") == "sync_keywords"
-                ):
+                elif getattr(self, "_workflow_progress", None) is not None:
                     self._apply_workflow_progress_ui()
         self.runner.kill()
         self._sync_revision_page_controls()
@@ -15891,6 +15967,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(update.heading, 8000)
         elif update.status == "waiting":
             self.statusBar().showMessage("批量任务仍在处理，可稍后继续最新任务。", 8000)
+            if not update.should_continue and finish_spec.mode in {
+                WorkMode.BATCH_TRANSLATION,
+                WorkMode.KEYWORD_EXTRACTION,
+                WorkMode.REVISION,
+                WorkMode.FINAL_REVIEW,
+            }:
+                self._apply_batch_remote_waiting_progress(
+                    finish_spec.mode,
+                    manifest_path=manifest_path,
+                )
         elif archive_completed:
             self._viewing_completed_manifest = False
             self._refresh_workflow_from_latest_manifest()

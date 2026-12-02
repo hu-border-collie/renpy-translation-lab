@@ -34,6 +34,9 @@ from execution.renpy_sdk_install import (
 )
 from translator_runtime import discover_renpy_sdk_candidates, is_renpy_sdk_dir
 
+from gui_qt.reports.p2_progress_adapters import sdk_install_progress_snapshot
+from gui_qt.reports.progress_display import format_progress_bar_text
+from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
 from gui_qt.workbench.games_registry_actions import apply_workspace_setup_action
 from gui_qt.path_utils import canonical_abs_path
 from gui_qt.workers.sdk_install_worker import SdkInstallWorker
@@ -113,6 +116,8 @@ class WorkspaceSetupDialog(QDialog):
         # Non-empty while a reject/close is deferred until the worker's real
         # ``finished`` signal ("reject" | "close").
         self._sdk_stop_pending: str = ""
+        self._sdk_target_dir: str = ""
+        self._sdk_last_progress_args: tuple[str, int, int] | None = None
         self._found_sdk: Path | None = None
         # Last SDK attempt message (failure / cancel) for completion summary.
         self._sdk_status_message: str = ""
@@ -428,8 +433,8 @@ class WorkspaceSetupDialog(QDialog):
         )
         self._sdk_skip.setChecked(True)
         self._set_sdk_status("")
-        self._sdk_progress.setVisible(False)
-        self._sdk_progress.setValue(0)
+        self._sdk_last_progress_args = None
+        apply_progress_to_widgets(self._sdk_progress, None)
         self._ok_button.setText("完成")
         self._ok_button.setEnabled(True)
         self._stack.setCurrentIndex(1)
@@ -538,6 +543,21 @@ class WorkspaceSetupDialog(QDialog):
         self._sdk_stop_pending = origin
         self._ok_button.setEnabled(False)
         self._wire_sdk_worker_terminal(worker)
+        last_phase, last_cur, last_tot = self._sdk_last_progress_args or (
+            "preparing",
+            0,
+            0,
+        )
+        apply_progress_to_widgets(
+            self._sdk_progress,
+            sdk_install_progress_snapshot(
+                phase=last_phase,
+                current=last_cur,
+                total=last_tot,
+                target=self._sdk_target_dir,
+                stopping=True,
+            ),
+        )
         worker.request_cancel()
         worker.requestInterruption()
         if not worker.isRunning():
@@ -571,7 +591,8 @@ class WorkspaceSetupDialog(QDialog):
             return
         self._sdk_status_message = WORKSPACE_SETUP_STOP_COPY["cancelled"]
         self._set_sdk_status(self._sdk_status_message)
-        self._sdk_progress.setVisible(False)
+        self._sdk_last_progress_args = None
+        apply_progress_to_widgets(self._sdk_progress, None)
         self._ok_button.setEnabled(True)
 
     def _complete_reject(self) -> None:
@@ -743,10 +764,14 @@ class WorkspaceSetupDialog(QDialog):
             )
             return
         self._ok_button.setEnabled(False)
-        self._sdk_progress.setVisible(True)
-        self._sdk_progress.setRange(0, 100)
-        self._sdk_progress.setValue(0)
-        self._set_sdk_status("正在下载并安装推荐 SDK…")
+        self._sdk_target_dir = str(target)
+        self._sdk_last_progress_args = ("preparing", 0, 0)
+        prep_snap = sdk_install_progress_snapshot(
+            phase="preparing",
+            target=self._sdk_target_dir,
+        )
+        apply_progress_to_widgets(self._sdk_progress, prep_snap)
+        self._set_sdk_status(format_progress_bar_text(prep_snap))
 
         workspace = (
             self._workspace_result.workspace
@@ -770,14 +795,15 @@ class WorkspaceSetupDialog(QDialog):
         if self._sdk_stop_pending:
             # Queued ticks must not overwrite the stop copy with live numbers.
             return
-        if phase == "download" and total > 0:
-            self._sdk_progress.setRange(0, 100)
-            self._sdk_progress.setValue(min(100, int(100 * current / total)))
-            self._sdk_status.setText(f"下载中… {self._sdk_progress.value()}%")
-        elif phase == "extract":
-            self._sdk_progress.setRange(0, max(1, total))
-            self._sdk_progress.setValue(current)
-            self._sdk_status.setText(f"解压中… {current}/{total}")
+        self._sdk_last_progress_args = (phase, int(current), int(total))
+        snap = sdk_install_progress_snapshot(
+            phase=phase,
+            current=current,
+            total=total,
+            target=self._sdk_target_dir,
+        )
+        apply_progress_to_widgets(self._sdk_progress, snap)
+        self._sdk_status.setText(format_progress_bar_text(snap))
 
     def _on_sdk_completed(self, result: object) -> None:
         if self._sdk_stop_pending:
@@ -793,7 +819,8 @@ class WorkspaceSetupDialog(QDialog):
         if result.cancelled:
             self._sdk_status_message = result.message
             self._set_sdk_status(result.message)
-            self._sdk_progress.setVisible(False)
+            self._sdk_last_progress_args = None
+            apply_progress_to_widgets(self._sdk_progress, None)
             return
         if not result.ok:
             # Keep workspace success; preserve failure for completion summary.
@@ -802,7 +829,8 @@ class WorkspaceSetupDialog(QDialog):
                 f"{result.message}\n工作区已保留；可改选「暂时跳过」完成（摘要会保留失败原因），或重试下载。",
                 error=True,
             )
-            self._sdk_progress.setVisible(False)
+            self._sdk_last_progress_args = None
+            apply_progress_to_widgets(self._sdk_progress, None)
             return
 
         base = self._workspace_result

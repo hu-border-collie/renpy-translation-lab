@@ -9,6 +9,8 @@ from execution import batch_resume
 from gui_qt.diagnostics_context import manifest_check_safety_level
 from gui_qt.workflows.translation_workflow import TERMINAL_FAILURE_STATES
 from gui_qt.reports.keyword_report import summarize_sync_keyword_manifest, sync_keyword_progress_from_manifest
+from gui_qt.reports.p2_progress_adapters import batch_remote_waiting_snapshot
+from gui_qt.reports.progress_display import UnifiedProgressSnapshot
 from gui_qt.reports.workflow_progress import WorkflowProgressState
 from gui_qt.user_copy import (
     SYNC_REVISION_COPY,
@@ -33,7 +35,7 @@ class ManifestWorkflowDisplay:
     workflow: Any | None
     selected_manifest_path: str
     archive_when_idle: bool
-    progress: WorkflowProgressState | None = None
+    progress: UnifiedProgressSnapshot | WorkflowProgressState | None = None
 
 
 @dataclass(frozen=True)
@@ -234,6 +236,15 @@ def build_manifest_workflow_display(
             timeline_step_key = "submit" if batch_action == "resume-submit" else batch_action
 
     selected_manifest_path = retry_parent_text or manifest_path
+    waiting_progress = (
+        batch_remote_waiting_snapshot(
+            task_kind=spec.mode.value,
+            job_state=job_state_text,
+            run_id=selected_manifest_path,
+        )
+        if is_waiting
+        else None
+    )
     return ManifestWorkflowDisplay(
         status=status,
         heading=heading,
@@ -243,6 +254,7 @@ def build_manifest_workflow_display(
         workflow=workflow,
         selected_manifest_path=selected_manifest_path,
         archive_when_idle=status == "done",
+        progress=waiting_progress,
     )
 
 
