@@ -303,6 +303,9 @@ class SyncTranslationPage(QFrame):
         """Show preparing indeterminate progress before the first durable snapshot arrives."""
         if project_key:
             self._project_key = str(project_key)
+        # Disassociate any cached snapshot from a previous run so stopping
+        # before the first poll cannot reuse the old run's terminal state.
+        self._run_snapshot = {}
         self._run_progress = UnifiedProgressSnapshot(
             identity=ProgressIdentity(
                 project_key=project_key or self._project_key,
@@ -322,18 +325,25 @@ class SyncTranslationPage(QFrame):
         if project_key:
             self._project_key = str(project_key)
         effective_project = project_key or self._project_key
-        if self._run_snapshot:
+        if self._run_snapshot and (
+            self._run_progress is None or self._run_progress.source != "durable_sync_preparing"
+        ):
             self._run_progress = durable_sync_progress_snapshot(
                 self._run_snapshot,
                 project_key=effective_project,
                 stopping=True,
             )
         else:
+            run_id = (
+                self._run_progress.identity.run_id
+                if self._run_progress is not None
+                else self._run_id
+            )
             self._run_progress = UnifiedProgressSnapshot(
                 identity=ProgressIdentity(
                     project_key=effective_project,
                     task_kind="sync_translation",
-                    run_id=self._run_id,
+                    run_id=run_id,
                 ),
                 status="stopping",
                 visible=True,

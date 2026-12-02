@@ -418,6 +418,24 @@ class P1TaskPageWidgetsTests(unittest.TestCase):
 
         page.set_run_snapshot(DURABLE_SYNC_RUNNING_SNAPSHOT, project_key="proj")
         self.assertFalse(page.status_section.progress_bar.isHidden())
+
+        # Preparing a brand-new run after a finished run must drop the old
+        # run's cached snapshot so an early stop shows stopping, not completed.
+        page.set_run_snapshot(DURABLE_SYNC_COMPLETED_SNAPSHOT, project_key="proj")
+        self.assertEqual(
+            page.status_section.progress_bar.property("progressState"),
+            "completed",
+        )
+        page.set_run_preparing(project_key="proj", run_id="")
+        page.mark_stopping(project_key="proj")
+        self.assertEqual(
+            page.status_section.progress_bar.property("progressState"),
+            "stopping",
+        )
+        self.assertEqual(page.status_section.progress_bar.maximum(), 0)
+        assert page._run_progress is not None
+        self.assertEqual(page._run_progress.identity.run_id, "")
+
         page.reset_project()
         self.assertTrue(page.status_section.progress_bar.isHidden())
         page.deleteLater()
@@ -621,11 +639,40 @@ class P1MainWindowIntegrationTests(unittest.TestCase):
             mock.patch.object(
                 self.window.state,
                 "load_resume_manifest",
+                return_value=SYNC_KEYWORD_PARTIAL_MANIFEST,
+            ),
+        ):
+            # When live resumed queue progress exists (1/113), interrupting the
+            # run must keep those live counts instead of falling back to the
+            # previous attempt's 113/113 SYNC_PARTIAL manifest on disk.
+            self.window._restore_sync_keyword_progress_after_interrupt(
+                kw_state,
+                manifest_path=str(manifest_path),
+                update_status="stopped",
+            )
+            kw_bar = self.window.keywords_page.status_section.progress_bar
+            self.assertFalse(kw_bar.isHidden())
+            self.assertEqual(kw_bar.property("progressState"), "paused")
+            self.assertEqual((kw_bar.value(), kw_bar.maximum()), (1, 113))
+
+        with (
+            mock.patch.object(
+                self.window.state, "get_game_root", return_value=self._project_dir
+            ),
+            mock.patch.object(
+                self.window.state,
+                "get_latest_manifest_path_for_mode",
+                return_value=manifest_path,
+            ),
+            mock.patch.object(
+                self.window.state,
+                "load_resume_manifest",
                 return_value=SYNC_KEYWORD_INTERRUPTED_MANIFEST,
             ),
         ):
+            # Without live queue progress, fall back to the persisted manifest.
             self.window._restore_sync_keyword_progress_after_interrupt(
-                kw_state,
+                None,
                 manifest_path=str(manifest_path),
                 update_status="stopped",
             )

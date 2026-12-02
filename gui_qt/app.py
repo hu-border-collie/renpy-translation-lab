@@ -10348,32 +10348,48 @@ class MainWindow(QMainWindow):
         project_key = str(game_root or "")
         restored_progress: WorkflowProgressState | None = None
         restored_run_id = str(manifest_path or "")
+        fallback_status = "paused_resumable" if update_status == "stopped" else "failed"
 
-        candidate_path: Path | str | None = manifest_path or None
-        if candidate_path is None and state_obj is not None and game_root is not None:
-            try:
-                candidate_path = state_obj.get_latest_manifest_path_for_mode(
-                    game_root,
-                    WorkMode.SYNC_KEYWORD_EXTRACTION,
-                )
-            except ValueError:
-                candidate_path = None
-        if candidate_path and state_obj is not None:
-            try:
-                loaded_manifest = state_obj.load_resume_manifest(
-                    candidate_path,
-                    work_mode=WorkMode.SYNC_KEYWORD_EXTRACTION,
-                )
-            except ValueError:
-                loaded_manifest = None
-            if isinstance(loaded_manifest, dict):
-                manifest_progress = sync_keyword_progress_from_manifest(loaded_manifest)
-                if manifest_progress.visible:
-                    restored_progress = manifest_progress
-                    restored_run_id = str(candidate_path)
+        # Prefer the current attempt's live queue counts: gemini_translate_batch.py
+        # only writes sync_summary after the loop finishes, so an interrupted
+        # resume still has the previous attempt's summary on disk.
+        if (
+            last_progress is not None
+            and last_progress.visible
+            and (last_progress.keyword_queue_known or not last_progress.indeterminate)
+        ):
+            restored_progress = replace(
+                last_progress,
+                status=fallback_status,
+                remaining_seconds=None,
+                label=strip_progress_eta_suffix(last_progress.label),
+            )
+
+        if restored_progress is None:
+            candidate_path: Path | str | None = manifest_path or None
+            if candidate_path is None and state_obj is not None and game_root is not None:
+                try:
+                    candidate_path = state_obj.get_latest_manifest_path_for_mode(
+                        game_root,
+                        WorkMode.SYNC_KEYWORD_EXTRACTION,
+                    )
+                except ValueError:
+                    candidate_path = None
+            if candidate_path and state_obj is not None:
+                try:
+                    loaded_manifest = state_obj.load_resume_manifest(
+                        candidate_path,
+                        work_mode=WorkMode.SYNC_KEYWORD_EXTRACTION,
+                    )
+                except ValueError:
+                    loaded_manifest = None
+                if isinstance(loaded_manifest, dict):
+                    manifest_progress = sync_keyword_progress_from_manifest(loaded_manifest)
+                    if manifest_progress.visible:
+                        restored_progress = manifest_progress
+                        restored_run_id = str(candidate_path)
 
         if restored_progress is None and last_progress is not None and last_progress.visible:
-            fallback_status = "paused_resumable" if update_status == "stopped" else "failed"
             restored_progress = replace(
                 last_progress,
                 status=fallback_status,
