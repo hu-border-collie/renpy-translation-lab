@@ -3238,6 +3238,16 @@ class SyncRunStore:
             if len(root_expected_ids) != len(set(root_expected_ids)):
                 violations.append('root requests contain duplicate expected item IDs')
             root_expected_set = set(root_expected_ids)
+            item_rows = conn.execute(
+                'SELECT * FROM item_results WHERE run_id = ?', (self.run_id,)
+            ).fetchall()
+            # Group the rows already needed for provenance checks. Otherwise
+            # each request scans the run's accumulated winners independently.
+            winner_ids_by_request: dict[str, set[str]] = {}
+            for item in item_rows:
+                winner_ids_by_request.setdefault(str(item['winner_request_id']), set()).add(
+                    str(item['item_id'])
+                )
             for request in request_rows:
                 request_id = str(request['request_id'])
                 attempt_count = conn.execute(
@@ -3289,12 +3299,7 @@ class SyncRunStore:
                     violations.append(f'request {request_id} has stranded active attempt')
 
                 expected_set = set(json.loads(request['expected_ids_json'] or '[]'))
-                winner_rows = conn.execute(
-                    'SELECT item_id FROM item_results WHERE run_id = ? '
-                    'AND winner_request_id = ?',
-                    (self.run_id, request_id),
-                ).fetchall()
-                winner_set = {str(row['item_id']) for row in winner_rows}
+                winner_set = winner_ids_by_request.get(request_id, set())
                 if not winner_set <= expected_set:
                     violations.append(f'request {request_id} has winner outside expected IDs')
                 if str(request['status']) in (
@@ -3329,9 +3334,6 @@ class SyncRunStore:
                                 f'request {request_id} children do not exactly cover remaining IDs'
                             )
 
-            item_rows = conn.execute(
-                'SELECT * FROM item_results WHERE run_id = ?', (self.run_id,)
-            ).fetchall()
             accepted_ids = {str(row['item_id']) for row in item_rows}
             if not accepted_ids <= root_expected_set:
                 violations.append('item results contain IDs outside root request universe')

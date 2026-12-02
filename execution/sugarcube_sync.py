@@ -11,6 +11,7 @@ from engine_adapters.sugarcube_requests import (
     SugarCubeRequestBudget,
     build_sugarcube_request_preview,
 )
+from execution.sync_retry_policy import ExecutorPolicy
 from execution.sync_run_contracts import LineageKind, RunStatus, payload_sha256
 from execution.sync_run_service import (
     ProductionSyncBackendAdapter,
@@ -317,6 +318,7 @@ class SugarCubeSync:
         model_profile_snapshot: Mapping[str, Any] | None = None,
         game_root: str | Path | None = None,
         pricing_config: Mapping[str, Any] | None = None,
+        default_policy: ExecutorPolicy | None = None,
     ) -> SyncRunService:
         """Use the shared durable queue with an injected single-call model transport."""
         def resolve_items(_request, expected_ids):
@@ -352,6 +354,7 @@ class SugarCubeSync:
             game_root=game_root,
             pricing_config=pricing_config,
             reuse_validator=validate_reuse,
+            default_policy=default_policy,
         )
 
     def validated_results(self, store: SyncRunStore) -> list[ValidatedTranslation]:

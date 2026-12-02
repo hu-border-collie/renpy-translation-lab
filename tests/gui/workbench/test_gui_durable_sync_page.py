@@ -360,6 +360,16 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.assertNotIn("¥0", facts)
         self.assertNotIn("0.0", facts)
 
+    def test_sugarcube_preflight_facts_show_budget_and_cli_recommendation(self) -> None:
+        advice = "建议将 sugarcube.max_total_attempts_per_run 至少设为 2582。"
+        facts = self.window._format_translation_preflight_facts({
+            "run_budget": {"initial_requests": 2347, "max_total_attempts_per_run": 100,
+                           "retry_headroom": 0, "max_elapsed_seconds": 3600},
+            "risks": [{"code": "SUGARCUBE_RUN_ATTEMPT_LIMIT", "severity": "error", "message": advice}],
+        })
+        self.assertIn("2347 个初始请求 / 上限 100 次 / 重试余量 0 次 / 时限 3600 秒", facts)
+        self.assertIn(advice, facts)
+
     def test_preflight_facts_missing_summary_keys_do_not_crash(self) -> None:
         payload = {
             "strategy": "sync",

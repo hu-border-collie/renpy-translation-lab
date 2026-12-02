@@ -1479,8 +1479,10 @@ def sugarcube_cli_commands(python_exe: str, batch_script_path: str) -> list[Diag
         ('SugarCube 项目检查', ['doctor']),
         ('导出覆盖材料', ['coverage-status', '--export-dir', '<OUTPUT_DIR>']),
         ('导入覆盖审阅', ['coverage-review-import', '--file', '<REVIEW.json>']),
-        ('SugarCube 启动预检', ['translate-preflight', '--strategy', 'sync']),
+        (SUGARCUBE_PROJECT_COPY['preflight_command'], ['translate-preflight', '--strategy', 'sync']),
         ('SugarCube 同步翻译', ['sync-start']),
+        (SUGARCUBE_PROJECT_COPY['resume_command'], ['sync-resume', '<RUN>']),
+        (SUGARCUBE_PROJECT_COPY['derive_command'], ['sync-derive', '<RUN>']),
         ('检查 SugarCube 结果并生成 HTML 预览', ['check', '<RUN>']),
         ('写出 SugarCube 译版 HTML', ['apply', '<RUN>']),
     ]

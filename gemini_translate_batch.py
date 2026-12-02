@@ -22447,7 +22447,8 @@ def build_arg_parser():
         'Scan the project and report the shared TranslationPlan, cost, '
         'coverage, existing quality summary, context sources and risks '
         'without any provider or embedding call. Unknown cost is not shown '
-        'as zero; stale or missing quality reports are not shown as a pass.'
+        'as zero; stale or missing quality reports are not shown as a pass. '
+        'SugarCube also reports the run attempt and elapsed-time budgets.'
     )
     preflight_parser = subparsers.add_parser(
         'translate-preflight',
@@ -23275,7 +23276,9 @@ def build_arg_parser():
             'Ren\'Py replays saved query responses with the same startup arguments. '
             'After SYNC_PLAN_QUERY_INVALID_RESPONSE, a new --client-token starts fresh '
             'and sends new queries. SugarCube uses sugarcube.request_grouping '
-            '(file_order by default, or scene) for new runs.'
+            '(file_order by default, or scene) for new runs. Set '
+            'sugarcube.max_total_attempts_per_run and sugarcube.max_elapsed_seconds '
+            'to override the default run budgets (100 attempts, 3600 seconds).'
         ),
     )
     add_durable_sync_output_arguments(sync_start_parser)
@@ -24194,56 +24197,93 @@ def _collect_sugarcube_doctor():
     }
 
 
+def _sugarcube_run_budget(request_count, policy):
+    """Describe the shared SugarCube preflight and start budget decision."""
+    attempt_limit = policy.max_total_attempts_per_run
+    headroom = attempt_limit - request_count
+    # Allow one extra attempt per ten initial requests, rounded up.
+    recommended_minimum = request_count + (request_count + 9) // 10
+    budget = {
+        'initial_requests': request_count,
+        'max_total_attempts_per_run': attempt_limit,
+        'retry_headroom': max(0, headroom),
+        'recommended_minimum_attempts': recommended_minimum,
+        'max_elapsed_seconds': int(policy.max_elapsed_seconds),
+    }
+    risk = None
+    if request_count and headroom <= 0:
+        severity = 'error' if headroom < 0 else 'warning'
+        threshold = '超过运行上限' if headroom < 0 else '刚好用满运行上限，没有重试余量'
+        risk = _preflight_risk(
+            'SUGARCUBE_RUN_ATTEMPT_LIMIT', severity,
+            f'{request_count} 个初始请求{threshold}（{attempt_limit} 次）。'
+            f'建议将 sugarcube.max_total_attempts_per_run 至少设为 {recommended_minimum}，'
+            '为重试和拆分后的请求留出余量。',
+        )
+    return budget, risk
+
+
 def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
     from types import SimpleNamespace
     from engine_adapters.sugarcube_requests import SugarCubeRequestBudget
+    from execution.sync_retry_policy import ExecutorPolicy
     from execution.sync_run_service import build_production_generate_once
-    from providers.model_routing_reader import primary_profile_override
+    from providers.model_routing_reader import active_primary_profile_override, primary_profile_override
 
     config = _read_translator_config_object()
     stored_profile = (resume_store.get_plan(verify_hash=True)['plan']['model_profile_snapshot']
                       if resume_store is not None else {})
     saved_id = stored_profile.get('id') or ''
     profiles = (config.get('model_routing') or {}).get('profiles') or {}
-    override = saved_id if saved_id in profiles else None
-    route_context = primary_profile_override(override) if override else contextlib.nullcontext()
-    with route_context:
+    override = saved_id if saved_id in profiles else active_primary_profile_override()
+    # SugarCube pins only the Sync translation route. The legacy settings
+    # loaders project both Sync and Batch and must read the project defaults.
+    with primary_profile_override(None):
         legacy.load_config(require_api_key=False)
         legacy.load_translator_settings(persist_corrected_game_root=False)
         legacy.require_supported_generation_target()
-        if require_provider and legacy.SYNC_BACKEND == 'gemini':
-            legacy._require_gemini_api_key()
-        snapshot = _sugarcube_snapshot(require_review=require_provider)
-        if require_provider and snapshot.settings.output_html.exists():
-            raise ValueError('SugarCube output already exists; choose a new output before starting a run.')
-        routing = legacy.freeze_translation_routing_plan()
-        route = routing.routes[model_profile.STAGE_TRANSLATION]
-        profile = model_profile.profile_for_route(routing, route).to_manifest_dict()
-        plan_build = None
-        if resume_store is None:
-            capabilities = routing.capabilities.get(route.profile_id)
-            window = getattr(capabilities, 'context_limit_tokens', None) or 32768
-            plan_build = snapshot.sync.build_plan(
-                context_window_tokens=window,
-                max_output_tokens=min(legacy.SYNC_MAX_OUTPUT_TOKENS, max(1, window // 2)),
-                input_budget_tokens=getattr(capabilities, 'context_budget_tokens', None),
-                scene_budget=SugarCubeRequestBudget(legacy.MAX_ITEMS, legacy.MAX_CHARS),
-                request_grouping=snapshot.settings.request_grouping,
-                model_profile_snapshot=profile,
-            )
         load_batch_settings()
-        generate = build_production_generate_once(
-            routing, route, request_runtime=sync_request.runtime_dependencies(
-                timeout_seconds=SYNC_TIMEOUT_SECONDS, create_client=create_batch_client,
-            ),
+    snapshot = _sugarcube_snapshot(require_review=require_provider)
+    if require_provider and snapshot.settings.output_html.exists():
+        raise ValueError('SugarCube output already exists; choose a new output before starting a run.')
+    with primary_profile_override(override):
+        routing = legacy.freeze_translation_routing_plan()
+    route = routing.routes[model_profile.STAGE_TRANSLATION]
+    resolved_profile = model_profile.profile_for_route(routing, route)
+    if require_provider and resolved_profile.adapter == model_profile.ADAPTER_GEMINI:
+        legacy._require_gemini_api_key()
+    profile = resolved_profile.to_manifest_dict()
+    plan_build = None
+    run_budget, budget_risk = None, None
+    policy = ExecutorPolicy.from_mapping({
+        name: value for name in ('max_total_attempts_per_run', 'max_elapsed_seconds')
+        if (value := getattr(snapshot.settings, name)) is not None
+    })
+    if resume_store is None:
+        capabilities = routing.capabilities.get(route.profile_id)
+        window = getattr(capabilities, 'context_limit_tokens', None) or 32768
+        plan_build = snapshot.sync.build_plan(
+            context_window_tokens=window,
+            max_output_tokens=min(legacy.SYNC_MAX_OUTPUT_TOKENS, max(1, window // 2)),
+            input_budget_tokens=getattr(capabilities, 'context_budget_tokens', None),
+            scene_budget=SugarCubeRequestBudget(legacy.MAX_ITEMS, legacy.MAX_CHARS),
+            request_grouping=snapshot.settings.request_grouping,
+            model_profile_snapshot=profile,
         )
-        service = snapshot.sync.service(
-            _durable_sync_root_dir(), generate, model_profile_snapshot=profile,
-            game_root=snapshot.settings.root, pricing_config=batch_cost_estimate.load_pricing_config(config),
-        )
+        run_budget, budget_risk = _sugarcube_run_budget(len(plan_build.requests), policy)
+    generate = build_production_generate_once(
+        routing, route, request_runtime=sync_request.runtime_dependencies(
+            timeout_seconds=SYNC_TIMEOUT_SECONDS, create_client=create_batch_client,
+        ),
+    )
+    service = snapshot.sync.service(
+        _durable_sync_root_dir(), generate, model_profile_snapshot=profile,
+        game_root=snapshot.settings.root, pricing_config=batch_cost_estimate.load_pricing_config(config),
+        default_policy=policy,
+    )
     return service, SimpleNamespace(plan_build=plan_build, adapter_snapshot=snapshot,
                                     pending_jobs=[snapshot] if snapshot.sync.occurrences else [],
-                                    routing_plan=routing)
+                                    routing_plan=routing, run_budget=run_budget, budget_risk=budget_risk)
 
 
 def _durable_sync_production_service(*, require_provider, resume_store=None, query_preparation=None):
@@ -24386,6 +24426,14 @@ def run_durable_sync_command(args):
                     code_name='SYNC_RUN_NO_WORK',
                     suggested_action='inspect_project_scope',
                     semantic_exit_code=cli_contract.EXIT_INVALID_STATE,
+                )
+            budget_risk = getattr(context, 'budget_risk', None)
+            if budget_risk and budget_risk['severity'] == 'error':
+                raise cli_contract.MachineContractError(
+                    budget_risk['message'], code_name='SYNC_RUN_BUDGET_EXHAUSTED',
+                    suggested_action='configure_sugarcube_run_budget',
+                    semantic_exit_code=cli_contract.EXIT_BLOCKED,
+                    details=context.run_budget,
                 )
             query_summary = preparation.summary()
             if query_summary:
@@ -25307,6 +25355,8 @@ def _run_translate_preflight(args):
 
     risks = []
     if sugarcube_mode:
+        if context.budget_risk:
+            risks.append(context.budget_risk)
         if context.adapter_snapshot.relocation_error:
             risks.append(_preflight_risk(
                 'SUGARCUBE_RELATIVE_RESOURCES', 'error', context.adapter_snapshot.relocation_error,
@@ -25487,6 +25537,8 @@ def _run_translate_preflight(args):
             if state.get('enabled') and not state.get('prepared'):
                 risks.append(_preflight_risk('MV_CONTEXT_NOT_PREPARED', 'warning',
                     f"MV {name}: {state.get('status')} ({state.get('reason')}); 本次将降级为空检索上下文。"))
+    if sugarcube_mode:
+        payload['run_budget'] = context.run_budget
     if str(getattr(args, 'output', '') or '') != 'json':
         print(
             f"Preflight {status}: strategy={strategy} "
@@ -25498,6 +25550,11 @@ def _run_translate_preflight(args):
             f"pending_items={payload['counts']['pending_items']} "
             f"chunks={payload['counts']['chunks']}"
         )
+        if sugarcube_mode:
+            budget = context.run_budget
+            print(f"  Run budget: {budget['initial_requests']} initial requests, "
+                  f"{budget['max_total_attempts_per_run']} total attempts, "
+                  f"{budget['retry_headroom']} spare attempts, {budget['max_elapsed_seconds']} seconds")
         for line in preflight_display.format_preflight_summary_lines(payload):
             print(f'  {line}')
         for risk in risks:

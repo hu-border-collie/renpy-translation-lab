@@ -150,6 +150,23 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         self.assertEqual(self.page.collect()[key], "scene")
         self.assertEqual(self.page.validate(), [])
 
+    def test_sugarcube_run_budget_settings_round_trip(self) -> None:
+        from gui_qt.settings.settings_schema import apply_advanced_settings, read_advanced_settings
+
+        config = {"engine": "sugarcube"}
+        self.page.load(read_advanced_settings(config))
+        attempts = self.page.field_widgets["sugarcube_max_total_attempts_per_run"]
+        elapsed = self.page.field_widgets["sugarcube_max_elapsed_seconds"]
+        self.assertEqual((attempts.value(), elapsed.value()), (100, 3600))
+        attempts.setValue(2582)
+        elapsed.setValue(36000)
+        apply_advanced_settings(config, dict(self.page.collect()))
+        self.assertEqual(config["sugarcube"], {
+            "max_total_attempts_per_run": 2582, "max_elapsed_seconds": 36000,
+        })
+        self.page.load(read_advanced_settings(config))
+        self.assertEqual((attempts.value(), elapsed.value()), (2582, 36000))
+
     def test_explicit_null_engine_preserves_none_and_blocks_until_selected(self) -> None:
         self.page.load({"engine": None})
         self.assertIsNone(self.page.collect()["engine"])

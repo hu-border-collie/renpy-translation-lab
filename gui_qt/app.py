@@ -12508,6 +12508,12 @@ class MainWindow(QMainWindow):
             )
         strategy = str(payload.get("strategy") or "")
         summary = preflight_display.format_preflight_summary_fields(payload)
+        run_budget = payload.get("run_budget")
+        budget_line = ""
+        if isinstance(run_budget, Mapping) and {
+            "initial_requests", "max_total_attempts_per_run", "retry_headroom", "max_elapsed_seconds",
+        } <= run_budget.keys():
+            budget_line = copy["run_budget"].format_map(run_budget)
         return copy["body"].format(
             model=profile.get("model") or "(unknown)",
             profile=profile.get("id") or "",
@@ -12518,6 +12524,7 @@ class MainWindow(QMainWindow):
             chunks=counts.get("chunks", 0),
             max_items=policy.get("max_items", 0),
             max_chars=policy.get("max_chars", 0),
+            run_budget=budget_line,
             contexts="；".join(context_bits),
             cost=summary["cost"],
             coverage=summary["coverage"],

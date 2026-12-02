@@ -32,10 +32,12 @@ from context_engine.embedding_runtime import (
 from engine_adapters.project_config import (
     DEFAULT_SUGARCUBE_REQUEST_GROUPING,
     SUGARCUBE_REQUEST_GROUPINGS,
+    SUGARCUBE_RUN_BUDGET_MAX,
     SUPPORTED_ENGINES,
     project_engine,
 )
 from engine_adapters.rpgmaker_mv_fields import DISPLAY_FIELDS, parse_display_fields
+from execution.sync_retry_policy import DEFAULT_MAX_ELAPSED_SECONDS, DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN
 from foundation.runtime_config_values import (
     DEFAULT_BATCH_DISPLAY_NAME_PREFIX,
     LegacyTranslationDefaults,
@@ -212,6 +214,14 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
     SettingField('sugarcube_candidate_ids', ('sugarcube', 'candidate_ids'),
                  SUGARCUBE_PROJECT_COPY['scope_label'], SUGARCUBE_PROJECT_COPY['scope_description'],
                  'list', [], '项目与资源', allow_empty=True),
+    SettingField('sugarcube_max_total_attempts_per_run', ('sugarcube', 'max_total_attempts_per_run'),
+                 SUGARCUBE_PROJECT_COPY['attempt_limit_label'], SUGARCUBE_PROJECT_COPY['attempt_limit_description'],
+                 'int', DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN, '项目与资源', minimum=1,
+                 maximum=SUGARCUBE_RUN_BUDGET_MAX, inherit_on_null=False),
+    SettingField('sugarcube_max_elapsed_seconds', ('sugarcube', 'max_elapsed_seconds'),
+                 SUGARCUBE_PROJECT_COPY['time_limit_label'], SUGARCUBE_PROJECT_COPY['time_limit_description'],
+                 'int', int(DEFAULT_MAX_ELAPSED_SECONDS), '项目与资源', minimum=1,
+                 maximum=SUGARCUBE_RUN_BUDGET_MAX, inherit_on_null=False),
     SettingField(
         "catalog_gemini_models",
         ("model_catalog", "gemini"),
@@ -1590,6 +1600,8 @@ def _existing_raw_accepted_by_runtime(
         return isinstance(raw, str)
     if field.key == "sugarcube_candidate_ids":
         return isinstance(raw, list) and all(isinstance(item, str) for item in raw)
+    if field.key in {"sugarcube_max_total_attempts_per_run", "sugarcube_max_elapsed_seconds"}:
+        return type(raw) is int
     if field.key == "batch_non_chinese_extra_static_paths":
         return isinstance(raw, list) and all(isinstance(item, str) for item in raw)
     if field.kind == "path_list":
