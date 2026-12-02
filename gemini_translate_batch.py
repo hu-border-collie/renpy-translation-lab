@@ -22448,7 +22448,7 @@ def build_arg_parser():
         'coverage, existing quality summary, context sources and risks '
         'without any provider or embedding call. Unknown cost is not shown '
         'as zero; stale or missing quality reports are not shown as a pass. '
-        'SugarCube also reports the run attempt and elapsed-time budgets.'
+        'SugarCube also reports the run attempt, elapsed-time, and concurrency limits.'
     )
     preflight_parser = subparsers.add_parser(
         'translate-preflight',
@@ -23277,8 +23277,9 @@ def build_arg_parser():
             'After SYNC_PLAN_QUERY_INVALID_RESPONSE, a new --client-token starts fresh '
             'and sends new queries. SugarCube uses sugarcube.request_grouping '
             '(file_order by default, or scene) for new runs. Set '
-            'sugarcube.max_total_attempts_per_run and sugarcube.max_elapsed_seconds '
-            'to override the default run budgets (100 attempts, 3600 seconds).'
+            'sugarcube.max_total_attempts_per_run, sugarcube.max_elapsed_seconds, and '
+            'sugarcube.max_in_flight to override the defaults '
+            '(100 attempts, 3600 seconds, one in-flight request).'
         ),
     )
     add_durable_sync_output_arguments(sync_start_parser)
@@ -23306,6 +23307,7 @@ def build_arg_parser():
         'sync-resume',
         help='Resume one explicit durable synchronous translation run.',
         description='Resume a durable Sync run. Ren\'Py resumes from frozen requests after local freshness checks.',
+        epilog='SugarCube resumes with the saved run concurrency limit.',
     )
     add_durable_sync_output_arguments(sync_resume_parser)
     sync_resume_parser.add_argument('run', metavar='RUN', help='Durable Sync run ID.')
@@ -23336,6 +23338,7 @@ def build_arg_parser():
     sync_derive_parser = subparsers.add_parser(
         'sync-derive',
         help='Create a new run from one terminal durable Sync run and the current plan.',
+        epilog='SugarCube freezes the current sugarcube.max_in_flight for the new run.',
     )
     add_durable_sync_output_arguments(sync_derive_parser)
     sync_derive_parser.add_argument('run', metavar='RUN', help='Source durable Sync run ID.')
@@ -24209,6 +24212,7 @@ def _sugarcube_run_budget(request_count, policy):
         'retry_headroom': max(0, headroom),
         'recommended_minimum_attempts': recommended_minimum,
         'max_elapsed_seconds': int(policy.max_elapsed_seconds),
+        'max_in_flight': policy.max_in_flight,
     }
     risk = None
     if request_count and headroom <= 0:
@@ -24256,7 +24260,7 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
     plan_build = None
     run_budget, budget_risk = None, None
     policy = ExecutorPolicy.from_mapping({
-        name: value for name in ('max_total_attempts_per_run', 'max_elapsed_seconds')
+        name: value for name in ('max_total_attempts_per_run', 'max_elapsed_seconds', 'max_in_flight')
         if (value := getattr(snapshot.settings, name)) is not None
     })
     if resume_store is None:
@@ -25554,7 +25558,8 @@ def _run_translate_preflight(args):
             budget = context.run_budget
             print(f"  Run budget: {budget['initial_requests']} initial requests, "
                   f"{budget['max_total_attempts_per_run']} total attempts, "
-                  f"{budget['retry_headroom']} spare attempts, {budget['max_elapsed_seconds']} seconds")
+                  f"{budget['retry_headroom']} spare attempts, {budget['max_elapsed_seconds']} seconds, "
+                  f"{budget['max_in_flight']} concurrent requests")
         for line in preflight_display.format_preflight_summary_lines(payload):
             print(f'  {line}')
         for risk in risks:

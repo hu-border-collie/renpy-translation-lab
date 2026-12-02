@@ -198,6 +198,8 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 `sugarcube.max_elapsed_seconds` 默认 3600，从运行首次发送请求起按实际经过时间计时，暂停也会消耗时限。到期后停止派发新请求。两个预算均填写正整数，新建和派生运行保存当时的配置，续跑沿用原运行的预算。
 
+在 `translator_config.json` 的 `sugarcube` 对象中填写 `"max_in_flight": 3`，即可让运行同时派发最多 3 个请求。此设置接收正整数，默认 1。预检的文本和 JSON（`run_budget.max_in_flight`）都会显示生效值。`sync-start` 与 `sync-derive` 为新运行保存当前并发上限，`sync-resume` 使用原运行已保存的上限。
+
 ```powershell
 python gemini_translate_batch.py doctor
 python gemini_translate_batch.py coverage-status --export-dir <COVERAGE_DIR>

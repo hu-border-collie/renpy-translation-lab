@@ -1843,6 +1843,7 @@ TRANSLATION_PREFLIGHT_COPY = {
         "运行预算：{initial_requests} 个初始请求 / 上限 {max_total_attempts_per_run} 次 / "
         "重试余量 {retry_headroom} 次 / 时限 {max_elapsed_seconds} 秒\n"
     ),
+    "run_concurrency": "请求并发上限：{max_in_flight}\n",
     "no_risks": "无",
     "context_labels": {
         "rag": "RAG 记忆库",
@@ -1897,7 +1898,9 @@ SUGARCUBE_PROJECT_COPY = {
     "attempt_limit_description": "包括首次请求、重试和拆分后的请求。预检会按当前计划提示建议值。",
     "time_limit_label": "SugarCube 单次运行时限（秒）",
     "time_limit_description": "从首次发送请求计时。新建或派生任务使用当前值，续跑沿用已保存的时限。",
-    "preflight_command": "SugarCube 启动预检（含运行预算）",
+    "concurrency_label": "SugarCube 请求并发上限",
+    "concurrency_description": "同一时间可发出的请求数，默认 1。新建或派生任务保存当前值，续跑沿用已保存的上限。",
+    "preflight_command": "SugarCube 启动预检（含运行预算和并发）",
     "resume_command": "续跑 SugarCube 同步任务",
     "derive_command": "复用已有译文并派生 SugarCube 任务",
     "sync_message": "SugarCube 使用耐久 Sync。新任务默认按文件顺序分组，可在项目设置切换。检查通过后可以打开 HTML 预览，再写出独立译版。",
