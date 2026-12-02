@@ -25,6 +25,7 @@ from foundation.atomic_io import (
 
 LOCK_STALE_AFTER_SECONDS = 60 * 60
 HISTORY_REBUILD_TRANSACTION = 'rag_history_rebuild'
+SOURCE_INDEX_REBUILD_TRANSACTION = 'source_index_rebuild'
 
 
 def now_iso():
@@ -75,6 +76,32 @@ def cosine_similarity(left, right):
     return dot_product(left, right) / (left_norm * right_norm)
 
 
+def _recover_store_rebuild(store, journal_path, transaction_kind, data_path, label):
+    journal = read_atomic_write_transaction_journal(journal_path, expected_transaction_kind=transaction_kind)
+    if journal is None:
+        return
+    entries = journal['entries']
+    targets = {os.path.normcase(entry['target']) for entry in entries}
+    if len(entries) != 2 or targets != {os.path.normcase(data_path), os.path.normcase(store.metadata_path)}:
+        raise AtomicWriteTransactionError(f'{label} rebuild journal targets do not match the store.')
+    directory = os.path.normcase(os.path.realpath(store.store_dir))
+    for entry in entries:
+        if not entry.get('staged_sha256') or (entry['existed'] and not entry.get('target_preimage_sha256')):
+            raise AtomicWriteTransactionError(f'{label} rebuild journal is missing file fingerprints.')
+        prefix = f".{os.path.basename(entry['target'])}."
+        for field, suffix in (('staged_path', '.txn.tmp'), ('backup_path', '.txn.bak')):
+            artifact = entry[field]
+            if artifact and (
+                os.path.normcase(os.path.realpath(os.path.dirname(artifact))) != directory
+                or not os.path.basename(artifact).startswith(prefix)
+                or not artifact.endswith(suffix)
+                or os.path.islink(artifact)
+            ):
+                raise AtomicWriteTransactionError(f'{label} rebuild journal has an invalid temporary file.')
+    recover_atomic_write_transaction(journal_path, expected_transaction_kind=transaction_kind, verify_targets=True)
+    store._loaded = False
+
+
 class JsonRagStoreLockError(RuntimeError):
     pass
 
@@ -113,6 +140,21 @@ class _EmbeddingIdentityStoreMixin:
     def _session_lock_info(self):
         session = getattr(self, '_write_session', None)
         return session[1] if session and session[0] == threading.get_ident() else None
+
+    def _metadata_after_update(self, operation, updates, lock_info):
+        metadata = dict(self.metadata) if isinstance(self.metadata, dict) else {}
+        metadata.update(updates)
+        updated_at = now_iso()
+        metadata['updated_at'] = updated_at
+        metadata.setdefault('created_at', updated_at)
+        metadata['last_write'] = {
+            'operation': operation,
+            'owner': lock_info.get('owner'),
+            'pid': lock_info.get('pid'),
+            'lock_created_at': lock_info.get('created_at'),
+            'updated_at': updated_at,
+        }
+        return metadata
 
     def _embedding_record_count(self):
         raise NotImplementedError
@@ -553,55 +595,14 @@ class JsonRagStore(_EmbeddingIdentityStoreMixin, object):
                         f'Failed to remove RAG store lock {self.lock_path}: {exc}'
                     ) from exc
 
-    def _metadata_after_update(self, operation, updates, lock_info):
-        metadata = dict(self.metadata) if isinstance(self.metadata, dict) else {}
-        metadata.update(updates)
-        updated_at = now_iso()
-        metadata['updated_at'] = updated_at
-        metadata.setdefault('created_at', updated_at)
-        metadata['last_write'] = {
-            'operation': operation,
-            'owner': lock_info.get('owner'),
-            'pid': lock_info.get('pid'),
-            'lock_created_at': lock_info.get('created_at'),
-            'updated_at': updated_at,
-        }
-        return metadata
-
     def _update_metadata_unlocked(self, operation, updates, lock_info):
         self.metadata = self._metadata_after_update(operation, updates, lock_info)
         self._write_metadata()
 
     def _recover_history_rebuild(self):
-        journal = read_atomic_write_transaction_journal(
-            self._history_rebuild_journal, expected_transaction_kind=HISTORY_REBUILD_TRANSACTION,
+        _recover_store_rebuild(
+            self, self._history_rebuild_journal, HISTORY_REBUILD_TRANSACTION, self.history_path, 'RAG',
         )
-        if journal is not None:
-            entries = journal['entries']
-            targets = {os.path.normcase(entry['target']) for entry in entries}
-            if len(entries) != 2 or targets != {
-                os.path.normcase(self.history_path), os.path.normcase(self.metadata_path),
-            }:
-                raise AtomicWriteTransactionError('RAG rebuild journal targets do not match the store.')
-            for entry in entries:
-                if not entry.get('staged_sha256') or (entry['existed'] and not entry.get('target_preimage_sha256')):
-                    raise AtomicWriteTransactionError('RAG rebuild journal is missing file fingerprints.')
-                prefix = f".{os.path.basename(entry['target'])}."
-                for field, suffix in (('staged_path', '.txn.tmp'), ('backup_path', '.txn.bak')):
-                    artifact = entry[field]
-                    if artifact and (
-                        os.path.normcase(os.path.realpath(os.path.dirname(artifact)))
-                        != os.path.normcase(os.path.realpath(self.store_dir))
-                        or not os.path.basename(artifact).startswith(prefix)
-                        or not artifact.endswith(suffix)
-                        or os.path.islink(artifact)
-                    ):
-                        raise AtomicWriteTransactionError('RAG rebuild journal has an invalid temporary file.')
-            recover_atomic_write_transaction(
-                self._history_rebuild_journal, expected_transaction_kind=HISTORY_REBUILD_TRANSACTION,
-                verify_targets=True,
-            )
-            self._loaded = False
 
     def replace_history_for_identity(self, records, *, identity, metadata):
         """Publish a fully embedded replacement with its document identity."""
@@ -755,6 +756,7 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
         self.store_dir = os.path.abspath(store_dir)
         self.metadata_path = os.path.join(self.store_dir, 'source_metadata.json')
         self.segments_path = os.path.join(self.store_dir, 'source_segments.jsonl')
+        self._source_rebuild_journal = os.path.join(self.store_dir, '.source-index-rebuild.json')
         self.lock_path = os.path.join(self.store_dir, '.source_index.lock')
         self._loaded = False
         self._disk_snapshot = None
@@ -772,11 +774,15 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
         self._load_from_disk()
 
     def _load_from_disk(self):
-        os.makedirs(self.store_dir, exist_ok=True)
-        self.metadata = self._load_json_file(self.metadata_path)
+        before = self._disk_version()
+        self.metadata = {}
         self.segments = {}
         self.file_index = {}
         self._search_cache = {}
+        self._loaded = False
+        if os.path.exists(self._source_rebuild_journal):
+            return
+        self.metadata = self._load_json_file(self.metadata_path)
         if os.path.isfile(self.segments_path):
             with open(self.segments_path, 'r', encoding='utf-8-sig') as handle:
                 for line_number, raw_line in enumerate(handle, start=1):
@@ -795,8 +801,12 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
                     if source_id:
                         self.segments[source_id] = record
                         self._index_record(source_id, record)
+        after = self._disk_version()
+        if before != after or os.path.exists(self._source_rebuild_journal):
+            self.metadata, self.segments, self.file_index = {}, {}, {}
+            return
         self._loaded = True
-        self._disk_snapshot = self._disk_version()
+        self._disk_snapshot = after
 
     def _file_version(self, path):
         try:
@@ -845,6 +855,34 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
     def get_segment(self, source_id):
         self.load()
         return self.segments.get(source_id)
+
+    def replace_segments_for_identity(self, records, *, identity, metadata, validate_material=None):
+        """Publish a checked source index and its identity in one recoverable transaction."""
+        if not isinstance(identity, EmbeddingIdentity) or identity.task_type is not EmbeddingTaskType.DOCUMENT:
+            raise EmbeddingContractError('Source index replacement requires a document embedding identity.')
+        segments = {record['source_id']: record for record in records}
+        for source_id, record in segments.items():
+            vector = record.get('embedding')
+            if not isinstance(source_id, str) or not source_id:
+                raise EmbeddingContractError('Source index replacement contains an invalid source id.')
+            if not isinstance(vector, list) or len(vector) != identity.output_dimension or not all(
+                type(value) in (int, float) and math.isfinite(value) for value in vector
+            ):
+                raise EmbeddingContractError('Source index replacement contains an invalid embedding.')
+        operation = 'replace_segments_for_identity'
+        with self.write_session(operation):
+            updated_metadata = self._metadata_after_update(operation, {
+                **metadata, 'embedding_identity': identity.to_dict(), 'segment_count': len(segments),
+            }, self._session_lock_info())
+            lines = (json.dumps(segments[key], ensure_ascii=False) + '\n' for key in sorted(segments))
+            atomic_write_many_lines(
+                [(self.segments_path, lines),
+                 (self.metadata_path, [json.dumps(updated_metadata, ensure_ascii=False, indent=2)])],
+                journal_path=self._source_rebuild_journal,
+                transaction_kind=SOURCE_INDEX_REBUILD_TRANSACTION,
+                post_commit_validator=validate_material,
+            )
+            self._load_from_disk()
 
     def set_metadata(self, **updates):
         self._validate_metadata_updates(updates)
@@ -1085,6 +1123,10 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
             operation_succeeded = False
             with os.fdopen(fd, 'w', encoding='utf-8') as handle:
                 json.dump(lock_info, handle, ensure_ascii=False)
+            _recover_store_rebuild(
+                self, self._source_rebuild_journal, SOURCE_INDEX_REBUILD_TRANSACTION,
+                self.segments_path, 'Source index',
+            )
             yield lock_info
             operation_succeeded = True
         finally:
@@ -1101,21 +1143,7 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
                     ) from exc
 
     def _update_metadata_unlocked(self, operation, updates, lock_info):
-        if not isinstance(self.metadata, dict):
-            self.metadata = {}
-        for key, value in updates.items():
-            self.metadata[key] = value
-        updated_at = now_iso()
-        self.metadata['updated_at'] = updated_at
-        if 'created_at' not in self.metadata:
-            self.metadata['created_at'] = updated_at
-        self.metadata['last_write'] = {
-            'operation': operation,
-            'owner': lock_info.get('owner'),
-            'pid': lock_info.get('pid'),
-            'lock_created_at': lock_info.get('created_at'),
-            'updated_at': updated_at,
-        }
+        self.metadata = self._metadata_after_update(operation, updates, lock_info)
         self._write_metadata()
 
     def _index_record(self, source_id, record):

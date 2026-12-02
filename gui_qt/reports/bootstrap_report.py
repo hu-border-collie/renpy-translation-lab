@@ -56,13 +56,14 @@ _SOURCE_INDEX_EMBEDDING_TOTAL_RE = re.compile(
 _SOURCE_INDEX_EMBEDDING_PROGRESS_RE = re.compile(
     r"Source index embedding progress:\s*(\d+)/(\d+)\s*scanned,\s*(\d+)\s*embedded,\s*(\d+)\s*stored"
 )
-_MV_PREPARATION_RE = re.compile(
-    r"MV context preparation:\s*(\d+) segments,\s*(\d+) reused,\s*(\d+) pending\."
+_CHECKPOINT_PREFIX = r"(?:MV context|Source index)"
+_CHECKPOINT_PREPARATION_RE = re.compile(
+    _CHECKPOINT_PREFIX + r" preparation:\s*(\d+) segments,\s*(\d+) reused,\s*(\d+) pending\."
 )
 _MV_EMBEDDING_BATCH_RE = re.compile(r"MV context embedding (?:request|batch):\s*\d+-\d+/(\d+)")
-_MV_EMBEDDING_PROGRESS_RE = re.compile(r"MV context embedding progress:\s*(\d+)/(\d+)")
-_MV_CHECKPOINT_PROGRESS_RE = re.compile(r"MV context checkpoint progress:\s*(\d+)/(\d+) saved,\s*(\d+) resumed\.")
-_MV_PREPARATION_COMPLETE_RE = re.compile(r"MV context preparation complete:\s*(\d+) segments\.")
+_CHECKPOINT_EMBEDDING_PROGRESS_RE = re.compile(_CHECKPOINT_PREFIX + r" embedding progress:\s*(\d+)/(\d+)$")
+_CHECKPOINT_PROGRESS_RE = re.compile(_CHECKPOINT_PREFIX + r" checkpoint progress:\s*(\d+)/(\d+) saved,\s*(\d+) resumed\.")
+_CHECKPOINT_PREPARATION_COMPLETE_RE = re.compile(_CHECKPOINT_PREFIX + r" preparation complete:\s*(\d+) segments\.")
 
 
 RAG_SUMMARY_HEADER = "RAG bootstrap summary:"
@@ -172,7 +173,7 @@ def update_bootstrap_progress_from_line(
     if not text:
         return state
 
-    match = _MV_PREPARATION_RE.search(text)
+    match = _CHECKPOINT_PREPARATION_RE.search(text)
     if match:
         pending = int(match.group(3))
         return replace(state, phase="mv_embedding" if pending else "mv_validating",
@@ -183,22 +184,22 @@ def update_bootstrap_progress_from_line(
     if match:
         return replace(state, phase="mv_embedding", embedding_total=int(match.group(1)))
 
-    match = _MV_EMBEDDING_PROGRESS_RE.search(text)
+    match = _CHECKPOINT_EMBEDDING_PROGRESS_RE.search(text)
     if match:
         return replace(state, phase="mv_embedding", embedding_done=int(match.group(1)),
                        embedding_total=int(match.group(2)))
 
-    match = _MV_CHECKPOINT_PROGRESS_RE.search(text)
+    match = _CHECKPOINT_PROGRESS_RE.search(text)
     if match:
         return replace(state, checkpointed_embeddings=int(match.group(1)),
                        total_segments=int(match.group(2)), resumed_embeddings=int(match.group(3)))
 
-    if text == "MV context validation started.":
+    if text in {"MV context validation started.", "Source index validation started."}:
         return replace(state, phase="mv_validating")
-    if text == "MV context persistence started.":
+    if text in {"MV context persistence started.", "Source index persistence started."}:
         return replace(state, phase="mv_persisting")
 
-    match = _MV_PREPARATION_COMPLETE_RE.search(text)
+    match = _CHECKPOINT_PREPARATION_COMPLETE_RE.search(text)
     if match:
         total = int(match.group(1))
         return replace(state, phase="done", total_segments=total, stored_segments=total)
@@ -462,7 +463,7 @@ def _pending_bootstrap_summary(values, kind, facts, findings):
     return BootstrapSummary(
         kind=kind,
         status="warning",
-        heading=BOOTSTRAP_PROGRESS_COPY["batch_history_pending" if kind == "rag" else "mv_source_index_pending"],
+        heading=BOOTSTRAP_PROGRESS_COPY["batch_history_pending" if kind == "rag" else "source_index_pending"],
         message=BOOTSTRAP_PROGRESS_COPY["batch_history_unknown" if unknown else "batch_history_resume_hint"],
         facts=extend_facts_with_notices(facts, findings),
         findings=findings,
@@ -604,9 +605,10 @@ def summarize_rag_bootstrap_output(output: str, exit_code: int) -> BootstrapSumm
 
 def summarize_source_index_bootstrap_output(output: str, exit_code: int) -> BootstrapSummary:
     values = _parse_summary_values(output, SOURCE_INDEX_SUMMARY_HEADER)
-    preparation = _mv_preparation_summary(values, 'source_index', exit_code)
-    if preparation is not None:
-        return preparation
+    if values.get('scan_scope') != 'renpy_source_segments':
+        preparation = _mv_preparation_summary(values, 'source_index', exit_code)
+        if preparation is not None:
+            return preparation
     facts = _format_fact_values(
         values,
         (
@@ -616,6 +618,8 @@ def summarize_source_index_bootstrap_output(output: str, exit_code: int) -> Boot
             "embedded",
             "upserted",
             "reused_embeddings",
+            "resumed_embeddings",
+            "checkpointed_embeddings",
             "stale_count",
             "pruned",
             "history_records_before",
@@ -626,12 +630,25 @@ def summarize_source_index_bootstrap_output(output: str, exit_code: int) -> Boot
     if values.get("error"):
         findings.append(values["error"])
 
+    if values.get("status") in {"outcome_unknown", "resume_required"}:
+        return _pending_bootstrap_summary(values, "source_index", facts, findings)
+
+    message = {
+        "saved_response_invalid": MV_PREPARATION_COPY["saved_response_invalid"],
+        "outstanding_dispatch_scope_changed": MV_PREPARATION_COPY["outstanding_dispatch_scope_changed"],
+        "source_index_material_changed": BOOTSTRAP_PROGRESS_COPY["source_index_material_changed"],
+    }.get(values.get("error"))
+    if values.get("failure_stage"):
+        findings.extend(_bootstrap_failure_findings(values))
+    if values.get("receipt_name"):
+        findings.append(BOOTSTRAP_PROGRESS_COPY["saved_receipt"].format(name=values["receipt_name"]))
+
     if exit_code != 0:
         return BootstrapSummary(
             kind="source_index",
             status="failed",
             heading="原文索引预建失败",
-            message="预建原文索引未成功完成，请查看诊断日志。",
+            message=message or "预建原文索引未成功完成，请查看诊断日志。",
             facts=extend_facts_with_notices(facts, findings),
             findings=findings,
         )
@@ -641,7 +658,7 @@ def summarize_source_index_bootstrap_output(output: str, exit_code: int) -> Boot
             kind="source_index",
             status="failed",
             heading="原文索引预建失败",
-            message="预建过程中出现错误，请查看诊断日志。",
+            message=message or "预建过程中出现错误，请查看诊断日志。",
             facts=extend_facts_with_notices(facts, findings),
             findings=findings,
         )

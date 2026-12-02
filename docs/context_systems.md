@@ -318,10 +318,17 @@ source_segments.jsonl
 1. 扫描当前所有 `.rpy` 翻译模板文件，将原文分组为 source segments。
 2. 对比本地数据库中已有的索引：
    - 如果对应位置的内容和模型配置未发生变化，则复用现有 embedding。
-   - 如果发生变化或不存在，则分批调用 embedding 接口生成向量。
-   - 识别并列出数据库中存在但当前项目中已失效的 stale segments。
-3. 输出同步前统计信息。
-4. 默认自动 prune stale 记录；如需保留，可传入 `--no-prune`。
+   - 如果发生变化或不存在，则分批调用 embedding 接口。每批先记录派发，收到响应后先保存向量字段和用量，再校验。
+3. 重新核对原文和扫描范围后，以同一个可恢复事务发布索引和向量身份。构建过程中仍可检索先前发布的兼容索引。暂存向量不会进入检索。
+4. 默认清理旧范围片段。同一向量身份下可用 `--no-prune` 保留这些片段；更换向量身份会重建索引。
+
+中断后可以运行 `bootstrap-source-index --skip-prepare --output json --strict-exit-codes`，
+离线复用匹配的检查点和回执。若返回 `outcome_unknown`，确认可能重复计费后，在同一命令上
+追加 `--retry-unknown-source-index <CONFIRMATION_TOKEN>`，令牌取自 `result.confirmation_token`。
+一次确认只授权原批次。若返回 `resume_required`，重新运行普通预建即可继续剩余部分。
+发布阶段中断后，下次预建会先恢复索引与元数据事务，再复用已保存的向量。
+已保存但未通过校验的回执会在本地重放。核对错误并决定重新付费请求后，可将结果中的
+`receipt_name` 对应文件移出 `store_dir`，再运行预建。
 
 Batch 构建时是否检索 source index 由 `batch.source_index.enabled` 控制。当前 source index 复用 `batch.rag` 中的 embedding 模型、query/document task type、output dimensionality 和 `segment_lines`；`batch.source_index` 自身控制检索开关、命中数、相似度阈值、单条原文截断预算和独立存储目录。总字符预算是独立的每 chunk 分区预算（默认 880，写入 manifest 的 `char_budget_per_chunk`），不由 `top_k × char_limit` 推导。
 
