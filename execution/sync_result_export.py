@@ -98,34 +98,42 @@ def build_result_rows(store: SyncRunStore) -> list[dict[str, Any]]:
             'ORDER BY rowid',
             (store.run_id,),
         ).fetchall()
+        # Read each relation once so exporting a large run does not scan the
+        # same attempts and winners again for every root request.
+        lineage_by_root = {}
+        for request in conn.execute(
+            'SELECT request_id, root_request_id, lineage_kind FROM requests '
+            'WHERE run_id = ? ORDER BY rowid', (store.run_id,),
+        ):
+            lineage_by_root.setdefault(request['root_request_id'], {})[request['request_id']] = request
+        attempts_by_root = {}
+        for attempt in conn.execute(
+            'SELECT attempts.*, requests.root_request_id FROM attempts JOIN requests '
+            'ON requests.run_id = attempts.run_id AND requests.request_id = attempts.request_id '
+            'WHERE attempts.run_id = ? ORDER BY requests.rowid, attempts.ordinal', (store.run_id,),
+        ):
+            attempts_by_root.setdefault(attempt['root_request_id'], []).append(attempt)
+        winners_by_root = {}
+        for winner in conn.execute(
+            'SELECT item_results.*, requests.root_request_id FROM item_results JOIN requests '
+            'ON requests.run_id = item_results.run_id '
+            'AND requests.request_id = item_results.winner_request_id '
+            'WHERE item_results.run_id = ?', (store.run_id,),
+        ):
+            winners_by_root.setdefault(winner['root_request_id'], {})[winner['item_id']] = winner
+        late_by_root = dict(conn.execute(
+            'SELECT requests.root_request_id, COUNT(*) FROM late_receipts JOIN attempts '
+            'ON attempts.run_id = late_receipts.run_id AND attempts.attempt_id = late_receipts.attempt_id '
+            'JOIN requests ON requests.run_id = attempts.run_id AND requests.request_id = attempts.request_id '
+            'WHERE late_receipts.run_id = ? GROUP BY requests.root_request_id', (store.run_id,),
+        ))
         for root in root_requests:
             root_id = str(root['request_id'])
             root_payload = json.loads(root['payload_json'])
             expected_ids = list(root_payload.get('expected_ids') or [])
-            lineage_requests = conn.execute(
-                'SELECT * FROM requests WHERE run_id = ? AND root_request_id = ? '
-                'ORDER BY rowid',
-                (store.run_id, root_id),
-            ).fetchall()
-            lineage_by_id = {
-                str(request['request_id']): request for request in lineage_requests
-            }
-            attempts = conn.execute(
-                'SELECT attempts.* FROM attempts JOIN requests '
-                'ON requests.run_id = attempts.run_id '
-                'AND requests.request_id = attempts.request_id '
-                'WHERE attempts.run_id = ? AND requests.root_request_id = ? '
-                'ORDER BY requests.rowid, attempts.ordinal',
-                (store.run_id, root_id),
-            ).fetchall()
-            winners = conn.execute(
-                'SELECT item_results.* FROM item_results JOIN requests '
-                'ON requests.run_id = item_results.run_id '
-                'AND requests.request_id = item_results.winner_request_id '
-                'WHERE item_results.run_id = ? AND requests.root_request_id = ?',
-                (store.run_id, root_id),
-            ).fetchall()
-            winner_by_id = {str(winner['item_id']): winner for winner in winners}
+            lineage_by_id = lineage_by_root.pop(root_id)
+            attempts = attempts_by_root.pop(root_id, [])
+            winner_by_id = winners_by_root.pop(root_id, {})
             accepted_ids = [item_id for item_id in expected_ids if item_id in winner_by_id]
             unresolved_ids = [item_id for item_id in expected_ids if item_id not in winner_by_id]
             translations = [
@@ -152,15 +160,7 @@ def build_result_rows(store: SyncRunStore) -> list[dict[str, Any]]:
                 if response is not None:
                     first_response = response
                     break
-            late_count = conn.execute(
-                'SELECT COUNT(*) AS n FROM late_receipts WHERE run_id = ? '
-                'AND attempt_id IN ('
-                'SELECT attempts.attempt_id FROM attempts JOIN requests '
-                'ON requests.run_id = attempts.run_id '
-                'AND requests.request_id = attempts.request_id '
-                'WHERE attempts.run_id = ? AND requests.root_request_id = ?)',
-                (store.run_id, store.run_id, root_id),
-            ).fetchone()['n']
+            late_count = late_by_root.get(root_id, 0)
             status_values = {str(attempt['status']) for attempt in attempts}
             normalized_response = {'translations': translations}
             contract_diagnostics = {

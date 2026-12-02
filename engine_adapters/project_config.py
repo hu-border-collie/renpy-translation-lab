@@ -181,6 +181,7 @@ class MvProjectSetupRequiredError(ValueError):
 
 DEFAULT_SUGARCUBE_REQUEST_GROUPING = "file_order"
 SUGARCUBE_REQUEST_GROUPINGS = (DEFAULT_SUGARCUBE_REQUEST_GROUPING, "scene")
+SUGARCUBE_RUN_BUDGET_MAX = 2**31 - 1  # QSpinBox's largest representable value.
 
 
 @dataclass(frozen=True)
@@ -190,12 +191,14 @@ class SugarCubeProjectConfig:
     output_html: Path
     candidate_ids: tuple[str, ...]
     request_grouping: str = DEFAULT_SUGARCUBE_REQUEST_GROUPING
+    max_total_attempts_per_run: int | None = None
+    max_elapsed_seconds: int | None = None
 
 
 def read_sugarcube_project_config(
     config: Mapping[str, Any], config_file: str | Path,
 ) -> SugarCubeProjectConfig:
-    """Resolve the explicitly configured HTML files within the selected project."""
+    """Resolve project-local HTML files and optional durable Sync budget overrides."""
     if project_engine(config, config_file=config_file) != "sugarcube":
         raise ValueError("SugarCube configuration requires engine=sugarcube.")
     root = _path(config.get("game_root"), Path(config_file).resolve().parent, "game_root")
@@ -223,7 +226,14 @@ def read_sugarcube_project_config(
     grouping = section.get("request_grouping", DEFAULT_SUGARCUBE_REQUEST_GROUPING)
     if not isinstance(grouping, str) or grouping not in SUGARCUBE_REQUEST_GROUPINGS:
         raise ValueError("sugarcube.request_grouping must be file_order or scene.")
-    return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping)
+    budget = {}
+    for name in ("max_total_attempts_per_run", "max_elapsed_seconds"):
+        if name in section:
+            value = section[name]
+            if type(value) is not int or not 1 <= value <= SUGARCUBE_RUN_BUDGET_MAX:
+                raise ValueError(f"sugarcube.{name} must be an integer from 1 to {SUGARCUBE_RUN_BUDGET_MAX}.")
+            budget[name] = value
+    return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping, **budget)
 
 
 def _path(value: Any, base: Path, label: str) -> Path:

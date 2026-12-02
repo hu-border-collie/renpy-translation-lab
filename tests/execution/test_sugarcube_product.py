@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import replace
+from datetime import datetime, timedelta
 from io import StringIO
 import json
 from pathlib import Path
@@ -11,6 +12,8 @@ from unittest import mock
 
 import gemini_translate_batch as batch
 import translator_runtime as runtime
+from execution.durable_sync_executor import ProviderFailure
+from execution.sync_run_contracts import ErrorCategory
 from execution.sync_run_store import SyncRunStore
 
 
@@ -35,9 +38,14 @@ class SugarCubeProductTests(unittest.TestCase):
         self.save_config()
         saved = runtime.snapshot_runtime_config()
         stack.callback(runtime.apply_runtime_config, saved)
+        # The CLI projects explicit routes into these Batch globals as well.
+        for name in ('BATCH_MODEL', 'SYNC_BACKEND', 'SYNC_MODEL', 'PROJECT_ANALYSIS_MODEL', 'FINAL_REVIEW_MODEL'):
+            stack.enter_context(mock.patch.object(batch, name, getattr(batch, name)))
         stack.enter_context(mock.patch.object(runtime, 'TRANSLATOR_CONFIG', str(self.config_file)))
         stack.enter_context(mock.patch.object(runtime, 'load_config'))
         stack.enter_context(mock.patch.object(runtime, '_require_gemini_api_key'))
+        stack.enter_context(mock.patch('providers.model_capability_probe.default_credential_loader',
+                                       return_value='mock-credential'))
         stack.enter_context(mock.patch.object(runtime, 'LOG_DIR', str(self.root / 'logs')))
         stack.enter_context(mock.patch.object(runtime, 'PROGRESS_LOG', str(self.root / 'logs/progress.json')))
         self.model = stack.enter_context(mock.patch('execution.sync_request.run_sync_request',
@@ -84,6 +92,132 @@ class SugarCubeProductTests(unittest.TestCase):
         _, started = self.cli('sync-start')
         self.assertEqual(started['status'], 'completed', started)
         return started['result']['run_id']
+
+    def test_preflight_and_direct_start_block_over_budget_without_dispatch(self):
+        self.approve()
+        _, default = self.cli('translate-preflight', '--strategy', 'sync')
+        self.assertEqual(default['result']['run_budget']['max_total_attempts_per_run'], 100)
+        self.assertEqual(default['result']['run_budget']['max_elapsed_seconds'], 3600)
+        self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=1)
+        self.save_config()
+        _, preflight = self.cli('translate-preflight', '--strategy', 'sync')
+        self.assertEqual(preflight['status'], 'blocked', preflight)
+        budget = preflight['result']['run_budget']
+        self.assertEqual(budget['initial_requests'], 2)
+        self.assertEqual(budget['retry_headroom'], 0)
+        self.assertEqual(budget['recommended_minimum_attempts'], 3)
+        risk = next(row for row in preflight['result']['risks'] if row['code'] == 'SUGARCUBE_RUN_ATTEMPT_LIMIT')
+        self.assertIn('sugarcube.max_total_attempts_per_run 至少设为 3', risk['message'])
+        _, started = self.cli('sync-start')
+        self.assertEqual(started['error']['code'], 'SYNC_RUN_BUDGET_EXHAUSTED', started)
+        self.assertEqual(started['error']['message'], risk['message'])
+        self.assertEqual({field: started['error']['details'][field] for field in budget}, budget)
+        self.model.assert_not_called()
+        self.assertFalse((self.root / 'logs/sync_runs').exists())
+
+    def test_retries_consume_budget_and_derive_reuses_completed_results(self):
+        self.approve()
+        self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=2)
+        self.save_config()
+        _, preflight = self.cli('translate-preflight', '--strategy', 'sync')
+        risk = next(row for row in preflight['result']['risks'] if row['code'] == 'SUGARCUBE_RUN_ATTEMPT_LIMIT')
+        self.assertEqual(risk['severity'], 'warning')
+        self.assertNotEqual(preflight['status'], 'blocked', preflight)
+        self.config['sugarcube']['max_total_attempts_per_run'] = 3
+        self.save_config()
+
+        def rate_limit_second_request(payload, *_args, **_kwargs):
+            if self.model.call_count > 1:
+                raise ProviderFailure(ErrorCategory.RATE_LIMIT, 'mock_rate_limit', retry_after_seconds=0)
+            return self.respond(payload)
+
+        self.model.side_effect = rate_limit_second_request
+        _, started = self.cli('sync-start')
+        self.assertEqual(started['status'], 'completed_with_errors', started)
+        run_id = started['result']['run_id']
+        store = SyncRunStore(self.root / 'logs/sync_runs', run_id)
+        attempts = store.list_attempts()
+        self.assertEqual(len(attempts), 3)
+        retries = [row for row in attempts if row['error_reason_code'] == 'mock_rate_limit']
+        self.assertEqual(len({row['request_id'] for row in retries}), 1)
+        self.assertEqual([row['ordinal'] for row in retries], [1, 2])
+        self.assertEqual(self.model.call_count, 3)
+        self.assertIn('run_policy.max_attempts', {
+            json.loads(event['safe_details_json']).get('reason_code') for event in store.list_events()
+        })
+        accepted = {row['item_id'] for row in store.list_item_results()}
+        self.assertTrue(accepted)
+        _, checked = self.cli('check', run_id)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'deny', checked)
+
+        self.config['sugarcube']['max_total_attempts_per_run'] = 4
+        self.save_config()
+        self.model.reset_mock()
+        self.model.side_effect = self.respond
+        _, derived = self.cli('sync-derive', run_id)
+        self.assertEqual(derived['status'], 'completed', derived)
+        new_id = derived['result']['run_id']
+        new_store = SyncRunStore(self.root / 'logs/sync_runs', new_id)
+        self.assertEqual(json.loads(new_store.get_run()['policy_json'])['max_total_attempts_per_run'], 4)
+        self.model.assert_called_once()
+        prompt = json.loads(self.model.call_args.args[0]['contents'])
+        self.assertTrue(accepted.isdisjoint(prompt['expected_ids']))
+        self.assertEqual(accepted, {
+            result['item_id'] for result in new_store.list_item_results()
+            if result['reused_from_run_id'] == run_id
+        })
+        preview = self.check(new_id)
+        _, applied = self.cli('apply', new_id)
+        self.assertEqual(applied['status'], 'applied', applied)
+        self.assertEqual(self.output.read_bytes(), preview.read_bytes())
+        self.assertEqual(self.source.read_bytes(), self.original)
+
+    def test_project_time_budget_stops_dispatch_and_can_be_raised_for_derive(self):
+        self.approve()
+        self.config['sugarcube'].update(request_grouping='scene', max_elapsed_seconds=1)
+        self.save_config()
+        with mock.patch('execution.sync_run_store.datetime', wraps=datetime) as clock:
+            clock.now.side_effect = datetime.now
+
+            def respond_after_deadline(payload, *_args, **_kwargs):
+                clock.now.side_effect = lambda tz: datetime.now(tz) + timedelta(seconds=2)
+                return self.respond(payload)
+
+            self.model.side_effect = respond_after_deadline
+            _, stopped = self.cli('sync-start')
+        self.assertEqual(stopped['status'], 'completed_with_errors', stopped)
+        self.model.assert_called_once()
+        run_id = stopped['result']['run_id']
+        store = SyncRunStore(self.root / 'logs/sync_runs', run_id)
+        self.assertEqual(json.loads(store.get_run()['policy_json'])['max_elapsed_seconds'], 1)
+        self.assertIn('run_budget_exhausted.time', {
+            json.loads(event['safe_details_json']).get('reason_code') for event in store.list_events()
+        })
+        self.config['sugarcube']['max_elapsed_seconds'] = 7200
+        self.save_config()
+        self.model.reset_mock()
+        self.model.side_effect = self.respond
+        _, resumed = self.cli('sync-resume', run_id)
+        self.assertEqual(resumed['status'], 'completed_with_errors', resumed)
+        self.model.assert_not_called()
+        _, derived = self.cli('sync-derive', run_id)
+        self.assertEqual(derived['status'], 'completed', derived)
+        self.model.assert_called_once()
+        self.check(derived['result']['run_id'])
+
+    def test_budget_overrides_require_positive_integers(self):
+        for key, invalid in (
+            ('max_total_attempts_per_run', 0), ('max_total_attempts_per_run', True),
+            ('max_elapsed_seconds', '7200'), ('max_elapsed_seconds', 1.5),
+        ):
+            with self.subTest(key=key, invalid=invalid):
+                self.config['sugarcube'][key] = invalid
+                self.save_config()
+                _, preflight = self.cli('translate-preflight', '--strategy', 'sync')
+                self.assertFalse(preflight['ok'], preflight)
+                self.assertIn(f'sugarcube.{key}', preflight['error']['message'])
+                del self.config['sugarcube'][key]
+        self.model.assert_not_called()
 
     def test_context_budget_limits_input_when_provider_window_is_larger(self):
         self.approve()
@@ -206,7 +340,21 @@ class SugarCubeProductTests(unittest.TestCase):
 
     def test_resume_uses_the_frozen_plan_after_start_stops_before_dispatch(self):
         self.approve()
-        self.config['sugarcube']['request_grouping'] = 'scene'
+        self.config['model_routing'] = {
+            'schema_version': 1,
+            'providers': {'gemini': {
+                'label': 'Gemini', 'adapter': 'gemini', 'provider': 'gemini',
+                'credential_ref': {'kind': 'api_keys_json', 'name': 'api_keys'},
+            }},
+            'profiles': {'legacy-sync': {
+                'label': 'Gemini', 'provider_id': 'gemini', 'model': 'gemini-3.1-flash-lite',
+            }},
+            'defaults': {'primary_profile_id': 'legacy-sync', 'execution_strategy': 'sync'},
+            'legacy_entrypoints': {'sync_profile_id': 'legacy-sync', 'batch_profile_id': 'legacy-sync'},
+            'routes': {},
+        }
+        self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=2,
+                                        max_elapsed_seconds=7200)
         self.save_config()
         marker = self.root / 'run_id.json'
         marker.write_text('{}', encoding='utf-8')
@@ -217,11 +365,14 @@ class SugarCubeProductTests(unittest.TestCase):
         plan = SyncRunStore(self.root / 'logs/sync_runs', run).get_plan(verify_hash=True)
         self.assertEqual(plan['plan']['context_policy']['request_grouping'], 'scene')
         del self.config['sugarcube']['request_grouping']
+        self.config['sugarcube'].update(max_total_attempts_per_run=1, max_elapsed_seconds=1)
         self.save_config()
         with mock.patch('execution.sugarcube_sync.build_sugarcube_request_preview') as replan:
             _, resumed = self.cli('sync-resume', run)
         replan.assert_not_called()
         self.assertEqual(resumed['status'], 'completed', resumed)
+        policy = json.loads(SyncRunStore(self.root / 'logs/sync_runs', run).get_run()['policy_json'])
+        self.assertEqual((policy['max_total_attempts_per_run'], policy['max_elapsed_seconds']), (2, 7200))
         self.assertEqual(self.model.call_count, 2)
         self.check(run)
 

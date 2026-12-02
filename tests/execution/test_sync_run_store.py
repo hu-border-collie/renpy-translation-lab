@@ -723,6 +723,25 @@ class ProjectionAndIntegrityTests(unittest.TestCase):
         violations = self.store.verify_integrity()
         self.assertTrue(any('attempt_count mismatch' in v for v in violations))
 
+    def test_integrity_detects_winner_assigned_to_another_requests_item(self):
+        self.store.acquire_lease(owner_token='owner-1')
+        child = make_child_request(expected_ids=['item-2'])
+        attempt_id = self.store.prepare_attempt(request_id='req-1', owner_token='owner-1')
+        self.store.dispatch_attempt(attempt_id=attempt_id, owner_token='owner-1')
+        self.store.record_success(
+            attempt_id=attempt_id, owner_token='owner-1', accepted_items=['item-1'],
+            derived_requests=[child],
+        )
+        self.assertEqual(self.store.verify_integrity(), [])
+        with self.store._tx() as conn:
+            conn.execute(
+                'UPDATE item_results SET winner_request_id = ? WHERE run_id = ? AND item_id = ?',
+                (child['request_id'], self.store.run_id, 'item-1'),
+            )
+        violations = self.store.verify_integrity()
+        self.assertIn(f'request {child["request_id"]} has winner outside expected IDs', violations)
+        self.assertIn('item result item-1 has invalid winner request', violations)
+
     def test_snapshot_counts_root_item_universe_once_after_derivation(self):
         self.store.acquire_lease(owner_token='owner-1')
         child = make_child_request(expected_ids=['item-2'])

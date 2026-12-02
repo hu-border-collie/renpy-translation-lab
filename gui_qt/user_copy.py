@@ -1833,11 +1833,15 @@ TRANSLATION_PREFLIGHT_COPY = {
         "执行方式：{strategy}\n"
         "项目：{root}\n"
         "待处理：{files} 个文件 / {items} 个条目 / {chunks} 个 chunk（{max_items} 条 / {max_chars} 字符）\n"
-        "上下文来源：{contexts}\n"
+        "{run_budget}上下文来源：{contexts}\n"
         "{cost}\n"
         "{coverage}\n"
         "{quality}\n"
         "风险与提示：\n{risks}"
+    ),
+    "run_budget": (
+        "运行预算：{initial_requests} 个初始请求 / 上限 {max_total_attempts_per_run} 次 / "
+        "重试余量 {retry_headroom} 次 / 时限 {max_elapsed_seconds} 秒\n"
     ),
     "no_risks": "无",
     "context_labels": {
@@ -1889,6 +1893,13 @@ SUGARCUBE_PROJECT_COPY = {
     "scope_description": "逐行填写已审阅的候选 ID。留空时使用覆盖审阅确认的可译候选。",
     "grouping_label": "SugarCube 请求分组",
     "grouping_description": "新任务默认按导出 HTML 顺序切块。可切换为场景分组。续跑沿用已保存的请求。",
+    "attempt_limit_label": "SugarCube 单次运行尝试上限",
+    "attempt_limit_description": "包括首次请求、重试和拆分后的请求。预检会按当前计划提示建议值。",
+    "time_limit_label": "SugarCube 单次运行时限（秒）",
+    "time_limit_description": "从首次发送请求计时。新建或派生任务使用当前值，续跑沿用已保存的时限。",
+    "preflight_command": "SugarCube 启动预检（含运行预算）",
+    "resume_command": "续跑 SugarCube 同步任务",
+    "derive_command": "复用已有译文并派生 SugarCube 任务",
     "sync_message": "SugarCube 使用耐久 Sync。新任务默认按文件顺序分组，可在项目设置切换。检查通过后可以打开 HTML 预览，再写出独立译版。",
     "ready_heading": "SugarCube 项目可同步翻译",
     "blocked_heading": "SugarCube 项目需要检查",

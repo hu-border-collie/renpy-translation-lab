@@ -194,6 +194,10 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 请使用资源已内嵌的单文件导出。检查会拦截搬移后会失效的静态 HTML 和 CSS 相对资源路径，例如 `href="theme.css"`。运行前可以用 `doctor` 查看拦截原因。模型配置的 `context_budget_tokens` 限制每个请求的输入估算，请求还要在模型总窗口内留出输出空间。单条文本仍超限时，启动会在调用模型前报错。
 
+首次启动前，预检会显示初始请求数、单次运行尝试上限、重试余量和时限。`sugarcube.max_total_attempts_per_run` 默认 100，初始请求、重试和拆分后发送的请求都占用额度。初始请求数超限时，预检和直接 `sync-start` 都会在发出请求前拦截，提示把配置至少设为初始请求数加 10%（向上取整）的值。刚好用满上限时，预检提示没有重试余量。
+
+`sugarcube.max_elapsed_seconds` 默认 3600，从运行首次发送请求起按实际经过时间计时，暂停也会消耗时限。到期后停止派发新请求。两个预算均填写正整数，新建和派生运行保存当时的配置，续跑沿用原运行的预算。
+
 ```powershell
 python gemini_translate_batch.py doctor
 python gemini_translate_batch.py coverage-status --export-dir <COVERAGE_DIR>
@@ -206,7 +210,7 @@ python gemini_translate_batch.py apply <RUN>
 
 完成覆盖审阅后再导入相应 JSON。运行与检查产物保存在项目的 `logs/sync_runs/`。检查通过后，打开返回的 HTML 预览，核对正文、选项和状态差分，再执行 `apply`。检查清单绑定结果、源快照、译版预览和输出路径。结构阻断、配置为阻断的质量问题或绑定对象发生变化时，写回停止。输出经过原子落盘，重复应用会复核已写出的 HTML。
 
-单条请求在结构校验失败后可能无法继续拆分。可用 `sync-derive <RUN>` 派生新运行。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标，沿用已保存的只读上下文。SugarCube 首版走耐久 Sync。Gemini Batch、动态 UI 与高级检索仍在后续范围。 [适配方案](plans/twine-sugarcube-adapter.md)
+如果进程中断且运行仍可恢复，使用 `sync-resume <RUN>`。次数或时限耗尽后，通过 `sync-status <RUN>` 确认运行已结束，调整预算，再用 `sync-derive <RUN>` 派生。保持源 HTML、覆盖审阅范围、请求分组和模型配置一致。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标。最终对收齐全量结果的派生运行执行 `check`、审阅绑定预览、再 `apply`。单条结构失败也可使用这一流程补译。SugarCube 首版走耐久 Sync。Gemini Batch、动态 UI 与高级检索仍在后续范围。 [适配方案](plans/twine-sugarcube-adapter.md)
 
 ### 1. 生成预览
 
