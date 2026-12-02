@@ -368,20 +368,27 @@ from gui_qt.runtime.optional_feature_install import (
 from .project_state import ProjectState
 from gui_qt.appearance.theme import (
     apply_theme,
+    is_applying_theme,
     is_syncing_color_scheme,
     qcolor_from_token,
+    system_accent_hex,
     system_prefers_dark,
 )
 from gui_qt.appearance.app_identity import application_icon, set_windows_app_id
 from gui_qt.appearance.icon_provider import fluent_icon, set_fluent_button_icon
 from gui_qt.appearance.theme_helpers import (
+    ACCENT_SYSTEM,
+    DEFAULT_ACCENT_PREFERENCE,
     DEFAULT_THEME_PREFERENCE,
     THEME_DARK,
     THEME_LIGHT,
     THEME_SYSTEM,
+    normalize_accent_preference,
     normalize_theme_preference,
+    read_gui_accent_from_config,
     read_gui_theme_from_config,
     resolve_effective_theme,
+    write_gui_accent_to_config,
     write_gui_theme_to_config,
 )
 from gui_qt.appearance.theme_tokens import tokens_for_theme
@@ -729,6 +736,12 @@ class MainWindow(QMainWindow):
         self._resources_dir = resources_dir or Path(__file__).resolve().parent / "resources"
         self.setWindowIcon(application_icon(self._resources_dir))
         self._theme_preference = DEFAULT_THEME_PREFERENCE
+        self._accent_preference = (
+            read_gui_accent_from_config(bootstrap_config)
+            if isinstance(bootstrap_config, dict)
+            else DEFAULT_ACCENT_PREFERENCE
+        )
+        self._last_applied_system_accent: str | None = None
         self.runner = CliRunner(self)
         self._runner_terminal_generation = 0
         self._loading_config_to_ui = False
@@ -4020,6 +4033,9 @@ class MainWindow(QMainWindow):
         page = AppearanceSettingsPage(
             self,
             on_theme_preview=lambda preference: self._set_theme_preference(
+                preference, persist=False
+            ),
+            on_accent_preview=lambda preference: self._set_accent_preference(
                 preference, persist=False
             ),
             on_download_fonts=self._on_download_recommended_fonts,
@@ -11032,6 +11048,20 @@ class MainWindow(QMainWindow):
                 return normalize_theme_preference(preference)
         return normalize_theme_preference(getattr(self, "_theme_preference", DEFAULT_THEME_PREFERENCE))
 
+    def _current_accent_preference_from_ui(self) -> str:
+        # Do not materialize Settings · 外观 just to read an accent preference.
+        combo = self._settings_widget("accent_combo")
+        if combo is not None:
+            try:
+                preference = combo.currentData()
+            except Exception:
+                preference = None
+            if isinstance(preference, str):
+                return normalize_accent_preference(preference)
+        return normalize_accent_preference(
+            getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE)
+        )
+
     def _advanced_settings_values_from_ui(self) -> dict[str, object]:
         widgets = getattr(self, "_advanced_setting_widgets", {})
         if not widgets:
@@ -11385,6 +11415,7 @@ class MainWindow(QMainWindow):
             "batch_embedding_model": _combo_text("batch_embedding_combo"),
             "batch_thinking_level": thinking_level,
             "theme": self._current_theme_preference_from_ui(),
+            "accent": self._current_accent_preference_from_ui(),
         }
         snapshot.update(self._advanced_settings_values_from_ui())
         models_page = self._models_page()
@@ -11514,17 +11545,32 @@ class MainWindow(QMainWindow):
                     self._populate_litellm_keys_provider_combo(
                         selected=page._current_litellm_provider()
                     )
-            if "theme" in snapshot:
-                theme = str(snapshot.get("theme") or "system")
+            if "theme" in snapshot or "accent" in snapshot:
+                theme = str(
+                    snapshot.get(
+                        "theme",
+                        getattr(self, "_theme_preference", DEFAULT_THEME_PREFERENCE),
+                    )
+                    or DEFAULT_THEME_PREFERENCE
+                )
+                accent = str(
+                    snapshot.get(
+                        "accent",
+                        getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE),
+                    )
+                    or DEFAULT_ACCENT_PREFERENCE
+                )
                 appearance_page = self._appearance_page()
                 if appearance_page is not None:
-                    appearance_page.load({"theme": theme}, restore=True)
+                    appearance_page.load({"theme": theme, "accent": accent}, restore=True)
                 else:
                     self._set_theme_combo_value(theme)
+                    self._set_accent_combo_value(accent)
                 # load(..., restore=True) blocks combo signals, so preview
                 # callbacks never run. Keep the live host preference aligned
                 # with the restored combo (unsaved preview included).
                 self._set_theme_preference(theme, persist=False)
+                self._set_accent_preference(accent, persist=False)
 
             advanced_keys = {
                 field.key
@@ -11783,6 +11829,8 @@ class MainWindow(QMainWindow):
         self._set_batch_thinking_value(str(values["batch_thinking_level"]))
         self._set_theme_combo_value(str(values["theme"]))
         self._set_theme_preference(str(values["theme"]), persist=False)
+        self._set_accent_combo_value(str(values["accent"]))
+        self._set_accent_preference(str(values["accent"]), persist=False)
         advanced_defaults = recommended_advanced_settings()
         state = getattr(self, "state", None)
         get_game_root = getattr(state, "get_game_root", None)
@@ -16218,6 +16266,16 @@ class MainWindow(QMainWindow):
         if idx >= 0:
             combo.setCurrentIndex(idx)
 
+    def _set_accent_combo_value(self, value: str) -> None:
+        # Use __dict__ lookup so lazy appearance page stays unbuilt on startup.
+        combo = self._settings_widget("accent_combo")
+        if combo is None:
+            return
+        accent = normalize_accent_preference(value)
+        idx = combo.findData(accent)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
     def _set_batch_thinking_value(self, value: str):
         page = self._models_page()
         if page is not None:
@@ -16225,15 +16283,19 @@ class MainWindow(QMainWindow):
 
     def _load_theme_to_ui(self, config: dict[str, Any], *, apply: bool = True) -> None:
         theme = read_gui_theme_from_config(config)
-        previous = getattr(self, "_theme_preference", None)
+        accent = read_gui_accent_from_config(config)
+        prev_theme = getattr(self, "_theme_preference", None)
+        prev_accent = getattr(self, "_accent_preference", None)
         self._theme_preference = theme
+        self._accent_preference = accent
         self._loading_theme_to_ui = True
         try:
             self._set_theme_combo_value(theme)
+            self._set_accent_combo_value(accent)
         finally:
             self._loading_theme_to_ui = False
         # Re-applying QSS on every settings tab open is a major hitch.
-        if apply and previous != theme:
+        if apply and (prev_theme != theme or prev_accent != accent):
             self._apply_theme()
 
     def _apply_theme(self) -> None:
@@ -16242,10 +16304,19 @@ class MainWindow(QMainWindow):
             return
         try:
             resources_dir = getattr(self, "_resources_dir", Path(__file__).resolve().parent / "resources")
-            apply_theme(qt_app, resources_dir, self._theme_preference)
+            accent_pref = getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE)
+            apply_theme(
+                qt_app,
+                resources_dir,
+                self._theme_preference,
+                accent_preference=accent_pref,
+            )
+            self._last_applied_system_accent = system_accent_hex(qt_app)
             self._refresh_action_icons()
             if hasattr(self, "_log_highlighter"):
                 self._log_highlighter.update_theme(self._effective_theme_is_dark())
+            if hasattr(self, "shell_nav"):
+                self.shell_nav.viewport().update()
             for timeline in self.findChildren(WizardTimeline):
                 timeline.update()
             for empty_state in self.findChildren(EmptyStateWidget):
@@ -16274,6 +16345,23 @@ class MainWindow(QMainWindow):
             message_box_warning(self, "保存主题失败", str(exc))
             self._append_log(f"保存主题失败：{exc}")
 
+    def _set_accent_preference(self, preference: str, *, persist: bool) -> None:
+        normalized = normalize_accent_preference(preference)
+        changed = getattr(self, "_accent_preference", None) != normalized
+        self._accent_preference = normalized
+        if changed:
+            self._apply_theme()
+        if not persist:
+            return
+        try:
+            config = self.state.load_translator_config()
+            write_gui_accent_to_config(config, self._accent_preference)
+            self.state.save_translator_config(config)
+            self._append_log(f"外观强调色已保存：{self._accent_preference}。")
+        except Exception as exc:
+            message_box_warning(self, "保存强调色失败", str(exc))
+            self._append_log(f"保存强调色失败：{exc}")
+
     def _on_theme_changed(self, _index: int) -> None:
         if self._loading_config_to_ui or self._loading_theme_to_ui:
             return
@@ -16283,9 +16371,29 @@ class MainWindow(QMainWindow):
         self._set_theme_preference(preference, persist=False)
 
     def _on_system_color_scheme_changed(self, _scheme: object) -> None:
-        if is_syncing_color_scheme() or self._theme_preference != THEME_SYSTEM:
+        if is_syncing_color_scheme():
+            return
+        theme_follows = self._theme_preference == THEME_SYSTEM
+        accent_follows = (
+            getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE) == ACCENT_SYSTEM
+        )
+        if not theme_follows and not accent_follows:
             return
         self._apply_theme()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 — Qt override
+        super().changeEvent(event)
+        if event.type() != QEvent.Type.ApplicationPaletteChange:
+            return
+        if is_applying_theme() or is_syncing_color_scheme():
+            return
+        if getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE) != ACCENT_SYSTEM:
+            return
+        qt_app = getattr(self, "_qt_app", None)
+        if qt_app is None:
+            return
+        if system_accent_hex(qt_app) != getattr(self, "_last_applied_system_accent", None):
+            self._apply_theme()
 
     def _settings_widget(self, name: str) -> Any:
         """Return a settings widget only if its page is already built.
@@ -16321,12 +16429,18 @@ class MainWindow(QMainWindow):
                 self._load_theme_to_ui(config, apply=(want is None or "appearance" in want))
                 appearance_page = self._appearance_page()
                 if appearance_page is not None:
-                    appearance_page.load({"theme": self._theme_preference})
+                    appearance_page.load(
+                        {
+                            "theme": self._theme_preference,
+                            "accent": self._accent_preference,
+                        }
+                    )
             elif want is not None and self._appearance_page() is None:
                 # Keep preference in sync without re-applying stylesheets.
                 # Skip when the appearance page is already built: it may be
                 # holding an unsaved preview that a later restore must keep.
                 self._theme_preference = read_gui_theme_from_config(config)
+                self._accent_preference = read_gui_accent_from_config(config)
 
             # Nothing else to fill until config-bearing pages exist.
             # Use __dict__ so we do not trigger lazy materialization here.
@@ -16336,6 +16450,7 @@ class MainWindow(QMainWindow):
                 and self._settings_widget("sync_backend_combo") is None
                 and not self.__dict__.get("_advanced_setting_widgets")
                 and self._settings_widget("theme_combo") is None
+                and self._settings_widget("accent_combo") is None
                 and self.__dict__.get("_profiles_settings_page") is None
             ):
                 return
@@ -16695,6 +16810,7 @@ class MainWindow(QMainWindow):
             "batch_embedding_model": _combo_text("batch_embedding_combo"),
             "batch_thinking_level": thinking_level,
             "theme": self._current_theme_preference_from_ui(),
+            "accent": self._current_accent_preference_from_ui(),
         }
         collected["custom_litellm_providers"] = self._custom_provider_entries()
         profiles_page = self.__dict__.get("_profiles_settings_page")
@@ -16886,10 +17002,12 @@ def run_app(argv: list[str] | None = None) -> int:
     try:
         bootstrap_config = project_state.load_translator_config()
         theme_preference = read_gui_theme_from_config(bootstrap_config)
+        accent_preference = read_gui_accent_from_config(bootstrap_config)
     except Exception as exc:
         bootstrap_config = {}
         print(f"警告：无法读取主题配置，将使用系统跟随：{exc}")
         theme_preference = DEFAULT_THEME_PREFERENCE
+        accent_preference = DEFAULT_ACCENT_PREFERENCE
 
     # Build the widget tree *before* applying the app stylesheet. Under a large
     # QSS, every QStackedWidget/QBoxLayout.addWidget pays style-polish cost and
@@ -16902,8 +17020,15 @@ def run_app(argv: list[str] | None = None) -> int:
         bootstrap_config=bootstrap_config,
     )
     win._theme_preference = normalize_theme_preference(theme_preference)
+    win._accent_preference = normalize_accent_preference(accent_preference)
     try:
-        apply_theme(app, resources_dir, theme_preference)
+        apply_theme(
+            app,
+            resources_dir,
+            theme_preference,
+            accent_preference=accent_preference,
+        )
+        win._last_applied_system_accent = system_accent_hex(app)
     except OSError as exc:
         print(f"警告：无法加载 GUI 样式表：{exc}")
 

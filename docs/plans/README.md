@@ -72,7 +72,7 @@
 | 方案 | 状态与实施顺序 |
 | --- | --- |
 | [GUI 进度展示统一方案](gui-progress-unification.md) | P0（合同与共用渲染）、P1（翻译主流程）与 P2（批量远端等待、订正/终审、项目分析、SDK/项目扫描/字体/扩展/LiteLLM 安装等全部 7 处控件入口）均已实现。 |
-| [GUI Fluent Design 外观改造方案](gui-fluent-redesign.md) | P0（#608 清理硬编码色值）、P1（#610 Fluent 2 token 与标题栏）、P2（#614/#615/#619 NavigationView 侧栏导航与图标）与 P3（InfoBar、写回检查呈现、Toast flyout、WizardTimeline 与细进度条）均已实现；P4 留作可选探索。 |
+| [GUI Fluent Design 外观改造方案](gui-fluent-redesign.md) | P0（#608 清理硬编码色值）、P1（#610 Fluent 2 token 与标题栏）、P2（#614/#615/#619 NavigationView 侧栏导航与图标）、P3（#638 InfoBar、写回检查呈现、Toast flyout、WizardTimeline 与细进度条）与 P4a（`gui.accent` 跟随系统强调色）已实现；P4b（页面进入动效）待推进，Mica 暂跳过。 |
 | [Twine SugarCube 引擎适配方案](twine-sugarcube-adapter.md) | 2026-11-30 更新。2.37.3 离线适配、场景计划及耐久 Sync 核心已合并。正式检查、独立 HTML 写回和 GUI 预览已加入原创夹具回归，真实模型与样本实玩待验收。 |
 
 ## 已重评的旧建议

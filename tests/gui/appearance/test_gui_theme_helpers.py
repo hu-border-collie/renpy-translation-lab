@@ -2,16 +2,22 @@ from pathlib import Path
 import unittest
 
 from gui_qt.appearance.theme_helpers import (
+    ACCENT_DEFAULT,
+    ACCENT_SYSTEM,
+    DEFAULT_ACCENT_PREFERENCE,
     DEFAULT_THEME_PREFERENCE,
     THEME_DARK,
     THEME_LIGHT,
     THEME_SYSTEM,
     clear_stylesheet_cache,
     load_theme_stylesheet,
+    normalize_accent_preference,
     normalize_theme_preference,
+    read_gui_accent_from_config,
     read_gui_theme_from_config,
     resolve_effective_theme,
     theme_stylesheet_filename,
+    write_gui_accent_to_config,
     write_gui_theme_to_config,
 )
 from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
@@ -51,6 +57,25 @@ class GuiThemeHelperTests(unittest.TestCase):
         self.assertEqual(config["gui"]["theme"], THEME_DARK)
         self.assertEqual(config["gui"]["other"], 1)
         self.assertEqual(config["sync"]["model"], "x")
+
+    def test_accent_preference_helpers_round_trip_and_cache(self):
+        self.assertEqual(normalize_accent_preference(None), DEFAULT_ACCENT_PREFERENCE)
+        self.assertEqual(normalize_accent_preference(" SYSTEM "), ACCENT_SYSTEM)
+        self.assertEqual(normalize_accent_preference("purple"), ACCENT_DEFAULT)
+        self.assertEqual(read_gui_accent_from_config({}), ACCENT_DEFAULT)
+        self.assertEqual(read_gui_accent_from_config({"gui": {"accent": "system"}}), ACCENT_SYSTEM)
+
+        config = {"gui": {"theme": "dark"}}
+        write_gui_accent_to_config(config, "system")
+        self.assertEqual(config["gui"]["accent"], ACCENT_SYSTEM)
+        self.assertEqual(config["gui"]["theme"], "dark")
+
+        clear_stylesheet_cache()
+        resources_dir = Path(__file__).resolve().parents[3] / "gui_qt" / "resources"
+        default_css = load_theme_stylesheet(resources_dir, THEME_LIGHT)
+        purple_css = load_theme_stylesheet(resources_dir, THEME_LIGHT, accent_hex="#881798")
+        self.assertNotEqual(default_css, purple_css)
+        self.assertNotIn("${", purple_css)
 
     def test_light_and_dark_tokens_share_identical_keys(self):
         self.assertEqual(set(LIGHT_TOKENS.keys()), set(DARK_TOKENS.keys()))

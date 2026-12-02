@@ -145,8 +145,8 @@ SETTINGS_PAGE_SPEC_OBJECTS: tuple[SettingsPageSpec, ...] = (
         "外观",
         "_create_appearance_settings_page",
         config_page=True,
-        config_keys=frozenset({"theme"}),
-        immediate_action_ids=frozenset({"preview_theme", "download_fonts"}),
+        config_keys=frozenset({"theme", "accent"}),
+        immediate_action_ids=frozenset({"preview_theme", "preview_accent", "download_fonts"}),
     ),
     SettingsPageSpec(
         "shortcuts",
@@ -236,6 +236,7 @@ SETTINGS_LAZY_ATTR_TO_PAGE: dict[str, str] = {
     "relation_analyzer_docs_btn": "extensions",
     "relation_analyzer_install_progress": "extensions",
     "theme_combo": "appearance",
+    "accent_combo": "appearance",
     "font_install_status_label": "appearance",
     "download_fonts_btn": "appearance",
     "font_install_progress": "appearance",

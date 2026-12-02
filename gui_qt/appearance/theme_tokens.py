@@ -22,6 +22,9 @@ Token naming convention
 """
 from __future__ import annotations
 
+import colorsys
+import re
+
 # ---------------------------------------------------------------------------
 # Light theme tokens (Fluent 2 / Windows default blue)
 # ---------------------------------------------------------------------------
@@ -542,8 +545,227 @@ DARK_TOKENS: dict[str, str] = {
 }
 
 
-def tokens_for_theme(effective_theme: str) -> dict[str, str]:
-    """Return the token dict for the given effective theme name."""
+_OPAQUE_HEX_RE = re.compile(r"^#([0-9a-fA-F]{6})$")
+_WHITE_RGB = (255, 255, 255)
+_BLACK_RGB = (0, 0, 0)
+_MIN_ACCENT_SATURATION = 0.08
+
+
+def _parse_opaque_hex(value: str | None) -> tuple[int, int, int] | None:
+    if not isinstance(value, str):
+        return None
+    match = _OPAQUE_HEX_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    raw = match.group(1)
+    return (int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16))
+
+
+def _format_hex(rgb: tuple[int, int, int]) -> str:
+    r, g, b = (max(0, min(255, int(c))) for c in rgb)
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def _hls_to_rgb255(h: float, l_val: float, s: float) -> tuple[int, int, int]:
+    r_f, g_f, b_f = colorsys.hls_to_rgb(
+        h % 1.0,
+        max(0.0, min(1.0, l_val)),
+        max(0.0, min(1.0, s)),
+    )
+    return (round(r_f * 255), round(g_f * 255), round(b_f * 255))
+
+
+def _relative_luminance(rgb: tuple[int, int, int]) -> float:
+    def _linear(channel: int) -> float:
+        value = channel / 255.0
+        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (_linear(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast_ratio(rgb_a: tuple[int, int, int], rgb_b: tuple[int, int, int]) -> float:
+    lum_a = _relative_luminance(rgb_a)
+    lum_b = _relative_luminance(rgb_b)
+    lighter, darker = (lum_a, lum_b) if lum_a >= lum_b else (lum_b, lum_a)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _blend_rgb(
+    fg_rgb: tuple[int, int, int],
+    bg_rgb: tuple[int, int, int],
+    alpha: float,
+) -> tuple[int, int, int]:
+    clamped = max(0.0, min(1.0, float(alpha)))
+    inv = 1.0 - clamped
+    return (
+        round(fg_rgb[0] * clamped + bg_rgb[0] * inv),
+        round(fg_rgb[1] * clamped + bg_rgb[1] * inv),
+        round(fg_rgb[2] * clamped + bg_rgb[2] * inv),
+    )
+
+
+def _rgb_for_target_luminance(h: float, s: float, target_lum: float) -> tuple[int, int, int]:
+    low = 0.02
+    high = 0.98
+    best = _hls_to_rgb255(h, 0.5, s)
+    for _ in range(24):
+        mid = (low + high) / 2.0
+        candidate = _hls_to_rgb255(h, mid, s)
+        if _relative_luminance(candidate) < target_lum:
+            low = mid
+        else:
+            high = mid
+        best = candidate
+    return best
+
+
+def derive_accent_tokens(
+    effective_theme: str,
+    accent_hex: str | None,
+) -> dict[str, str]:
+    """Derive a WCAG-compliant Fluent 2 token map from a base system accent.
+
+    Returns a copy of ``DARK_TOKENS`` / ``LIGHT_TOKENS`` with only accent-driven
+    tokens updated when ``accent_hex`` is a valid chromatic colour; neutral grays
+    and invalid inputs fall back cleanly to the default Fluent blue palette.
+    """
+    is_dark = effective_theme == "dark"
+    base = dict(DARK_TOKENS if is_dark else LIGHT_TOKENS)
+    parsed = _parse_opaque_hex(accent_hex)
+    if parsed is None:
+        return base
+
+    h, l_raw, s_raw = colorsys.rgb_to_hls(
+        parsed[0] / 255.0,
+        parsed[1] / 255.0,
+        parsed[2] / 255.0,
+    )
+    if s_raw < _MIN_ACCENT_SATURATION:
+        return base
+
+    subtle_pressed = _parse_opaque_hex(base["bg_subtle_pressed"]) or _WHITE_RGB
+    track_bg = _parse_opaque_hex(base["progress_track_bg"]) or _WHITE_RGB
+
+    if not is_dark:
+        sat = max(0.45, min(0.85, s_raw))
+        light_l = min(l_raw, 0.44)
+        primary = _hls_to_rgb255(h, light_l, sat)
+        while light_l > 0.04 and (
+            _contrast_ratio(_WHITE_RGB, primary) < 4.6
+            or _contrast_ratio(primary, subtle_pressed) < 4.6
+            or _contrast_ratio(primary, track_bg) < 3.2
+        ):
+            light_l = max(0.04, light_l - 0.005)
+            primary = _hls_to_rgb255(h, light_l, sat)
+
+        hover_candidate = _hls_to_rgb255(h, min(0.50, light_l + 0.03), sat)
+        if _contrast_ratio(_WHITE_RGB, hover_candidate) >= 4.6:
+            hover = hover_candidate
+        else:
+            hover = _hls_to_rgb255(h, max(0.03, light_l - 0.03), sat)
+        pressed = _hls_to_rgb255(h, max(0.03, light_l - 0.055), sat)
+
+        tint_bg = _blend_rgb(primary, _WHITE_RGB, 0.12)
+        deep_l = max(0.04, light_l - 0.05)
+        deep = _hls_to_rgb255(h, deep_l, sat)
+        while deep_l > 0.03 and (
+            _contrast_ratio(deep, tint_bg) < 5.0
+            or _contrast_ratio(deep, _WHITE_RGB) < 6.0
+        ):
+            deep_l = max(0.03, deep_l - 0.005)
+            deep = _hls_to_rgb255(h, deep_l, sat)
+
+        progress_fill = _rgb_for_target_luminance(h, min(0.82, max(0.50, sat)), 0.242)
+        deep_hex = _format_hex(deep)
+        base.update(
+            {
+                "fg_api_list_selected": deep_hex,
+                "fg_combo_dropdown_selected": deep_hex,
+                "fg_table_selected_solid": deep_hex,
+            }
+        )
+        header_hex = deep_hex
+    else:
+        sat = max(0.55, min(0.95, s_raw))
+        dark_l = max(l_raw, 0.62)
+        primary = _hls_to_rgb255(h, dark_l, sat)
+        while dark_l < 0.90 and (
+            _contrast_ratio(_BLACK_RGB, primary) < 6.5
+            or _contrast_ratio(primary, subtle_pressed) < 4.6
+            or _contrast_ratio(primary, track_bg) < 3.5
+        ):
+            dark_l = min(0.90, dark_l + 0.005)
+            primary = _hls_to_rgb255(h, dark_l, sat)
+
+        hover_l = max(0.40, dark_l - 0.035)
+        hover = _hls_to_rgb255(h, hover_l, sat)
+        while hover_l < dark_l and _contrast_ratio(_BLACK_RGB, hover) < 4.7:
+            hover_l = min(dark_l, hover_l + 0.005)
+            hover = _hls_to_rgb255(h, hover_l, sat)
+
+        pressed_l = max(0.35, dark_l - 0.07)
+        pressed = _hls_to_rgb255(h, pressed_l, sat)
+        while pressed_l < dark_l and _contrast_ratio(_BLACK_RGB, pressed) < 4.7:
+            pressed_l = min(dark_l, pressed_l + 0.005)
+            pressed = _hls_to_rgb255(h, pressed_l, sat)
+
+        header = _hls_to_rgb255(h, min(0.92, dark_l + 0.10), sat)
+        header_hex = _format_hex(header)
+
+        surface_bg = _parse_opaque_hex(base["bg_surface"]) or _BLACK_RGB
+        alpha = 0.22
+        tint_bg = _blend_rgb(primary, surface_bg, alpha)
+        while alpha > 0.10 and _contrast_ratio(_WHITE_RGB, tint_bg) < 5.0:
+            alpha = max(0.10, alpha - 0.02)
+            tint_bg = _blend_rgb(primary, surface_bg, alpha)
+
+        progress_fill = _rgb_for_target_luminance(h, min(0.85, max(0.55, sat)), 0.163)
+
+    primary_hex = _format_hex(primary)
+    hover_hex = _format_hex(hover)
+    pressed_hex = _format_hex(pressed)
+    tint_bg_hex = _format_hex(tint_bg)
+    progress_hex = _format_hex(progress_fill)
+
+    base.update(
+        {
+            "accent_primary": primary_hex,
+            "accent_primary_hover": hover_hex,
+            "accent_header": header_hex,
+            "nav_indicator": primary_hex,
+            "tab_fg_selected": primary_hex,
+            "tab_border_selected": primary_hex,
+            "border_api_input_focus": primary_hex,
+            "bg_api_list_selected": tint_bg_hex,
+            "gradient_primary_start": primary_hex,
+            "gradient_primary_end": primary_hex,
+            "gradient_primary_hover_start": hover_hex,
+            "gradient_primary_hover_end": hover_hex,
+            "gradient_primary_pressed_start": pressed_hex,
+            "gradient_primary_pressed_end": pressed_hex,
+            "fg_split_select": primary_hex,
+            "fg_split_select_hover": header_hex,
+            "bg_combo_dropdown_selected": tint_bg_hex,
+            "gradient_progress_start": progress_hex,
+            "gradient_progress_end": progress_hex,
+            "bg_table_selected": tint_bg_hex,
+            "bg_table_selected_solid": tint_bg_hex,
+            "timeline_active": primary_hex,
+            "timeline_active_fg": header_hex,
+        }
+    )
+    return base
+
+
+def tokens_for_theme(
+    effective_theme: str,
+    *,
+    accent_hex: str | None = None,
+) -> dict[str, str]:
+    """Return the token dict for *effective_theme*, optionally tinted by *accent_hex*."""
+    if accent_hex is not None:
+        return derive_accent_tokens(effective_theme, accent_hex)
     if effective_theme == "dark":
         return dict(DARK_TOKENS)
     return dict(LIGHT_TOKENS)

@@ -5,17 +5,20 @@ from pathlib import Path
 import re
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
 
 from gui_qt.appearance.font_helpers import GuiFontFamilies, build_font_stylesheet, load_gui_fonts
 from gui_qt.appearance.theme_helpers import (
+    ACCENT_SYSTEM,
+    DEFAULT_ACCENT_PREFERENCE,
     DEFAULT_THEME_PREFERENCE,
     THEME_DARK,
     THEME_LIGHT,
     THEME_SYSTEM,
     clear_stylesheet_cache,
     load_theme_stylesheet,
+    normalize_accent_preference,
     normalize_theme_preference,
     resolve_effective_theme,
 )
@@ -23,7 +26,9 @@ from gui_qt.appearance.theme_tokens import tokens_for_theme
 
 _FONT_CACHE: dict[str, GuiFontFamilies] = {}
 _CURRENT_EFFECTIVE_THEME: str | None = None
+_CURRENT_ACCENT_HEX: str | None = None
 _SYNCING_COLOR_SCHEME: bool = False
+_APPLYING_THEME: bool = False
 _REQUESTED_COLOR_SCHEME_OVERRIDE: Qt.ColorScheme | None = None
 _RGB_FUNC_RE = re.compile(
     r"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$"
@@ -33,6 +38,31 @@ _RGB_FUNC_RE = re.compile(
 def is_syncing_color_scheme() -> bool:
     """Return True while ``apply_theme`` is updating Qt's color scheme."""
     return _SYNCING_COLOR_SCHEME
+
+
+def is_applying_theme() -> bool:
+    """Return True while ``apply_theme`` is installing the app stylesheet."""
+    return _APPLYING_THEME
+
+
+def system_accent_hex(app: QApplication) -> str | None:
+    """Read the OS/platform accent color from Qt's application palette."""
+    palette = app.palette()
+    role = getattr(QPalette.ColorRole, "Accent", QPalette.ColorRole.Highlight)
+    color = palette.color(role)
+    if not color.isValid():
+        return None
+    return color.name().upper()
+
+
+def resolve_effective_accent_hex(
+    app: QApplication | None,
+    accent_preference: str,
+) -> str | None:
+    """Resolve the active system accent hex string when ``gui.accent=system``."""
+    if normalize_accent_preference(accent_preference) != ACCENT_SYSTEM or app is None:
+        return None
+    return system_accent_hex(app)
 
 
 def _set_app_color_scheme(app: QApplication, scheme: Qt.ColorScheme) -> None:
@@ -53,10 +83,11 @@ def _set_app_color_scheme(app: QApplication, scheme: Qt.ColorScheme) -> None:
 
 def clear_theme_caches() -> None:
     """Reset module-level caches; primarily intended for test isolation."""
-    global _CURRENT_EFFECTIVE_THEME, _REQUESTED_COLOR_SCHEME_OVERRIDE
+    global _CURRENT_EFFECTIVE_THEME, _CURRENT_ACCENT_HEX, _REQUESTED_COLOR_SCHEME_OVERRIDE
     clear_stylesheet_cache()
     _FONT_CACHE.clear()
     _CURRENT_EFFECTIVE_THEME = None
+    _CURRENT_ACCENT_HEX = None
     app = QApplication.instance()
     if isinstance(app, QApplication):
         _set_app_color_scheme(app, Qt.ColorScheme.Unknown)
@@ -115,10 +146,29 @@ def current_theme_tokens(
     widget: QWidget | None = None,
     *,
     effective_theme: str | None = None,
+    accent_hex: str | None = None,
 ) -> dict[str, str]:
     """Return the token dict for *effective_theme* or *widget*'s active theme."""
     resolved = effective_theme or current_effective_theme(widget)
-    return tokens_for_theme(resolved)
+    resolved_accent = accent_hex
+    if resolved_accent is None:
+        current = widget
+        pref: str | None = None
+        while current is not None:
+            candidate = getattr(current, "_accent_preference", None)
+            if isinstance(candidate, str):
+                pref = candidate
+                break
+            current = current.parentWidget()
+        if pref is not None:
+            app = QApplication.instance()
+            resolved_accent = resolve_effective_accent_hex(
+                app if isinstance(app, QApplication) else None,
+                pref,
+            )
+        else:
+            resolved_accent = _CURRENT_ACCENT_HEX
+    return tokens_for_theme(resolved, accent_hex=resolved_accent)
 
 
 def qcolor_from_token(value: str) -> QColor:
@@ -137,8 +187,14 @@ def qcolor_from_token(value: str) -> QColor:
     return QColor(cleaned)
 
 
-def apply_theme(app: QApplication, resources_dir: Path, preference: str) -> str:
-    global _CURRENT_EFFECTIVE_THEME
+def apply_theme(
+    app: QApplication,
+    resources_dir: Path,
+    preference: str,
+    *,
+    accent_preference: str = DEFAULT_ACCENT_PREFERENCE,
+) -> str:
+    global _CURRENT_EFFECTIVE_THEME, _CURRENT_ACCENT_HEX, _APPLYING_THEME
     normalized = normalize_theme_preference(preference)
     if normalized == THEME_SYSTEM:
         _set_app_color_scheme(app, Qt.ColorScheme.Unknown)
@@ -152,13 +208,23 @@ def apply_theme(app: QApplication, resources_dir: Path, preference: str) -> str:
     else:
         _set_app_color_scheme(app, Qt.ColorScheme.Light)
         effective = THEME_LIGHT
+    accent_hex = resolve_effective_accent_hex(app, accent_preference)
     _CURRENT_EFFECTIVE_THEME = effective
-    stylesheet = load_theme_stylesheet(resources_dir, effective)
+    _CURRENT_ACCENT_HEX = accent_hex
+    stylesheet = load_theme_stylesheet(
+        resources_dir,
+        effective,
+        accent_hex=accent_hex,
+    )
     font_stylesheet = build_font_stylesheet(cached_gui_fonts(resources_dir))
     if font_stylesheet:
         stylesheet = f"{font_stylesheet}\n{stylesheet}"
-    if stylesheet:
-        app.setStyleSheet(stylesheet)
-    else:
-        app.setStyleSheet("")
+    _APPLYING_THEME = True
+    try:
+        if stylesheet:
+            app.setStyleSheet(stylesheet)
+        else:
+            app.setStyleSheet("")
+    finally:
+        _APPLYING_THEME = False
     return effective

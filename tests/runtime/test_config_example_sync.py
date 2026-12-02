@@ -74,6 +74,9 @@ class ConfigExampleSyncTests(unittest.TestCase):
         self.assertEqual(basic["batch_thinking_level"], example["thinking_level"])
         for key in ("rag", "source_index"):
             self.assertEqual(basic[f"{key}_enabled"], example[key]["enabled"])
+        gui_cfg = _example_config().get("gui", {})
+        self.assertEqual(gui_cfg.get("theme"), basic["theme"])
+        self.assertEqual(gui_cfg.get("accent"), basic["accent"])
 
     def test_new_rag_default_preserves_saved_project_retrieval_choices(self):
         from foundation.project_context_settings import default_context_flags_from_config
