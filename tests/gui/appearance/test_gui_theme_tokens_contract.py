@@ -226,7 +226,11 @@ class GuiThemeTokensContractTests(unittest.TestCase):
             "focus_stroke_outer",
             "fg_progress",
             "bg_progress",
+            "progress_track_bg",
             "gradient_progress_start",
+            "toast_surface_bg",
+            "toast_border",
+            "toast_fg",
         )
         for theme_name, tokens in (("light", LIGHT_TOKENS), ("dark", DARK_TOKENS)):
             for key in opaque_keys:
@@ -265,6 +269,18 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                 ("badge_info", tokens["badge_info_fg"], tokens["badge_info_bg"], tokens["bg_surface"]),
                 ("badge_warning", tokens["badge_warning_fg"], tokens["badge_warning_bg"], tokens["bg_surface"]),
                 ("badge_danger", tokens["badge_danger_fg"], tokens["badge_danger_bg"], tokens["bg_surface"]),
+                ("toast_fg/toast_surface_bg", tokens["toast_fg"], tokens["toast_surface_bg"], None),
+                ("fg_on_semantic/toast_success_bg", tokens["fg_on_semantic"], tokens["toast_success_bg"], None),
+                ("fg_on_semantic/toast_warning_bg", tokens["fg_on_semantic"], tokens["toast_warning_bg"], None),
+                ("fg_on_semantic/toast_error_bg", tokens["fg_on_semantic"], tokens["toast_error_bg"], None),
+                ("fg_on_accent/badge_info_fg", tokens["fg_on_accent"], tokens["badge_info_fg"], None),
+                ("fg_on_accent/badge_success_fg", tokens["fg_on_accent"], tokens["badge_success_fg"], None),
+                ("fg_on_accent/badge_warning_fg", tokens["fg_on_accent"], tokens["badge_warning_fg"], None),
+                ("fg_on_accent/badge_danger_fg", tokens["fg_on_accent"], tokens["badge_danger_fg"], None),
+                ("fg_on_accent/timeline_active", tokens["fg_on_accent"], tokens["timeline_active"], None),
+                ("fg_on_accent/timeline_success", tokens["fg_on_accent"], tokens["timeline_success"], None),
+                ("fg_on_accent/timeline_waiting", tokens["fg_on_accent"], tokens["timeline_waiting"], None),
+                ("fg_on_accent/timeline_failed", tokens["fg_on_accent"], tokens["timeline_failed"], None),
             ]
 
             for label, fg, bg, surface in passing_pairs:
@@ -277,6 +293,11 @@ class GuiThemeTokensContractTests(unittest.TestCase):
             with self.subTest(theme=theme_name, pair="gradient_progress_start/bg_progress"):
                 self.assertGreaterEqual(
                     _contrast_ratio(tokens["gradient_progress_start"], tokens["bg_progress"]),
+                    3.0,
+                )
+            with self.subTest(theme=theme_name, pair="accent_primary/progress_track_bg"):
+                self.assertGreaterEqual(
+                    _contrast_ratio(tokens["accent_primary"], tokens["progress_track_bg"]),
                     3.0,
                 )
             with self.subTest(theme=theme_name, pair="nav_indicator/bg_subtle_pressed"):
@@ -339,7 +360,9 @@ class GuiThemeRuntimeHelpersTests(unittest.TestCase):
             self.assertTrue(timeline.is_dark_mode())
             self.assertTrue(toast._is_dark)
             self.assertEqual(current_effective_theme(), "dark")
-            self.assertEqual(toast._bg_color.name(), DARK_TOKENS["toast_success_bg"].lower())
+            self.assertEqual(toast._bg_color.name(), DARK_TOKENS["toast_surface_bg"].lower())
+            self.assertEqual(toast._border_color.name(), DARK_TOKENS["toast_border"].lower())
+            self.assertEqual(toast._icon_color.name(), DARK_TOKENS["toast_success_bg"].lower())
             self.assertFalse(empty_state.autoFillBackground())
 
             window._theme_preference = "light"
@@ -347,7 +370,9 @@ class GuiThemeRuntimeHelpersTests(unittest.TestCase):
             self.assertFalse(timeline.is_dark_mode())
             self.assertFalse(toast._is_dark)
             self.assertEqual(current_effective_theme(), "light")
-            self.assertEqual(toast._bg_color.name(), LIGHT_TOKENS["toast_success_bg"].lower())
+            self.assertEqual(toast._bg_color.name(), LIGHT_TOKENS["toast_surface_bg"].lower())
+            self.assertEqual(toast._border_color.name(), LIGHT_TOKENS["toast_border"].lower())
+            self.assertEqual(toast._icon_color.name(), LIGHT_TOKENS["toast_success_bg"].lower())
             toast.close()
         finally:
             gui_test_support.close_main_window(window)

@@ -204,6 +204,7 @@ LIGHT_TOKENS: dict[str, str] = {
     "border_progress": "#E5E5E5",
     "bg_progress": "#F3F3F3",
     "fg_progress": "#1A1A1A",
+    "progress_track_bg": "#E0E0E0",
     "gradient_progress_start": "#2B8AE8",
     "gradient_progress_end": "#2B8AE8",
 
@@ -267,6 +268,10 @@ LIGHT_TOKENS: dict[str, str] = {
     "timeline_waiting_fg": "#9D5D00",
 
     # -- Toast notification ----------------------------------------------------
+    "toast_surface_bg": "#FFFFFF",
+    "toast_border": "#E5E5E5",
+    "toast_fg": "#1A1A1A",
+    "toast_shadow": "rgba(0, 0, 0, 0.14)",
     "toast_success_bg": "#0F7B0F",
     "toast_warning_bg": "#9D5D00",
     "toast_error_bg": "#C42B1C",
@@ -459,6 +464,7 @@ DARK_TOKENS: dict[str, str] = {
     "border_progress": "#3A3A3A",
     "bg_progress": "#202020",
     "fg_progress": "#FFFFFF",
+    "progress_track_bg": "#3D3D3D",
     "gradient_progress_start": "#0F6CBD",
     "gradient_progress_end": "#0F6CBD",
 
@@ -514,14 +520,18 @@ DARK_TOKENS: dict[str, str] = {
     "timeline_pending_fg": "#9E9E9E",
     "timeline_active": "#60CDFF",
     "timeline_active_fg": "#99EBFF",
-    "timeline_success": "#0F7B0F",
+    "timeline_success": "#6CCB5F",
     "timeline_success_fg": "#6CCB5F",
-    "timeline_failed": "#C42B1C",
+    "timeline_failed": "#FF99A4",
     "timeline_failed_fg": "#FF99A4",
-    "timeline_waiting": "#9D5D00",
+    "timeline_waiting": "#FCE100",
     "timeline_waiting_fg": "#FCE100",
 
     # -- Toast notification ----------------------------------------------------
+    "toast_surface_bg": "#2C2C2C",
+    "toast_border": "#3D3D3D",
+    "toast_fg": "#FFFFFF",
+    "toast_shadow": "rgba(0, 0, 0, 0.36)",
     "toast_success_bg": "#0F7B0F",
     "toast_warning_bg": "#9D5D00",
     "toast_error_bg": "#C42B1C",

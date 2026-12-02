@@ -9,7 +9,7 @@ Features:
 from __future__ import annotations
 
 import math
-from PySide6.QtCore import Qt, QTimer, QPoint, QRect
+from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRect
 from PySide6.QtGui import QHideEvent, QPainter, QColor, QPen, QBrush, QFont, QShowEvent
 from PySide6.QtWidgets import QWidget
 
@@ -147,7 +147,6 @@ class WizardTimeline(QWidget):
         color_waiting_glow.setAlpha(glow_alpha)
         color_waiting_text = QColor(tokens["timeline_waiting_fg"])
         color_on_accent = QColor(tokens["fg_on_accent"])
-        color_on_semantic = QColor(tokens["fg_on_semantic"])
 
         def get_step_state(idx: int) -> str:
             return resolve_timeline_step_state(idx, current_idx, self.status)
@@ -180,7 +179,12 @@ class WizardTimeline(QWidget):
             else:
                 track_color = color_pending_border
 
-            pen = QPen(track_color, 3)
+            pen = QPen(
+                track_color,
+                2,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+            )
             painter.setPen(pen)
             painter.drawLine(x1 + radius + 1, y_center, x2 - radius - 1, y_center)
 
@@ -188,13 +192,13 @@ class WizardTimeline(QWidget):
         # Use standalone pixel-sized fonts. Copying QWidget.font() after QSS px
         # rules leaves pointSize at -1 and can trigger Qt warnings when toggled.
         font_index = QFont()
-        font_index.setPixelSize(13)
-        font_index.setBold(True)
+        font_index.setPixelSize(12)
+        font_index.setWeight(QFont.Weight.DemiBold)
 
         font_label = QFont()
         font_label.setPixelSize(13)
         font_label_bold = QFont(font_label)
-        font_label_bold.setBold(True)
+        font_label_bold.setWeight(QFont.Weight.DemiBold)
 
         for i, (_, label) in enumerate(self.steps):
             x = int(spacing * (i + 0.5))
@@ -205,7 +209,7 @@ class WizardTimeline(QWidget):
                 bg_color = color_success
                 border_color = color_success
                 text_color = color_success_text
-                num_color = color_on_semantic
+                num_color = color_on_accent
             elif state == "running":
                 bg_color = color_active
                 border_color = color_active
@@ -215,12 +219,12 @@ class WizardTimeline(QWidget):
                 bg_color = color_waiting
                 border_color = color_waiting
                 text_color = color_waiting_text
-                num_color = color_on_semantic
+                num_color = color_on_accent
             elif state == "failed":
                 bg_color = color_failed
                 border_color = color_failed
                 text_color = color_failed_text
-                num_color = color_on_semantic
+                num_color = color_on_accent
             else:
                 bg_color = color_pending_bg
                 border_color = color_pending_border
@@ -245,10 +249,20 @@ class WizardTimeline(QWidget):
             painter.setFont(font_index)
             painter.setPen(QPen(num_color))
             if state == "success":
-                painter.drawText(
-                    QRect(x - radius, y_center - radius, radius * 2, radius * 2),
-                    Qt.AlignmentFlag.AlignCenter,
-                    "✔",
+                check_pen = QPen(
+                    num_color,
+                    2.0,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+                painter.setPen(check_pen)
+                painter.drawPolyline(
+                    [
+                        QPointF(x - 4.0, y_center + 0.3),
+                        QPointF(x - 1.1, y_center + 3.2),
+                        QPointF(x + 4.2, y_center - 3.0),
+                    ]
                 )
             else:
                 painter.drawText(

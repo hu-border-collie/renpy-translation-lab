@@ -36,6 +36,7 @@ from ..user_copy import (
     DURABLE_SYNC_RUN_COPY,
     PROGRESS_DISPLAY_COPY,
     SUGARCUBE_PROJECT_COPY,
+    TASK_NOTICE_COPY,
     TASK_PROJECT_GATE_COPY,
 )
 from ..work_modes import WorkMode
@@ -94,9 +95,7 @@ class SyncTranslationPage(QFrame):
         self.task_layout = TaskPageLayout(self.content_page)
 
         self.risk_warning = self.task_layout.add_notice(
-            "同步任务在本地自动保存进度：关闭或停止本机进程不会丢失进度，"
-            "可用「继续 / 查看最新任务」恢复；只有「取消任务」才会停止后续调度。"
-            "生成预览阶段不会修改项目脚本，检查通过并确认后才写回。",
+            TASK_NOTICE_COPY["sync_translation_persistence"],
             tone="info",
         )
 

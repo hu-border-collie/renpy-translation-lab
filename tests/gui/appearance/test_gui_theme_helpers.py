@@ -64,7 +64,8 @@ class GuiThemeHelperTests(unittest.TestCase):
                 self.assertNotIn("${", css)
                 self.assertNotIn("qlineargradient", css)
                 self.assertIn("QFrame#translation_target_section", css)
-                self.assertIn('QLabel#task_page_notice[tone="info"]', css)
+                self.assertIn('QFrame#task_page_notice[tone="info"]', css)
+                self.assertIn('QFrame#task_page_notice[tone="success"]', css)
                 self.assertIn('QLabel#doctor_status_label[status="idle"]', css)
 
 

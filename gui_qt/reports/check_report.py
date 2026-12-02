@@ -10,11 +10,39 @@ from gui_qt.reports.summary_helpers import extend_facts_with_notices
 from gui_qt.user_copy import (
     BATCH_CHECK_WORKFLOW_COPY,
     QUALITY_DELIVERY_NOTICE,
+    WRITEBACK_INFO_BAR_COPY,
     format_manifest_path_fact,
     format_quality_gate_fact,
     quality_gate_label,
     safety_level_label,
 )
+
+
+_HIDDEN_INFO_BAR_STATUSES = frozenset(
+    {
+        "",
+        "idle",
+        "running",
+        "waiting",
+        "applied",
+        "exported",
+        "applied_and_exported",
+        "no-op",
+    }
+)
+_QUALITY_WARNING_FACT_RE = re.compile(r"(\d+)\s*条报警")
+
+
+@dataclass(frozen=True)
+class WritebackInfoBarState:
+    """Presentation-only InfoBar model derived from a WritebackSummary."""
+
+    visible: bool
+    tone: str = "info"
+    title: str = ""
+    message: str = ""
+    action_label: str = ""
+    action_kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -821,4 +849,108 @@ def running_writeback_summary(
         findings=[],
         can_apply=False,
         manifest_path=manifest_path,
+    )
+
+
+def _extract_quality_counts(
+    summary: WritebackSummary,
+    manifest: Mapping[str, object] | None,
+) -> tuple[int, int]:
+    warning_count = 0
+    blocker_count = 0
+    if isinstance(manifest, Mapping):
+        last_summary = manifest.get("last_check_summary")
+        if isinstance(last_summary, Mapping):
+            quality_gate = last_summary.get("quality_gate")
+            if isinstance(quality_gate, Mapping):
+                try:
+                    warning_count = max(int(quality_gate.get("warning_count") or 0), 0)
+                except (TypeError, ValueError):
+                    warning_count = 0
+                try:
+                    blocker_count = max(int(quality_gate.get("blocker_count") or 0), 0)
+                except (TypeError, ValueError):
+                    blocker_count = 0
+            if warning_count == 0:
+                reason_counts = last_summary.get("quality_reason_counts")
+                if isinstance(reason_counts, Mapping):
+                    for value in reason_counts.values():
+                        try:
+                            warning_count += max(int(value or 0), 0)
+                        except (TypeError, ValueError):
+                            continue
+    if warning_count == 0:
+        for fact in summary.facts:
+            if "质量" not in fact:
+                continue
+            match = _QUALITY_WARNING_FACT_RE.search(fact)
+            if match is not None:
+                warning_count = int(match.group(1))
+                break
+    return warning_count, blocker_count
+
+
+def build_writeback_info_bar_state(
+    summary: WritebackSummary | None,
+    *,
+    manifest: Mapping[str, object] | None = None,
+) -> WritebackInfoBarState:
+    """Map the current check summary into a presentation-only InfoBar state."""
+    if summary is None or summary.status in _HIDDEN_INFO_BAR_STATUSES:
+        return WritebackInfoBarState(visible=False)
+
+    warning_count, blocker_count = _extract_quality_counts(summary, manifest)
+    has_quality_findings = any(
+        "[质量报警]" in str(item) for item in (summary.findings or ())
+    )
+
+    if summary.can_apply:
+        if (
+            warning_count > 0
+            or "有质量报警" in summary.heading
+            or has_quality_findings
+        ):
+            body = (
+                WRITEBACK_INFO_BAR_COPY["allow_with_warnings_body"].format(
+                    count=warning_count
+                )
+                if warning_count > 0
+                else WRITEBACK_INFO_BAR_COPY["allow_with_warnings_body_unknown"]
+            )
+            return WritebackInfoBarState(
+                visible=True,
+                tone="warning",
+                title=WRITEBACK_INFO_BAR_COPY["allow_with_warnings_title"],
+                message=body,
+                action_label=WRITEBACK_INFO_BAR_COPY["view_quality_action"],
+                action_kind="open_check_issues",
+            )
+        return WritebackInfoBarState(
+            visible=True,
+            tone="success",
+            title=WRITEBACK_INFO_BAR_COPY["allow_title"],
+            message=WRITEBACK_INFO_BAR_COPY["allow_body"],
+        )
+
+    if summary.status == "stale":
+        title = WRITEBACK_INFO_BAR_COPY["stale_title"]
+    elif blocker_count > 0 or "质量规则阻断" in summary.heading:
+        title = WRITEBACK_INFO_BAR_COPY["quality_blocker_title"]
+    else:
+        title = summary.heading or WRITEBACK_INFO_BAR_COPY["blocked_title"]
+
+    lines = [line.strip() for line in (summary.message or "").splitlines() if line.strip()]
+    body = " ".join(lines)
+    if body and "重新检查" not in body:
+        body = f"{body} {WRITEBACK_INFO_BAR_COPY['recheck_prompt']}"
+    elif not body:
+        body = WRITEBACK_INFO_BAR_COPY["recheck_prompt"]
+
+    return WritebackInfoBarState(
+        visible=True,
+        tone="danger",
+        title=title,
+        message=body,
+        action_label=WRITEBACK_INFO_BAR_COPY["recheck_action"],
+        action_kind="recheck",
     )
