@@ -200,6 +200,8 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 在 `translator_config.json` 的 `sugarcube` 对象中填写 `"max_in_flight": 3`，即可让运行同时派发最多 3 个请求。此设置接收正整数，默认 1。预检的文本和 JSON（`run_budget.max_in_flight`）都会显示生效值。`sync-start` 与 `sync-derive` 为新运行保存当前并发上限，`sync-resume` 使用原运行已保存的上限。
 
+生成请求使用项目的 `glossary_file`（默认项目内的 `glossary.json`）。只匹配当前批待译文本，命中的保留词和免译词先于既有译名填入只读术语区。可在 `sugarcube` 对象中填写 `"glossary_input_budget": 512`。默认 512 个输入估算单位，填 0 可关闭注入。术语需要空间时，先让出离待译目标最远的跨 passage 普通只读行，再考虑较远的同 passage 行。目标、引用、同动作或同分支证据和紧邻行受保护。预检的文本和 JSON（`glossary`）会报告命中、占用、让出的行和截断的术语。续跑使用已冻结的请求。派生时，能通过原有复用校验的译文继续复用，未解决目标使用派生时的术语表。
+
 ```powershell
 python gemini_translate_batch.py doctor
 python gemini_translate_batch.py coverage-status --export-dir <COVERAGE_DIR>

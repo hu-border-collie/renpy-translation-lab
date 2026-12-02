@@ -59,6 +59,7 @@ DerivedBuilderFactory = Callable[[SyncRunStore], Callable]
 ReservationFactory = Callable[[SyncRunStore], Callable[[Mapping[str, Any]], Mapping[str, Any]]]
 FreshnessReporter = Callable[[SyncRunStore], Mapping[str, Any]]
 ReuseValidator = Callable[[str, Any], bool]
+ReuseRequestMatcher = Callable[[Mapping[str, Any], Mapping[str, Any]], bool]
 RunArtifactProvider = Callable[[SyncRunStore], Sequence[Mapping[str, Any]]]
 
 
@@ -158,6 +159,8 @@ class SyncRunService:
         game_root: str | Path | None = None,
         pricing_config: Mapping[str, Any] | None = None,
         reuse_validator: ReuseValidator | None = None,
+        reuse_request_matcher: ReuseRequestMatcher | None = None,
+        reuse_child_builder_factory: DerivedBuilderFactory | None = None,
         run_artifact_provider: RunArtifactProvider | None = None,
         run_artifact_kinds: Sequence[str] = (),
         default_policy: ExecutorPolicy | None = None,
@@ -170,6 +173,8 @@ class SyncRunService:
         self.game_root = None if game_root is None else Path(game_root)
         self.pricing_config = dict(pricing_config or {})
         self.reuse_validator = reuse_validator or (lambda _item_id, _translation: False)
+        self.reuse_request_matcher = reuse_request_matcher
+        self.reuse_child_builder_factory = reuse_child_builder_factory or derived_builder_factory
         self.run_artifact_provider = run_artifact_provider
         self.run_artifact_kinds = tuple(
             str(kind).strip() for kind in run_artifact_kinds if str(kind).strip()
@@ -286,9 +291,9 @@ class SyncRunService:
     ) -> dict[str, Any]:
         """Create and execute a new run without mutating ``run_id``.
 
-        Reuse is deliberately strict: the complete immutable root request
-        payload must match, the source winner must be authoritative, and the
-        current adapter validator must still accept the translation.
+        Normally the complete immutable root request must match. An adapter
+        may recognize equivalent roots, but winners must still be authoritative
+        and pass the current adapter validator.
         """
         if retry_unknown and exclude_unknown:
             raise ValueError('retry_unknown and exclude_unknown are mutually exclusive')
@@ -410,12 +415,12 @@ class SyncRunService:
         retry_unknown_ids: set[str],
         policy: ExecutorPolicy,
     ) -> None:
-        if self.derived_builder_factory is None:
+        if self.reuse_child_builder_factory is None:
             return
         owner = f'derive-seed-{target.run_id[-16:]}'
         target.acquire_lease(owner_token=owner)
         try:
-            child_builder = self.derived_builder_factory(target)
+            child_builder = self.reuse_child_builder_factory(target)
             with source._conn() as conn:
                 source_roots = {
                     str(row['request_id']): row
@@ -430,8 +435,12 @@ class SyncRunService:
                     source_root = source_roots.get(request_id)
                     if source_root is None:
                         continue
-                    if str(source_root['payload_json']) != canonical_json(dict(current)):
-                        continue
+                    saved_payload = str(source_root['payload_json'])
+                    if saved_payload != canonical_json(dict(current)):
+                        if self.reuse_request_matcher is None or not self.reuse_request_matcher(
+                            json.loads(saved_payload), current,
+                        ):
+                            continue
                     expected_ids = list(current.get('expected_ids') or [])
                     winners = conn.execute(
                         'SELECT item_results.* FROM item_results JOIN requests '

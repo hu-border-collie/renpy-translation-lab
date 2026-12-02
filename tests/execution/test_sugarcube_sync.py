@@ -9,7 +9,9 @@ from unittest import mock
 
 from engine_adapters import InventoryPolicy, ProjectDiscoveryRequest, SugarCubeAdapter
 from execution.durable_sync_executor import ProviderFailure
-from execution.sugarcube_sync import SugarCubeSync
+from execution.sugarcube_sync import (
+    SugarCubeSync, _fit_glossary, _input_estimate, glossary_preflight,
+)
 from execution.sync_run_contracts import ErrorCategory, ErrorCode, RunStatus, SyncRunError
 from execution.sync_run_store import SyncRunStore
 from quality_review import translation_plan
@@ -39,8 +41,8 @@ class SugarCubeSyncTests(unittest.TestCase):
         return SugarCubeSync(adapter, project, inventory, ids[::-1] if reverse else ids)
 
     @staticmethod
-    def plan(sync, *, context=12_000, output=2_000):
-        return sync.build_plan(context_window_tokens=context, max_output_tokens=output)
+    def plan(sync, *, context=12_000, output=2_000, **settings):
+        return sync.build_plan(context_window_tokens=context, max_output_tokens=output, **settings)
 
     @staticmethod
     def target_rows(request):
@@ -113,6 +115,59 @@ class SugarCubeSyncTests(unittest.TestCase):
         for request in build.requests:
             self.assertLessEqual(request.capability_requirements["context_budget_tokens"], 2_000)
             self.assertEqual(request.generation_config["max_output_tokens"], 3_000)
+
+    def test_glossary_matches_only_targets_and_is_stable_when_truncated(self):
+        sync = self.fixture("short_event.html")
+        base = self.plan(sync)
+        self.assertEqual(base, self.plan(sync, glossary={"normalize_map": {"Unknown term": "测试"}}))
+        terms = {"ferry": "渡船", "pilot": "领航员", "ramp": "坡道" * 300}
+        built = self.plan(sync, glossary={"normalize_map": terms, "preserve_terms": ["Jun"]})
+        reverse = self.plan(sync, glossary={"normalize_map": dict(reversed(list(terms.items())))})
+        self.assertEqual(built, reverse)
+        stats = glossary_preflight(built.plan, 512)
+        self.assertEqual(stats["matched"], 3)
+        self.assertEqual(stats["included"], 2)
+        self.assertEqual(stats["truncated_by_budget"], 1)
+        self.assertEqual(stats["omitted_terms"], ["ramp"])
+        for old, new in zip(base.requests, built.requests, strict=True):
+            self.assertEqual(old.expected_ids, new.expected_ids)
+            self.assertEqual(old.request_id, new.request_id)
+        settlement = json.loads(built.requests[-1].user_prompt)
+        self.assertNotIn("project_context", settlement)
+        translation_plan.validate_plan_fingerprint(built.plan.to_dict())
+
+    def test_glossary_reclaims_farthest_cross_passage_row_and_keeps_protected_context(self):
+        def row(item, pid, offset, text="ordinary prose", action=None, branches=()):
+            return dict(occurrence_id=item, passage_id=pid, offset=offset, text=text, action=action,
+                        trigger=None, branches=branches)
+
+        branch = ({"group": 1, "arm": 0},)
+        payload = {
+            "expected_ids": ["target"],
+            "texts": [
+                row("far-cross", "left", 0, "distant text " * 25),
+                row("near-cross", "left", 50),
+                row("related", "here", 0, action=9),
+                row("near", "here", 10),
+                row("target", "here", 20, "Open the hatch.", action=9, branches=branch),
+                row("same-branch", "here", 30, branches=branch),
+            ],
+            "references": [{"kind": "caller"}],
+        }
+        instruction = "Translate."
+        limit = _input_estimate(instruction, translation_plan.canonical_json(payload))
+        fitted, detail = _fit_glossary(
+            payload, instruction, limit, {"normalize_map": {"hatch": "舱门", "ordinary": "普通"}}, 512,
+        )
+        self.assertEqual(fitted["expected_ids"], ["target"])
+        self.assertEqual(fitted["references"], payload["references"])
+        self.assertEqual(fitted["texts"], payload["texts"][1:])
+        self.assertEqual(fitted["project_context"]["glossary"], [
+            {"source": "hatch", "target": "舱门", "kind": "normalize"},
+        ])
+        self.assertEqual(detail["cross_passage_rows_evicted"], 1)
+        self.assertEqual(detail["matched"], 1)
+        self.assertLessEqual(_input_estimate(instruction, translation_plan.canonical_json(fitted)), limit)
 
     def test_partial_settlement_resumes_from_frozen_context_and_renders(self):
         sync = self.fixture("short_event.html")

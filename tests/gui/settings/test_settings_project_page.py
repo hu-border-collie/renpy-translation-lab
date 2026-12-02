@@ -158,16 +158,21 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         attempts = self.page.field_widgets["sugarcube_max_total_attempts_per_run"]
         elapsed = self.page.field_widgets["sugarcube_max_elapsed_seconds"]
         concurrency = self.page.field_widgets["sugarcube_max_in_flight"]
+        glossary_budget = self.page.field_widgets["sugarcube_glossary_input_budget"]
         self.assertEqual((attempts.value(), elapsed.value(), concurrency.value()), (100, 3600, 1))
+        self.assertEqual(glossary_budget.value(), 512)
         attempts.setValue(2582)
         elapsed.setValue(36000)
         concurrency.setValue(3)
+        glossary_budget.setValue(0)
         apply_advanced_settings(config, dict(self.page.collect()))
         self.assertEqual(config["sugarcube"], {
             "max_total_attempts_per_run": 2582, "max_elapsed_seconds": 36000, "max_in_flight": 3,
+            "glossary_input_budget": 0,
         })
         self.page.load(read_advanced_settings(config))
         self.assertEqual((attempts.value(), elapsed.value(), concurrency.value()), (2582, 36000, 3))
+        self.assertEqual(glossary_budget.value(), 0)
 
     def test_explicit_null_engine_preserves_none_and_blocks_until_selected(self) -> None:
         self.page.load({"engine": None})

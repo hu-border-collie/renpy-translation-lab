@@ -12756,6 +12756,15 @@ class MainWindow(QMainWindow):
             budget_line = copy["run_budget"].format_map(run_budget)
             if "max_in_flight" in run_budget:
                 budget_line += copy["run_concurrency"].format_map(run_budget)
+        glossary = payload.get("glossary")
+        if isinstance(glossary, Mapping) and {
+            "matched", "included", "estimated_units", "budget_per_request", "truncated_by_budget",
+            "truncated_by_input", "cross_passage_rows_evicted",
+        } <= glossary.keys():
+            budget_line += copy["glossary_budget"].format_map(glossary)
+            terms = glossary.get("omitted_terms")
+            if isinstance(terms, list) and terms:
+                budget_line += copy["glossary_omitted"].format(terms="、".join(map(str, terms[:8])))
         return copy["body"].format(
             model=profile.get("model") or "(unknown)",
             profile=profile.get("id") or "",
