@@ -65,7 +65,7 @@ CLI 是事实来源和高级用户主路径，但 **GUI 不是二等公民**：�
 
 ### Docstring 约定
 
-本仓库 **不追求全库高 docstring 覆盖率**（历史代码多数无 docstring）。CodeRabbit 的 docstring pre-merge check 在 `.coderabbit.yaml` 中配置为 **advisory**（`mode: warning`，`threshold: 0`），避免 PR 上出现「0.72% vs 80%」一类误导性失败项。
+本仓库 **不追求全库高 docstring 覆盖率**（历史代码多数无 docstring）。
 
 请在以下情况补充 docstring：
 
