@@ -269,3 +269,23 @@ RENPY_SOURCE_INDEX_STDERR_SEQUENCE: tuple[str, ...] = (
     "Source index embedding progress: 40/40 scanned, 15 embedded, 25 stored",
     "Sync complete.",
 )
+
+# -- P2 fixtures (SDK setup, registry scan, installs, project analysis) -----
+
+PROJECT_ANALYSIS_STDERR_SEQUENCE: tuple[str, ...] = (
+    'PROJECT_ANALYSIS_PROGRESS {"stage":"label","completed":0,"total":0}',
+    'PROJECT_ANALYSIS_PROGRESS {"stage":"label","completed":2,"total":4,"resumed_responses":1}',
+    'PROJECT_ANALYSIS_PROGRESS {"stage":"complete","completed":4,"total":4}',
+)
+
+SDK_INSTALL_PROGRESS_EVENTS: tuple[tuple[str, int, int], ...] = (
+    ("preparing", 0, 0),
+    ("download", 50, 100),
+    ("download", 100, 100),
+    ("extract", 3, 10),
+)
+
+REGISTRY_TASK_PROGRESS_EVENTS: tuple[tuple[int, int, str], ...] = (
+    (0, 0, ""),
+    (2, 5, "Game_Beta"),
+)

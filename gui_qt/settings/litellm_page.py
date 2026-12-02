@@ -36,6 +36,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.reports.p2_progress_adapters import install_task_progress_snapshot
+from gui_qt.user_copy import PROGRESS_DISPLAY_COPY
+from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
 from providers.litellm_provider_config import (
     CustomLiteLLMProvider,
     catalog_source_label,
@@ -2238,12 +2241,21 @@ class LiteLLMSettingsPage(QObject):
             if install_btn is not None:
                 install_btn.setVisible(False)
         if install_progress is not None:
-            install_progress.setVisible(installing)
-            if installing:
-                # pip does not expose a trustworthy total; busy mode gives honest
-                # visual feedback without inventing a completion percentage.
-                install_progress.setRange(0, 0)
-                install_progress.setFormat("正在后台更新 LiteLLM…" if installed else "正在后台安装 LiteLLM…")
+            # pip does not expose a trustworthy total; busy mode gives honest
+            # visual feedback without inventing a completion percentage.
+            snap = (
+                install_task_progress_snapshot(
+                    task_kind="litellm_install",
+                    label=(
+                        PROGRESS_DISPLAY_COPY["install_litellm_updating"]
+                        if installed
+                        else PROGRESS_DISPLAY_COPY["install_litellm_running"]
+                    ),
+                )
+                if installing
+                else None
+            )
+            apply_progress_to_widgets(install_progress, snap)
 
         model_combo = getattr(self, "litellm_model_combo", None)
         litellm_active = backend == "litellm" and not installing

@@ -1,12 +1,18 @@
 """Parse CLI progress lines into compact GUI progress-bar state."""
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, replace
 
 from gui_qt.reports.duration_format import format_remaining_duration_zh
-from gui_qt.user_copy import SYNC_KEYWORD_COPY, SYNC_REVISION_COPY
+from gui_qt.user_copy import (
+    PROGRESS_DISPLAY_COPY,
+    PROJECT_ANALYSIS_COPY,
+    SYNC_KEYWORD_COPY,
+    SYNC_REVISION_COPY,
+)
 
 
 @dataclass(frozen=True)
@@ -82,6 +88,13 @@ _WORK_COPY_TOTAL_RE = re.compile(r"Work bootstrap copy progress:\s*0/(\d+)\s*fil
 _WORK_COPY_PROGRESS_RE = re.compile(
     r"Work bootstrap copy progress:\s*(\d+)/(\d+)\s*files,\s*file=(.+)\."
 )
+_PROJECT_ANALYSIS_PROGRESS_PREFIX = "PROJECT_ANALYSIS_PROGRESS "
+_PROJECT_ANALYSIS_STAGE_LABELS = {
+    "label": "场景摘要",
+    "route": "路线摘要",
+    "brief": "项目摘要",
+    "complete": "全部完成",
+}
 _WORKFLOW_ETA_MIN_ELAPSED_SECONDS = 5.0
 _WORKFLOW_ETA_MIN_PROGRESS_UNITS = 2
 
@@ -101,6 +114,15 @@ def create_workflow_progress_state(kind: str) -> WorkflowProgressState | None:
             label="正在统计文件…",
             visible=True,
             indeterminate=True,
+            status="preparing",
+        )
+    if kind == "project_analysis":
+        return WorkflowProgressState(
+            kind=kind,
+            label=PROGRESS_DISPLAY_COPY["project_analysis_preparing"],
+            visible=True,
+            indeterminate=True,
+            status="preparing",
         )
     if kind in {
         "source_index_build",
@@ -133,11 +155,17 @@ def update_workflow_progress_from_line(
         if match:
             saved, total, resumed = map(int, match.groups())
             return replace(
-                state, current=saved, total=total, visible=True,
+                state,
+                current=saved,
+                total=total,
+                visible=True,
+                status="running",
                 label=SYNC_REVISION_COPY['saved'].format(current=saved, total=total),
                 facts=(SYNC_REVISION_COPY['resumed'].format(count=resumed),),
             )
         return state
+    if state.kind == "project_analysis":
+        return _with_progress_timing(state, _update_project_analysis_progress(text, state), now=now)
     if state.kind == "sync_keywords":
         return _update_keyword_progress(text, state)
     if state.kind == "rag_bootstrap":
@@ -161,6 +189,7 @@ def _update_source_index_build_progress(
             label=f"检索原文索引 0/{total}",
             facts=("正在为批量包检索相关原文…",),
             visible=True,
+            status="running",
         )
 
     match = _SOURCE_INDEX_BUILD_PROGRESS_RE.search(text)
@@ -176,6 +205,7 @@ def _update_source_index_build_progress(
             label=f"检索原文索引 {current}/{total}",
             facts=(f"当前文件：{file_name}", f"当前分块：{chunk}"),
             visible=True,
+            status="running",
         )
 
     match = _SOURCE_INDEX_BUILD_COMPLETE_RE.search(text)
@@ -189,8 +219,64 @@ def _update_source_index_build_progress(
             label=f"检索原文索引 {current}/{total}",
             facts=("原文索引检索完成。",),
             visible=True,
+            status="completed",
         )
     return state
+
+
+def _update_project_analysis_progress(
+    text: str,
+    state: WorkflowProgressState,
+) -> WorkflowProgressState:
+    if not text.startswith(_PROJECT_ANALYSIS_PROGRESS_PREFIX):
+        return state
+    try:
+        event = json.loads(text[len(_PROJECT_ANALYSIS_PROGRESS_PREFIX) :])
+    except json.JSONDecodeError:
+        return state
+    if not isinstance(event, dict):
+        return state
+    stage = str(event.get("stage") or "").strip()
+    stage_label = _PROJECT_ANALYSIS_STAGE_LABELS.get(stage, "生成中")
+    try:
+        total = max(0, int(event.get("total") or 0))
+    except (TypeError, ValueError):
+        total = 0
+    try:
+        completed = max(0, int(event.get("completed") or 0))
+    except (TypeError, ValueError):
+        completed = 0
+    try:
+        resumed = max(0, int(event.get("resumed_responses") or 0))
+    except (TypeError, ValueError):
+        resumed = 0
+
+    facts: tuple[str, ...] = ()
+    if resumed > 0:
+        facts = (PROJECT_ANALYSIS_COPY["resumed_responses"].format(count=resumed),)
+
+    if total <= 0:
+        return replace(
+            state,
+            current=0,
+            total=0,
+            label=f"{stage_label}…",
+            facts=facts,
+            visible=True,
+            indeterminate=True,
+            status="preparing",
+        )
+    current = min(completed, total)
+    return replace(
+        state,
+        current=current,
+        total=total,
+        label=f"{stage_label} {current}/{total}",
+        facts=facts,
+        visible=True,
+        indeterminate=False,
+        status="completed" if stage == "complete" else "running",
+    )
 
 
 def _update_keyword_progress(text: str, state: WorkflowProgressState) -> WorkflowProgressState:
@@ -513,6 +599,7 @@ def _update_work_bootstrap_progress(
             facts=(f"当前文件：{file_name}",),
             visible=True,
             indeterminate=False,
+            status="running",
         )
     return state
 

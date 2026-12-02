@@ -68,6 +68,8 @@ from gui_qt.reports.games_registry_doctor_compare import (
     compare_registry_with_doctor_report,
     format_registry_compare_hint,
 )
+from gui_qt.reports.p2_progress_adapters import registry_task_progress_snapshot
+from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
 from gui_qt.workers.games_registry_worker import RegistryIngestWorker, RegistryRefreshWorker
 from gui_qt.path_utils import canonical_abs_path
 from gui_qt.widgets.responsive_layout import FlowButtonBar
@@ -224,6 +226,9 @@ class GamesRegistryPanel(QWidget):
         self._host_task_running = False
         # Explicit UI busy flag: set before the worker starts and cleared on completion.
         self._refresh_ui_busy = False
+        self._active_registry_operation = ""
+        self._registry_stopping = False
+        self._last_registry_progress_args: tuple[int, int, str] | None = None
         # Interactive column widths by id (path is last flex section, not stored).
         self._table_column_widths: dict[str, int] = default_width_map()
         self._visible_column_ids = list(REGISTRY_DEFAULT_VISIBLE_COLUMN_IDS)
@@ -1479,11 +1484,19 @@ class GamesRegistryPanel(QWidget):
 
     def _set_refresh_busy(self, busy: bool) -> None:
         self._refresh_ui_busy = bool(busy)
-        self._progress_bar.setVisible(busy)
+        self._registry_stopping = False
+        self._last_registry_progress_args = None
         if busy:
-            self._progress_bar.setValue(0)
+            apply_progress_to_widgets(
+                self._progress_bar,
+                registry_task_progress_snapshot(
+                    operation=self._active_registry_operation or "refresh",
+                    workspace_root=str(self._workspace_root or ""),
+                ),
+            )
         else:
-            self._progress_bar.setFormat("准备刷新…")
+            self._active_registry_operation = ""
+            apply_progress_to_widgets(self._progress_bar, None)
         self._apply_interaction_gate()
 
     def _on_auto_discover_toggled(self, checked: bool) -> None:
@@ -1597,8 +1610,8 @@ class GamesRegistryPanel(QWidget):
         workspace = self._require_workspace()
         if workspace is None:
             return
+        self._active_registry_operation = "ingest"
         self._set_refresh_busy(True)
-        self._progress_bar.setFormat("准备导入…")
         self._status_label.setText(f"正在导入：{game_name}")
         worker = RegistryIngestWorker(
             workspace_root=workspace,
@@ -1614,9 +1627,19 @@ class GamesRegistryPanel(QWidget):
         worker.start()
 
     def _on_ingest_progress(self, current: int, total: int, name: str) -> None:
-        self._progress_bar.setMaximum(max(total, 1))
-        self._progress_bar.setValue(current)
-        self._progress_bar.setFormat(f"{current}/{total} — {name}")
+        if self._registry_stopping:
+            return
+        self._last_registry_progress_args = (int(current), int(total), str(name or ""))
+        apply_progress_to_widgets(
+            self._progress_bar,
+            registry_task_progress_snapshot(
+                operation="ingest",
+                current=current,
+                total=total,
+                item_name=name,
+                workspace_root=str(self._workspace_root or ""),
+            ),
+        )
         self._status_label.setText(f"正在导入：{name}（{current}/{total}）")
 
     def _on_ingest_finished(self, result: object) -> None:
@@ -1720,9 +1743,19 @@ class GamesRegistryPanel(QWidget):
             message_box_warning(self, title, result.message)
 
     def _on_refresh_progress(self, current: int, total: int, name: str) -> None:
-        self._progress_bar.setMaximum(max(total, 1))
-        self._progress_bar.setValue(current)
-        self._progress_bar.setFormat(f"{current}/{total} — {name}")
+        if self._registry_stopping:
+            return
+        self._last_registry_progress_args = (int(current), int(total), str(name or ""))
+        apply_progress_to_widgets(
+            self._progress_bar,
+            registry_task_progress_snapshot(
+                operation="refresh",
+                current=current,
+                total=total,
+                item_name=name,
+                workspace_root=str(self._workspace_root or ""),
+            ),
+        )
         self._status_label.setText(f"正在刷新：{name}（{current}/{total}）")
 
     def _on_stop_refresh(self) -> None:
@@ -1735,8 +1768,26 @@ class GamesRegistryPanel(QWidget):
             stopped = True
         if not stopped:
             return
+        self._registry_stopping = True
         self._stop_refresh_btn.setEnabled(False)
         self._status_label.setText("正在停止…（等待当前任务完成）")
+        last_cur, last_tot, last_name = self._last_registry_progress_args or (0, 0, "")
+        op = self._active_registry_operation or (
+            "ingest"
+            if self._ingest_worker is not None and self._ingest_worker.isRunning()
+            else "refresh"
+        )
+        apply_progress_to_widgets(
+            self._progress_bar,
+            registry_task_progress_snapshot(
+                operation=op,
+                current=last_cur,
+                total=last_tot,
+                item_name=last_name,
+                workspace_root=str(self._workspace_root or ""),
+                stopping=True,
+            ),
+        )
 
     def _refresh_current_project(self) -> None:
         row = self._selected_row()
@@ -1784,6 +1835,7 @@ class GamesRegistryPanel(QWidget):
         self._refresh_worker.progress.connect(self._on_refresh_progress)
         self._refresh_worker.completed.connect(self._on_refresh_completed)
         self._refresh_worker.finished.connect(self._refresh_worker.deleteLater)
+        self._active_registry_operation = "refresh"
         self._set_refresh_busy(True)
         self._refresh_worker.start()
 

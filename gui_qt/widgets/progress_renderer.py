@@ -50,19 +50,27 @@ def apply_progress_to_widgets(
         return snapshot
 
     min_v, max_v, val = progress_bar_range_and_value(snapshot)
-    progress_bar.setRange(min_v, max_v)
-    if max_v > 0:
+    if hasattr(progress_bar, "setRange"):
+        progress_bar.setRange(min_v, max_v)
+    if max_v > 0 and hasattr(progress_bar, "setValue"):
         progress_bar.setValue(val)
 
     bar_text = format_progress_bar_text(snapshot)
-    progress_bar.setFormat(bar_text)
+    if hasattr(progress_bar, "setFormat"):
+        progress_bar.setFormat(bar_text)
     if hasattr(progress_bar, "setAccessibleName"):
         progress_bar.setAccessibleName(format_progress_accessible_name(snapshot))
 
     if hasattr(progress_bar, "setProperty") and hasattr(progress_bar, "property"):
         visual_state = progress_visual_state(snapshot)
+        changed = False
+        if progress_bar.property("unifiedProgress") is not True:
+            progress_bar.setProperty("unifiedProgress", True)
+            changed = True
         if progress_bar.property("progressState") != visual_state:
             progress_bar.setProperty("progressState", visual_state)
+            changed = True
+        if changed:
             style_fn = getattr(progress_bar, "style", None)
             style = style_fn() if callable(style_fn) else None
             if style is not None:
