@@ -14,7 +14,8 @@
     "candidate_ids": [],
     "max_total_attempts_per_run": 100,
     "max_elapsed_seconds": 3600,
-    "max_in_flight": 1
+    "max_in_flight": 1,
+    "glossary_input_budget": 512
   },
   "workspace_root": "",
   "game_root": "C:/games/Game_Example/work",

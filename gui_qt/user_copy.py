@@ -1844,6 +1844,9 @@ TRANSLATION_PREFLIGHT_COPY = {
         "重试余量 {retry_headroom} 次 / 时限 {max_elapsed_seconds} 秒\n"
     ),
     "run_concurrency": "请求并发上限：{max_in_flight}\n",
+    "glossary_budget": "术语命中 {matched} 次，注入 {included} 次，共占用 {estimated_units} 估算单位（每批上限 {budget_per_request}）。"
+                       "术语预算截断 {truncated_by_budget} 次，窗口截断 {truncated_by_input} 次，让出跨页只读行 {cross_passage_rows_evicted} 条。\n",
+    "glossary_omitted": "截断术语（最多显示 8 项）：{terms}\n",
     "no_risks": "无",
     "context_labels": {
         "rag": "RAG 记忆库",
@@ -1900,7 +1903,9 @@ SUGARCUBE_PROJECT_COPY = {
     "time_limit_description": "从首次发送请求计时。新建或派生任务使用当前值，续跑沿用已保存的时限。",
     "concurrency_label": "SugarCube 请求并发上限",
     "concurrency_description": "同一时间可发出的请求数，默认 1。新建或派生任务保存当前值，续跑沿用已保存的上限。",
-    "preflight_command": "SugarCube 启动预检（含运行预算和并发）",
+    "glossary_budget_label": "SugarCube 每批术语预算",
+    "glossary_budget_description": "按输入估算单位限制命中的术语。默认 512，设为 0 时关闭注入。",
+    "preflight_command": "SugarCube 启动预检（含运行预算、并发和术语命中）",
     "resume_command": "续跑 SugarCube 同步任务",
     "derive_command": "复用已有译文并派生 SugarCube 任务",
     "sync_message": "SugarCube 使用耐久 Sync。新任务默认按文件顺序分组，可在项目设置切换。检查通过后可以打开 HTML 预览，再写出独立译版。",

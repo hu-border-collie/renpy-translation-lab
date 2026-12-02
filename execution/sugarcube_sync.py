@@ -1,12 +1,14 @@
 """Freeze SugarCube scene requests for durable Sync and render offline HTML previews."""
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from engine_adapters import SugarCubeAdapter, ValidatedTranslation
 from engine_adapters.contracts import CandidateInventory, ProjectDiscovery
+from engine_adapters.project_config import DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET
 from engine_adapters.sugarcube_requests import (
     SugarCubeRequestBudget,
     build_sugarcube_request_preview,
@@ -26,6 +28,14 @@ from quality_review.translation_core import build_response_json_schema
 _PROMPT_VERSION = 1
 _RESPONSE_SCHEMA = build_response_json_schema()
 _RESPONSE_SCHEMA_CHARS = len(plans.canonical_json(_RESPONSE_SCHEMA))
+_BASE_REQUEST_DIGEST = "sugarcube_request_before_project_context_sha256"
+
+
+@dataclass
+class SugarCubePlanBuild(plans.PlanBuild):
+    """Keep the ordinary rows needed to project fresh glossary on derivation."""
+
+    baseline_texts: dict[str, list]
 
 
 def _output_estimate(rows):
@@ -107,11 +117,141 @@ def _fingerprint(request):
     return request
 
 
+def _ordinary_context_by_distance(payload):
+    """Order removable rows by distance, starting outside all target passages."""
+    rows = payload["texts"]
+    expected = set(payload["expected_ids"])
+    targets = [(i, row) for i, row in enumerate(rows) if row["occurrence_id"] in expected]
+    passages = {row["passage_id"] for _, row in targets}
+    actions = {(row["passage_id"], row[key]) for _, row in targets
+               for key in ("action", "trigger") if row[key] is not None}
+    branches = {(row["passage_id"], arm["group"], arm["arm"])
+                for _, row in targets for arm in row["branches"]}
+    protected = set(expected)
+    for index, target in targets:
+        pid = target["passage_id"]
+        for neighbours in (reversed(rows[:index]), iter(rows[index + 1:])):
+            adjacent = next((row for row in neighbours if row["passage_id"] == pid), None)
+            if adjacent is not None:
+                protected.add(adjacent["occurrence_id"])
+
+    ordinary = []
+    for index, row in enumerate(rows):
+        pid = row["passage_id"]
+        if (row["occurrence_id"] in protected
+                or any((pid, row[key]) in actions for key in ("action", "trigger"))
+                or any((pid, arm["group"], arm["arm"]) in branches for arm in row["branches"])):
+            continue
+        cross_passage = pid not in passages
+        distance = (
+            min(abs(index - i) for i, _ in targets) if cross_passage
+            else min(abs(row["offset"] - target["offset"]) for _, target in targets
+                     if target["passage_id"] == pid)
+        )
+        ordinary.append((cross_passage, distance, index, row["occurrence_id"]))
+    return sorted(ordinary, reverse=True)
+
+
+def _fit_priority_context(payload, instruction, input_limit, blocks):
+    """Admit complete high-priority entries before consuming ordinary context.
+
+    Blocks are ordered by priority. An entry that cannot fit never displaces a
+    row. Targets, references, and protected local rows stay fixed.
+    """
+    removable = _ordinary_context_by_distance(payload)
+    context, details = {}, {}
+    selected = payload
+    evicted = 0
+    for name, (entries, budget) in blocks.items():
+        admitted, over_budget, over_input = [], [], []
+        used = 0
+        prior_cost = len(plans.canonical_json({"project_context": context})) - 1 if context else 0
+        for entry in entries:
+            trial_block = [*admitted, entry]
+            trial_context = {**context, name: trial_block}
+            # The serialized delta includes JSON keys, delimiters and escaping.
+            cost = len(plans.canonical_json({"project_context": trial_context})) - 1 - prior_cost
+            if cost > budget:
+                over_budget.append(entry)
+                continue
+            trial = {**selected, "project_context": trial_context}
+            removed_ids = set()
+            for _, _, _, item in removable[evicted:]:
+                if _input_estimate(instruction, plans.canonical_json(trial)) <= input_limit:
+                    break
+                removed_ids.add(item)
+                trial["texts"] = [row for row in selected["texts"]
+                                  if row["occurrence_id"] not in removed_ids]
+            if _input_estimate(instruction, plans.canonical_json(trial)) > input_limit:
+                over_input.append(entry)
+                continue
+            selected, context, admitted, used = trial, trial_context, trial_block, cost
+            evicted += len(removed_ids)
+        details[name] = (len(admitted), used, over_budget, over_input)
+    return selected, details, sum(row[0] for row in removable[:evicted]), evicted
+
+
+def glossary_preflight(plan, budget):
+    """Aggregate request-level match counts, omitted terms and input use."""
+    fields = ("matched", "included", "estimated_units", "cross_passage_rows_evicted",
+              "same_passage_rows_evicted", "truncated_by_budget", "truncated_by_input")
+    totals = dict.fromkeys(fields, 0)
+    omitted = set()
+    for chunk in plan.chunks:
+        if detail := chunk.context_window_spec.get("glossary"):
+            for field in fields:
+                totals[field] += detail[field]
+            omitted.update(detail["omitted_terms"])
+    return {"budget_per_request": budget, **totals, "omitted_terms": sorted(omitted)}
+
+
+def _target_texts(payload):
+    wanted = set(payload["expected_ids"])
+    return [row for row in payload["texts"] if row["occurrence_id"] in wanted]
+
+
+def _fit_glossary(payload, instruction, input_limit, glossary, budget):
+    if not glossary:
+        return payload, {}
+    hits = plans.retrieve_lexical_glossary_hits(
+        _target_texts(payload), normalize_map=glossary.get("normalize_map"),
+        preserve_terms=glossary.get("preserve_terms"),
+        non_translatable_exact=glossary.get("non_translatable_exact"),
+    )
+    if not hits:
+        return payload, {}
+    hits.sort(key=lambda hit: (hit["kind"] == "normalize", hit["source"]))
+    selected, details, cross, evicted = _fit_priority_context(
+        payload, instruction, input_limit, {"glossary": (hits, budget)},
+    )
+    included, used, over_budget, over_input = details["glossary"]
+    return selected, {
+        "matched": len(hits), "included": included, "estimated_units": used,
+        "cross_passage_rows_evicted": cross, "same_passage_rows_evicted": evicted - cross,
+        "truncated_by_budget": len(over_budget), "truncated_by_input": len(over_input),
+        "omitted_terms": [hit["source"] for hit in (*over_budget, *over_input)],
+    }
+
+
+def _glossary_reuse_match(saved, current):
+    """Match the exact pre-glossary roots without accepting other prompt changes."""
+    def base_digest(request):
+        return (request.get("transport_metadata", {}).get(_BASE_REQUEST_DIGEST)
+                or payload_sha256(dict(request)))
+
+    return base_digest(saved) == base_digest(current)
+
+
 def _derive_request(
     parent: Mapping[str, Any],
     expected_ids: Sequence[str],
     suffix: str,
     kind: LineageKind,
+    *,
+    glossary=None,
+    glossary_budget=DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
+    input_limit=None,
+    baseline_texts=None,
 ) -> dict[str, Any]:
     """Narrow the frozen return set while retaining every scene row and reference."""
     request = plans.TranslationRequest.from_dict(parent)
@@ -122,6 +262,19 @@ def _derive_request(
     ]:
         raise ValueError("sugarcube.sync.invalid_retry_scope")
     payload["expected_ids"] = list(expected_ids)
+    if "project_context" in payload:
+        # Retries can only use entries present in the immutable parent prompt.
+        target_text = "\n".join(row["text"] for row in _target_texts(payload))
+        glossary_hits = [hit for hit in payload.pop("project_context")["glossary"]
+                         if hit["source"] in target_text]
+        if glossary_hits and glossary is None:
+            payload["project_context"] = {"glossary": glossary_hits}
+    if glossary is not None:
+        if baseline_texts and parent["request_id"] in baseline_texts:
+            payload["texts"] = baseline_texts[parent["request_id"]]
+        payload, _ = _fit_glossary(
+            payload, request.system_instruction, input_limit, glossary, glossary_budget,
+        )
     prompt = plans.canonical_json(payload)
     return _fingerprint(replace(
         request,
@@ -181,6 +334,8 @@ class SugarCubeSync:
         scene_budget: SugarCubeRequestBudget = SugarCubeRequestBudget(),
         request_grouping: str = "scene",
         model_profile_snapshot: Mapping[str, Any] | None = None,
+        glossary: Mapping[str, Any] | None = None,
+        glossary_input_budget: int = DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
     ) -> plans.PlanBuild:
         """Freeze prompts with the selected grouping and input and output budgets."""
         if (
@@ -224,6 +379,7 @@ class SugarCubeSync:
             self.source_identity, policy, profile, [scene.request_id for scene in preview.requests],
         ]))
         chunks, requests = [], []
+        baseline_texts = {}
         doc = self.project.source_documents[0]
         for scene in preview.requests:
             payload = scene.to_dict()
@@ -242,20 +398,7 @@ class SugarCubeSync:
                 chunk_id = plans.build_chunk_id(doc.file_rel_path, chunk_index)
                 prompt = plans.canonical_json(selected)
                 input_estimate = _input_estimate(instruction, prompt)
-                chunks.append(plans.PlanChunk(
-                    chunk_id, chunk_index, doc.file_rel_path, doc.file_path,
-                    [unit.line for unit in units], expected, sum(len(unit.text) for unit in units),
-                    {
-                        "passage_id": selected["passage_id"],
-                        "scene": selected["scene"],
-                        "input_token_estimate": input_estimate,
-                        "output_token_estimate": output_estimate,
-                        "scene_context_omitted": scene.context_omitted,
-                        "token_context_omitted": len(payload["texts"]) + len(payload["references"])
-                        - len(selected["texts"]) - len(selected["references"]),
-                    },
-                ))
-                requests.append(_fingerprint(plans.TranslationRequest(
+                request = _fingerprint(plans.TranslationRequest(
                     plans.build_request_id(plan_id, chunk_id, expected), plan_id, chunk_id,
                     instruction, prompt, build_response_json_schema(), expected,
                     capability_requirements={
@@ -267,14 +410,43 @@ class SugarCubeSync:
                         **plans.default_generation_config(),
                         "max_output_tokens": max_output_tokens,
                     },
-                )))
+                ))
+                baseline = selected
+                selected, glossary_detail = _fit_glossary(
+                    selected, instruction, input_limit, glossary, glossary_input_budget,
+                )
+                if glossary_detail.get("included"):
+                    if selected["texts"] != baseline["texts"]:
+                        baseline_texts[request.request_id] = baseline["texts"]
+                    prompt = plans.canonical_json(selected)
+                    input_estimate = _input_estimate(instruction, prompt)
+                    request = _fingerprint(replace(
+                        request, user_prompt=prompt,
+                        capability_requirements={
+                            **request.capability_requirements, "context_budget_tokens": input_estimate,
+                        },
+                        transport_metadata={_BASE_REQUEST_DIGEST: payload_sha256(request.to_dict())},
+                    ))
+                chunks.append(plans.PlanChunk(
+                    chunk_id, chunk_index, doc.file_rel_path, doc.file_path,
+                    [unit.line for unit in units], expected, sum(len(unit.text) for unit in units),
+                    {
+                        "passage_id": selected["passage_id"], "scene": selected["scene"],
+                        "input_token_estimate": input_estimate, "output_token_estimate": output_estimate,
+                        "scene_context_omitted": scene.context_omitted,
+                        "token_context_omitted": len(payload["texts"]) + len(payload["references"])
+                        - len(selected["texts"]) - len(selected["references"]),
+                        **({"glossary": glossary_detail} if glossary_detail else {}),
+                    },
+                ))
+                requests.append(request)
         plan = plans.TranslationPlan(
             plans.PLAN_SCHEMA_VERSION, plan_id, "", self.source_identity, config_fingerprint,
             profile, plans.STRATEGY_SYNC, asdict(scene_budget), policy, chunks,
             [request.summary() for request in requests],
         )
         plan.plan_fingerprint = plans.refresh_plan_fingerprint(plan.to_dict())["plan_fingerprint"]
-        return plans.PlanBuild(plan, requests)
+        return SugarCubePlanBuild(plan, requests, baseline_texts)
 
     def _check_plan_scope(self, store):
         plan = store.get_plan(verify_hash=True)["plan"]
@@ -319,6 +491,9 @@ class SugarCubeSync:
         game_root: str | Path | None = None,
         pricing_config: Mapping[str, Any] | None = None,
         default_policy: ExecutorPolicy | None = None,
+        glossary: Mapping[str, Any] | None = None,
+        glossary_input_budget: int = DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
+        baseline_texts: Mapping[str, list] | None = None,
     ) -> SyncRunService:
         """Use the shared durable queue with an injected single-call model transport."""
         def resolve_items(_request, expected_ids):
@@ -344,6 +519,15 @@ class SugarCubeSync:
                         "reasons": ["model_profile_changed"]}
             return report
 
+        def reuse_child_builder(store):
+            policy = store.get_plan()["plan"]["context_policy"]
+            available = policy["context_window_tokens"] - policy["max_output_tokens"]
+            return partial(
+                _derive_request, glossary=glossary, glossary_budget=glossary_input_budget,
+                input_limit=min(available, policy.get("input_budget_tokens", available)),
+                baseline_texts=baseline_texts,
+            )
+
         return SyncRunService(
             root_dir,
             backend_factory=lambda _store: ProductionSyncBackendAdapter(
@@ -354,6 +538,8 @@ class SugarCubeSync:
             game_root=game_root,
             pricing_config=pricing_config,
             reuse_validator=validate_reuse,
+            reuse_request_matcher=_glossary_reuse_match,
+            reuse_child_builder_factory=reuse_child_builder,
             default_policy=default_policy,
         )
 

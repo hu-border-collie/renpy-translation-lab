@@ -52,6 +52,11 @@ class SugarCubeProductTests(unittest.TestCase):
         self.model = stack.enter_context(mock.patch('execution.sync_request.run_sync_request',
                                                     side_effect=self.respond))
 
+    def glossary(self, **terms):
+        (self.root / 'glossary.json').write_text(
+            json.dumps({'normalize_map': terms}, ensure_ascii=False), encoding='utf-8',
+        )
+
     def save_config(self):
         self.config_file.write_text(json.dumps(self.config), encoding='utf-8')
 
@@ -347,6 +352,7 @@ class SugarCubeProductTests(unittest.TestCase):
 
     def test_resume_uses_the_frozen_plan_after_start_stops_before_dispatch(self):
         self.approve()
+        self.glossary(ferry='旧渡船')
         self.config['model_routing'] = {
             'schema_version': 1,
             'providers': {'gemini': {
@@ -374,6 +380,7 @@ class SugarCubeProductTests(unittest.TestCase):
         del self.config['sugarcube']['request_grouping']
         self.config['sugarcube'].update(max_total_attempts_per_run=1, max_elapsed_seconds=1, max_in_flight=1)
         self.save_config()
+        self.glossary(ferry='新渡船')
         overlap = Barrier(2, timeout=10)
 
         def respond_concurrently(payload, *_args, **_kwargs):
@@ -389,10 +396,14 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual((policy['max_total_attempts_per_run'], policy['max_elapsed_seconds']), (2, 7200))
         self.assertEqual(policy['max_in_flight'], 2)
         self.assertEqual(self.model.call_count, 2)
+        hints = [hint for call in self.model.call_args_list
+                 for hint in json.loads(call.args[0]['contents']).get('project_context', {}).get('glossary', [])]
+        self.assertEqual([hint['target'] for hint in hints], ['旧渡船'])
         self.check(run)
 
     def test_incomplete_single_target_can_be_derived_without_repeating_winners(self):
         self.approve()
+        self.glossary(ferry='旧渡船', earned='旧术语')
         def omit_placeholder(payload, *_args, **_kwargs):
             response = self.respond(payload)
             for row in response['parsed']['translations']:
@@ -408,14 +419,32 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(blocked['result']['check']['writeback_gate']['decision'], 'deny', blocked)
 
         self.model.reset_mock(side_effect=True)
-        self.model.side_effect = self.respond
+        self.glossary(ferry='新渡船', earned='获得')
+
+        def return_term_as_id(payload, *_args, **_kwargs):
+            answer = self.respond(payload)
+            answer['parsed']['translations'].append({'id': 'earned', 'translation': 'GLOSSARY_LEAK'})
+            return answer
+
+        self.model.side_effect = return_term_as_id
         _, derived = self.cli('sync-derive', run)
         self.assertEqual(derived['status'], 'completed', derived)
         self.model.assert_called_once()
         prompt = json.loads(self.model.call_args.args[0]['contents'])
         self.assertEqual(len(prompt['expected_ids']), 1)
         self.assertGreater(len(prompt['texts']), 1)
-        self.check(derived['result']['run_id'])
+        self.assertEqual(prompt['project_context']['glossary'], [
+            {'source': 'earned', 'target': '获得', 'kind': 'normalize'},
+        ])
+        child = derived['result']['run_id']
+        child_store = SyncRunStore(self.root / 'logs/sync_runs', child)
+        self.assertNotIn('earned', {row['item_id'] for row in child_store.list_item_results()})
+        self.assertTrue(any(row['reused_from_run_id'] == run for row in child_store.list_item_results()))
+        preview = self.check(child)
+        _, applied = self.cli('apply', child)
+        self.assertEqual(applied['status'], 'applied', applied)
+        self.assertEqual(preview.read_bytes(), self.output.read_bytes())
+        self.assertNotIn(b'GLOSSARY_LEAK', self.output.read_bytes())
 
     def test_configured_quality_blockers_prevent_apply(self):
         self.config['batch'] = {'quality_gate': {'rules': {'ascii_ellipsis': 'blocker'}}}

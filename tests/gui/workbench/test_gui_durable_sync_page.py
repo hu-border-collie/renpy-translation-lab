@@ -366,11 +366,17 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                   "retry_headroom": 0, "max_elapsed_seconds": 3600, "max_in_flight": 3}
         payload = {
             "run_budget": budget,
+            "glossary": {"matched": 3, "included": 2, "estimated_units": 179, "budget_per_request": 512,
+                         "truncated_by_budget": 1, "truncated_by_input": 0, "cross_passage_rows_evicted": 1,
+                         "omitted_terms": ["ramp"]},
             "risks": [{"code": "SUGARCUBE_RUN_ATTEMPT_LIMIT", "severity": "error", "message": advice}],
         }
         facts = self.window._format_translation_preflight_facts(payload)
         self.assertIn("2347 个初始请求 / 上限 100 次 / 重试余量 0 次 / 时限 3600 秒", facts)
         self.assertIn("请求并发上限：3", facts)
+        self.assertIn("术语命中 3 次，注入 2 次", facts)
+        self.assertIn("跨页只读行 1 条", facts)
+        self.assertIn("ramp", facts)
         self.assertIn(advice, facts)
         del budget["max_in_flight"]
         self.assertIn("时限 3600 秒", self.window._format_translation_preflight_facts(payload))

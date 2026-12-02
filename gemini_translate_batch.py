@@ -22448,7 +22448,7 @@ def build_arg_parser():
         'coverage, existing quality summary, context sources and risks '
         'without any provider or embedding call. Unknown cost is not shown '
         'as zero; stale or missing quality reports are not shown as a pass. '
-        'SugarCube also reports the run attempt, elapsed-time, and concurrency limits.'
+        'SugarCube also reports run limits and glossary matches, usage and truncation.'
     )
     preflight_parser = subparsers.add_parser(
         'translate-preflight',
@@ -23279,7 +23279,9 @@ def build_arg_parser():
             '(file_order by default, or scene) for new runs. Set '
             'sugarcube.max_total_attempts_per_run, sugarcube.max_elapsed_seconds, and '
             'sugarcube.max_in_flight to override the defaults '
-            '(100 attempts, 3600 seconds, one in-flight request).'
+            '(100 attempts, 3600 seconds, one in-flight request). '
+            'SugarCube matches glossary_file against current targets using '
+            'sugarcube.glossary_input_budget (512 estimated units by default).'
         ),
     )
     add_durable_sync_output_arguments(sync_start_parser)
@@ -24232,6 +24234,9 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
     from engine_adapters.sugarcube_requests import SugarCubeRequestBudget
     from execution.sync_retry_policy import ExecutorPolicy
     from execution.sync_run_service import build_production_generate_once
+    from foundation.config_store import read_json_object
+    from foundation.project_asset_paths import resolve_configured_glossary_value, resolve_glossary_path
+    from quality_review.keyword_glossary_merge import normalize_glossary_data
     from providers.model_routing_reader import active_primary_profile_override, primary_profile_override
 
     config = _read_translator_config_object()
@@ -24258,6 +24263,7 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
         legacy._require_gemini_api_key()
     profile = resolved_profile.to_manifest_dict()
     plan_build = None
+    glossary = None
     run_budget, budget_risk = None, None
     policy = ExecutorPolicy.from_mapping({
         name: value for name in ('max_total_attempts_per_run', 'max_elapsed_seconds', 'max_in_flight')
@@ -24266,6 +24272,13 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
     if resume_store is None:
         capabilities = routing.capabilities.get(route.profile_id)
         window = getattr(capabilities, 'context_limit_tokens', None) or 32768
+        glossary_path = resolve_glossary_path(
+            resolve_configured_glossary_value(config), game_root=snapshot.settings.root,
+        )
+        glossary = (
+            normalize_glossary_data(read_json_object(Path(glossary_path), 'glossary'))
+            if os.path.isfile(glossary_path) else {}
+        )
         plan_build = snapshot.sync.build_plan(
             context_window_tokens=window,
             max_output_tokens=min(legacy.SYNC_MAX_OUTPUT_TOKENS, max(1, window // 2)),
@@ -24273,6 +24286,8 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
             scene_budget=SugarCubeRequestBudget(legacy.MAX_ITEMS, legacy.MAX_CHARS),
             request_grouping=snapshot.settings.request_grouping,
             model_profile_snapshot=profile,
+            glossary=glossary,
+            glossary_input_budget=snapshot.settings.glossary_input_budget,
         )
         run_budget, budget_risk = _sugarcube_run_budget(len(plan_build.requests), policy)
     generate = build_production_generate_once(
@@ -24284,6 +24299,8 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
         _durable_sync_root_dir(), generate, model_profile_snapshot=profile,
         game_root=snapshot.settings.root, pricing_config=batch_cost_estimate.load_pricing_config(config),
         default_policy=policy,
+        glossary=glossary, glossary_input_budget=snapshot.settings.glossary_input_budget,
+        baseline_texts=plan_build.baseline_texts if plan_build is not None else None,
     )
     return service, SimpleNamespace(plan_build=plan_build, adapter_snapshot=snapshot,
                                     pending_jobs=[snapshot] if snapshot.sync.occurrences else [],
@@ -25542,7 +25559,10 @@ def _run_translate_preflight(args):
                 risks.append(_preflight_risk('MV_CONTEXT_NOT_PREPARED', 'warning',
                     f"MV {name}: {state.get('status')} ({state.get('reason')}); 本次将降级为空检索上下文。"))
     if sugarcube_mode:
+        from execution.sugarcube_sync import glossary_preflight
+
         payload['run_budget'] = context.run_budget
+        payload['glossary'] = glossary_preflight(plan, context.adapter_snapshot.settings.glossary_input_budget)
     if str(getattr(args, 'output', '') or '') != 'json':
         print(
             f"Preflight {status}: strategy={strategy} "
@@ -25560,6 +25580,15 @@ def _run_translate_preflight(args):
                   f"{budget['max_total_attempts_per_run']} total attempts, "
                   f"{budget['retry_headroom']} spare attempts, {budget['max_elapsed_seconds']} seconds, "
                   f"{budget['max_in_flight']} concurrent requests")
+            glossary = payload['glossary']
+            print(f"  Glossary: {glossary['matched']} matched, {glossary['included']} included, "
+                  f"{glossary['estimated_units']} estimated units total "
+                  f"({glossary['budget_per_request']} per request), "
+                  f"{glossary['truncated_by_budget']} over glossary budget, "
+                  f"{glossary['truncated_by_input']} over input window, "
+                  f"{glossary['cross_passage_rows_evicted']} cross-passage rows displaced")
+            if glossary['omitted_terms']:
+                print('  Omitted glossary terms: ' + ', '.join(glossary['omitted_terms']))
         for line in preflight_display.format_preflight_summary_lines(payload):
             print(f'  {line}')
         for risk in risks:

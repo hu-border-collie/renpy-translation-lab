@@ -180,6 +180,7 @@ class MvProjectSetupRequiredError(ValueError):
 
 
 DEFAULT_SUGARCUBE_REQUEST_GROUPING = "file_order"
+DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET = 512
 SUGARCUBE_REQUEST_GROUPINGS = (DEFAULT_SUGARCUBE_REQUEST_GROUPING, "scene")
 SUGARCUBE_RUN_BUDGET_MAX = 2**31 - 1  # QSpinBox's largest representable value.
 
@@ -194,6 +195,7 @@ class SugarCubeProjectConfig:
     max_total_attempts_per_run: int | None = None
     max_elapsed_seconds: int | None = None
     max_in_flight: int | None = None
+    glossary_input_budget: int = DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET
 
 
 def read_sugarcube_project_config(
@@ -234,7 +236,14 @@ def read_sugarcube_project_config(
             if type(value) is not int or not 1 <= value <= SUGARCUBE_RUN_BUDGET_MAX:
                 raise ValueError(f"sugarcube.{name} must be an integer from 1 to {SUGARCUBE_RUN_BUDGET_MAX}.")
             budget[name] = value
-    return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping, **budget)
+    glossary_budget = section.get("glossary_input_budget", DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET)
+    if type(glossary_budget) is not int or not 0 <= glossary_budget <= SUGARCUBE_RUN_BUDGET_MAX:
+        raise ValueError(
+            f"sugarcube.glossary_input_budget must be an integer from 0 to {SUGARCUBE_RUN_BUDGET_MAX}."
+        )
+    return SugarCubeProjectConfig(
+        root, source, output, tuple(ids), grouping, glossary_input_budget=glossary_budget, **budget,
+    )
 
 
 def _path(value: Any, base: Path, label: str) -> Path:
