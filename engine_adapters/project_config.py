@@ -193,6 +193,7 @@ class SugarCubeProjectConfig:
     request_grouping: str = DEFAULT_SUGARCUBE_REQUEST_GROUPING
     max_total_attempts_per_run: int | None = None
     max_elapsed_seconds: int | None = None
+    max_in_flight: int | None = None
 
 
 def read_sugarcube_project_config(
@@ -227,7 +228,7 @@ def read_sugarcube_project_config(
     if not isinstance(grouping, str) or grouping not in SUGARCUBE_REQUEST_GROUPINGS:
         raise ValueError("sugarcube.request_grouping must be file_order or scene.")
     budget = {}
-    for name in ("max_total_attempts_per_run", "max_elapsed_seconds"):
+    for name in ("max_total_attempts_per_run", "max_elapsed_seconds", "max_in_flight"):
         if name in section:
             value = section[name]
             if type(value) is not int or not 1 <= value <= SUGARCUBE_RUN_BUDGET_MAX:

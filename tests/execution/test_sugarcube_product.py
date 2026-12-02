@@ -7,6 +7,7 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import unittest
 from unittest import mock
 
@@ -98,7 +99,8 @@ class SugarCubeProductTests(unittest.TestCase):
         _, default = self.cli('translate-preflight', '--strategy', 'sync')
         self.assertEqual(default['result']['run_budget']['max_total_attempts_per_run'], 100)
         self.assertEqual(default['result']['run_budget']['max_elapsed_seconds'], 3600)
-        self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=1)
+        self.assertEqual(default['result']['run_budget']['max_in_flight'], 1)
+        self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=1, max_in_flight=3)
         self.save_config()
         _, preflight = self.cli('translate-preflight', '--strategy', 'sync')
         self.assertEqual(preflight['status'], 'blocked', preflight)
@@ -106,6 +108,7 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(budget['initial_requests'], 2)
         self.assertEqual(budget['retry_headroom'], 0)
         self.assertEqual(budget['recommended_minimum_attempts'], 3)
+        self.assertEqual(budget['max_in_flight'], 3)
         risk = next(row for row in preflight['result']['risks'] if row['code'] == 'SUGARCUBE_RUN_ATTEMPT_LIMIT')
         self.assertIn('sugarcube.max_total_attempts_per_run 至少设为 3', risk['message'])
         _, started = self.cli('sync-start')
@@ -150,7 +153,7 @@ class SugarCubeProductTests(unittest.TestCase):
         _, checked = self.cli('check', run_id)
         self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'deny', checked)
 
-        self.config['sugarcube']['max_total_attempts_per_run'] = 4
+        self.config['sugarcube'].update(max_total_attempts_per_run=4, max_in_flight=3)
         self.save_config()
         self.model.reset_mock()
         self.model.side_effect = self.respond
@@ -158,7 +161,9 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(derived['status'], 'completed', derived)
         new_id = derived['result']['run_id']
         new_store = SyncRunStore(self.root / 'logs/sync_runs', new_id)
-        self.assertEqual(json.loads(new_store.get_run()['policy_json'])['max_total_attempts_per_run'], 4)
+        policy = json.loads(new_store.get_run()['policy_json'])
+        self.assertEqual((policy['max_total_attempts_per_run'], policy['max_in_flight']), (4, 3))
+        self.assertEqual(json.loads(store.get_run()['policy_json'])['max_in_flight'], 1)
         self.model.assert_called_once()
         prompt = json.loads(self.model.call_args.args[0]['contents'])
         self.assertTrue(accepted.isdisjoint(prompt['expected_ids']))
@@ -209,6 +214,8 @@ class SugarCubeProductTests(unittest.TestCase):
         for key, invalid in (
             ('max_total_attempts_per_run', 0), ('max_total_attempts_per_run', True),
             ('max_elapsed_seconds', '7200'), ('max_elapsed_seconds', 1.5),
+            ('max_in_flight', 0), ('max_in_flight', -1), ('max_in_flight', True),
+            ('max_in_flight', '3'), ('max_in_flight', 1.5), ('max_in_flight', None),
         ):
             with self.subTest(key=key, invalid=invalid):
                 self.config['sugarcube'][key] = invalid
@@ -354,7 +361,7 @@ class SugarCubeProductTests(unittest.TestCase):
             'routes': {},
         }
         self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=2,
-                                        max_elapsed_seconds=7200)
+                                        max_elapsed_seconds=7200, max_in_flight=2)
         self.save_config()
         marker = self.root / 'run_id.json'
         marker.write_text('{}', encoding='utf-8')
@@ -365,14 +372,22 @@ class SugarCubeProductTests(unittest.TestCase):
         plan = SyncRunStore(self.root / 'logs/sync_runs', run).get_plan(verify_hash=True)
         self.assertEqual(plan['plan']['context_policy']['request_grouping'], 'scene')
         del self.config['sugarcube']['request_grouping']
-        self.config['sugarcube'].update(max_total_attempts_per_run=1, max_elapsed_seconds=1)
+        self.config['sugarcube'].update(max_total_attempts_per_run=1, max_elapsed_seconds=1, max_in_flight=1)
         self.save_config()
+        overlap = Barrier(2, timeout=10)
+
+        def respond_concurrently(payload, *_args, **_kwargs):
+            overlap.wait()
+            return self.respond(payload)
+
+        self.model.side_effect = respond_concurrently
         with mock.patch('execution.sugarcube_sync.build_sugarcube_request_preview') as replan:
             _, resumed = self.cli('sync-resume', run)
         replan.assert_not_called()
         self.assertEqual(resumed['status'], 'completed', resumed)
         policy = json.loads(SyncRunStore(self.root / 'logs/sync_runs', run).get_run()['policy_json'])
         self.assertEqual((policy['max_total_attempts_per_run'], policy['max_elapsed_seconds']), (2, 7200))
+        self.assertEqual(policy['max_in_flight'], 2)
         self.assertEqual(self.model.call_count, 2)
         self.check(run)
 

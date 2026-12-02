@@ -12698,6 +12698,8 @@ class MainWindow(QMainWindow):
             "initial_requests", "max_total_attempts_per_run", "retry_headroom", "max_elapsed_seconds",
         } <= run_budget.keys():
             budget_line = copy["run_budget"].format_map(run_budget)
+            if "max_in_flight" in run_budget:
+                budget_line += copy["run_concurrency"].format_map(run_budget)
         return copy["body"].format(
             model=profile.get("model") or "(unknown)",
             profile=profile.get("id") or "",
