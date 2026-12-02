@@ -146,6 +146,7 @@ from gui_qt.reports.quality_findings_report import (
 from gui_qt.reports.check_report import (
     WritebackSummary,
     build_recheck_cli_args,
+    build_writeback_info_bar_state,
     idle_writeback_summary,
     idle_writeback_summary_for_work_mode,
     recheck_writeback_ready,
@@ -546,6 +547,7 @@ from gui_qt.widgets.widget_helpers import (
 from gui_qt.widgets.wizard_timeline import WizardTimeline
 from gui_qt.widgets.log_highlighter import LogHighlighter
 from gui_qt.appearance.status_icons import StatusBadge
+from gui_qt.widgets.info_bar import InfoBar
 from gui_qt.widgets.shell_nav_delegate import ShellNavItemDelegate
 from gui_qt.widgets.toast_widget import ToastNotification
 
@@ -2816,6 +2818,12 @@ class MainWindow(QMainWindow):
         writeback_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.writeback_status_label = StatusBadge("writeback_status_label")
         writeback_layout.addWidget(self.writeback_status_label)
+        self.writeback_info_bar = InfoBar("", parent=writeback_tab)
+        self.writeback_info_bar.setObjectName("writeback_info_bar")
+        self.writeback_info_bar.setVisible(False)
+        self.writeback_info_bar.action_clicked.connect(self._on_writeback_info_bar_action)
+        self._writeback_info_bar_action_kind = ""
+        writeback_layout.addWidget(self.writeback_info_bar)
         writeback_scroll = QScrollArea()
         writeback_scroll.setObjectName("writeback_summary_scroll")
         writeback_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -14811,6 +14819,58 @@ class MainWindow(QMainWindow):
     def _current_writeback_summary(self) -> WritebackSummary:
         return getattr(self, "_writeback_summary", idle_writeback_summary())
 
+    def _on_writeback_info_bar_action(self) -> None:
+        if getattr(self, "kill_btn", None) is not None and self.kill_btn.isEnabled():
+            return
+        action_kind = getattr(self, "_writeback_info_bar_action_kind", "")
+        if action_kind == "open_check_issues":
+            self._open_check_issues()
+        elif action_kind == "recheck":
+            self._on_recheck_writeback()
+
+    def _update_writeback_info_bar(
+        self,
+        summary: WritebackSummary,
+        *,
+        running: bool,
+    ) -> None:
+        info_bar = getattr(self, "writeback_info_bar", None)
+        if info_bar is None:
+            return
+        manifest = None
+        state = getattr(self, "state", None)
+        if summary.manifest_path and state is not None:
+            try:
+                manifest = state.load_manifest_file(summary.manifest_path)
+            except (OSError, ValueError):
+                manifest = None
+        bar_state = build_writeback_info_bar_state(summary, manifest=manifest)
+        if not bar_state.visible:
+            self._writeback_info_bar_action_kind = ""
+            info_bar.setVisible(False)
+            return
+
+        self._writeback_info_bar_action_kind = bar_state.action_kind
+        action_enabled = False
+        show_action = False
+        if bar_state.action_kind == "open_check_issues":
+            issues_btn = getattr(self, "check_issues_btn", None)
+            action_enabled = bool(issues_btn is not None and issues_btn.isEnabled()) and not running
+            show_action = bool(bar_state.action_label) and action_enabled
+        elif bar_state.action_kind == "recheck":
+            recheck_btn = getattr(self, "recheck_btn", None)
+            action_enabled = bool(recheck_btn is not None and recheck_btn.isEnabled()) and not running
+            show_action = bool(bar_state.action_label) and action_enabled
+
+        info_bar.set_content(
+            bar_state.message,
+            title=bar_state.title,
+            tone=bar_state.tone,
+            action_text=bar_state.action_label if show_action else "",
+            action_enabled=action_enabled,
+        )
+        info_bar.setVisible(True)
+
     def _set_writeback_summary(self, summary: WritebackSummary) -> None:
         self._writeback_summary = summary
         self._writeback_manifest_path = summary.manifest_path
@@ -14828,6 +14888,10 @@ class MainWindow(QMainWindow):
             self.writeback_facts_label.setText("\n".join(summary.facts))
             self._set_details_label(self.writeback_details_label, summary.findings)
         self._update_writeback_action_buttons(
+            summary,
+            running=self.kill_btn.isEnabled(),
+        )
+        self._update_writeback_info_bar(
             summary,
             running=self.kill_btn.isEnabled(),
         )

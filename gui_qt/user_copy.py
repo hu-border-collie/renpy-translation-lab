@@ -2610,3 +2610,36 @@ PROGRESS_DISPLAY_COPY = {
     "batch_remote_waiting_detail": "正在等待远端批量任务完成",
     "batch_remote_waiting_next": "稍后刷新云端状态",
 }
+
+TASK_NOTICE_COPY = {
+    "sync_translation_persistence": (
+        "同步任务在本地自动保存进度：关闭或停止本机进程不会丢失进度，"
+        "可用「继续 / 查看最新任务」恢复；只有「取消任务」才会停止后续调度。"
+        "生成预览阶段不会修改项目脚本，检查通过并确认后才写回。"
+    ),
+}
+
+INFO_BAR_COPY = {
+    "close_accessible_name": "关闭提示",
+    "close_tooltip": "关闭提示",
+}
+
+WRITEBACK_INFO_BAR_COPY = {
+    "allow_title": "检查通过，可以写回",
+    "allow_body": "最近一次检查满足写回条件；写回前请确认已备份项目。",
+    "allow_with_warnings_title": "检查通过，但存在质量报警",
+    "allow_with_warnings_body": (
+        "发现 {count} 条译文质量报警。质量报警默认不阻止写回，"
+        "可先查看报警详情或直接写回。"
+    ),
+    "allow_with_warnings_body_unknown": (
+        "最近一次检查存在需要人工关注的质量报警。质量报警默认不阻止写回，"
+        "可先查看报警详情或直接写回。"
+    ),
+    "view_quality_action": "查看质量报警",
+    "stale_title": "检查结果已过期，需重新检查",
+    "quality_blocker_title": "质量规则阻断写回",
+    "blocked_title": "当前不能写回",
+    "recheck_prompt": "请处理原因后点击「重新检查」。",
+    "recheck_action": "重新检查",
+}

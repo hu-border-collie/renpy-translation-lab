@@ -1,7 +1,8 @@
-"""浮动提示通知组件。
+"""Fluent 2 flyout toast notification widget.
 
-提供简短的成功/警告/错误消息，自动消失。
-支持从底部滑入动画和淡出动画。
+Provides compact success/warning/error flyout cards that slide in from the
+bottom edge of a parent widget, cast a soft elevation shadow, and fade out
+automatically.
 """
 
 from __future__ import annotations
@@ -17,21 +18,27 @@ from PySide6.QtCore import (
     QTimer,
     Qt,
 )
-from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
-    QGraphicsOpacityEffect,
+    QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QSizePolicy,
     QWidget,
 )
 
-from gui_qt.appearance.theme import current_effective_theme, current_theme_tokens
+from gui_qt.appearance.theme import (
+    current_effective_theme,
+    current_theme_tokens,
+    qcolor_from_token,
+)
 from gui_qt.appearance.theme_helpers import THEME_DARK
+from gui_qt.widgets.info_bar import GlyphBadgeLabel
 
 
 class ToastStyle(Enum):
-    """提示通知的样式类型。"""
+    """Notification severity styles."""
 
     SUCCESS = auto()
     WARNING = auto()
@@ -39,13 +46,19 @@ class ToastStyle(Enum):
 
 
 # ---------------------------------------------------------------------------
-# 样式常量
+# Style tokens & glyph mappings
 # ---------------------------------------------------------------------------
 
-_BACKGROUND_TOKEN_KEYS: dict[ToastStyle, str] = {
+_ICON_TOKEN_KEYS: dict[ToastStyle, str] = {
     ToastStyle.SUCCESS: "toast_success_bg",
     ToastStyle.WARNING: "toast_warning_bg",
     ToastStyle.ERROR: "toast_error_bg",
+}
+
+_STYLE_PROPERTY_NAMES: dict[ToastStyle, str] = {
+    ToastStyle.SUCCESS: "success",
+    ToastStyle.WARNING: "warning",
+    ToastStyle.ERROR: "error",
 }
 
 _ICON_TEXT: dict[ToastStyle, str] = {
@@ -59,20 +72,39 @@ _LEADING_STATUS_GLYPHS = re.compile(
     r"^\s*(?:(?:✓|✔|✕|✖|❌|⚠️?|✘)\s*)+",
 )
 
-_SLIDE_OFFSET_PX = 20
-_FADE_DURATION_MS = 350
-_SLIDE_DURATION_MS = 250
-_CORNER_RADIUS = 12
+_SLIDE_OFFSET_PX = 16
+_FADE_DURATION_MS = 280
+_SLIDE_DURATION_MS = 220
+_CORNER_RADIUS = 8
+_SHADOW_BLUR_RADIUS = 20
+_SHADOW_OFFSET_Y = 4
+
+
+class _ToastCard(QFrame):
+    """Antialiased Fluent 2 card surface with 8px radius and 1px hairline border."""
+
+    def __init__(self, owner: ToastNotification) -> None:
+        super().__init__(owner)
+        self._owner = owner
+        self.setObjectName("toast_card")
+
+    def paintEvent(self, event) -> None:  # noqa: N802 — Qt override
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(rect, _CORNER_RADIUS, _CORNER_RADIUS)
+        painter.fillPath(path, self._owner._bg_color)
+        painter.strokePath(path, QPen(self._owner._border_color, 1))
+        painter.end()
 
 
 class ToastNotification(QWidget):
-    """浮动提示通知，在父组件底部居中显示后自动消失。
-
-    使用类方法 :meth:`show_toast` 创建并显示通知。
-    """
+    """Fluent 2 floating flyout toast positioned at parent bottom center."""
 
     # ------------------------------------------------------------------
-    # 公共类方法
+    # Public API
     # ------------------------------------------------------------------
 
     @classmethod
@@ -83,24 +115,14 @@ class ToastNotification(QWidget):
         style: ToastStyle = ToastStyle.SUCCESS,
         duration_ms: int = 2500,
     ) -> ToastNotification:
-        """创建并显示一个浮动提示通知。
-
-        Args:
-            parent: 父组件，通知将相对于此组件定位。
-            message: 要显示的消息文本（不必再写 ✓/⚠ 等图标）。
-            style: 通知样式（成功/警告/错误）。
-            duration_ms: 通知显示时长（毫秒），之后自动淡出。
-
-        Returns:
-            创建的 ToastNotification 实例。
-        """
+        """Create and show a floating flyout toast notification."""
         toast = cls(parent, message, style, duration_ms)
         toast.show()
         toast._start_animations()
         return toast
 
     # ------------------------------------------------------------------
-    # 初始化
+    # Initialization
     # ------------------------------------------------------------------
 
     def __init__(
@@ -115,9 +137,12 @@ class ToastNotification(QWidget):
         self._duration_ms = duration_ms
         self._is_dark = False
         self._bg_color = QColor()
-        self.refresh_theme()
+        self._border_color = QColor()
+        self._icon_color = QColor()
+        self._fg_color = QColor()
+        self._semantic_fg_color = QColor()
+        self._shadow_color = QColor()
 
-        # Frameless floating tip; translucent so rounded corners are not a hard box.
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.Tool
@@ -128,10 +153,17 @@ class ToastNotification(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
+        self._card = _ToastCard(self)
+        self._shadow_effect = QGraphicsDropShadowEffect(self._card)
+        self._shadow_effect.setBlurRadius(_SHADOW_BLUR_RADIUS)
+        self._shadow_effect.setOffset(0, _SHADOW_OFFSET_Y)
+        self._card.setGraphicsEffect(self._shadow_effect)
+
         self._setup_ui(message)
+        self.refresh_theme()
 
     # ------------------------------------------------------------------
-    # UI 构建
+    # UI Construction
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -141,87 +173,85 @@ class ToastNotification(QWidget):
         return text
 
     def _setup_ui(self, message: str) -> None:
-        """构建通知的内部布局。"""
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 10, 18, 10)
-        layout.setSpacing(8)
+        """Build the outer shadow-padded container and inner flyout card."""
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(12, 8, 12, 14)
+        outer.setSpacing(0)
+        outer.addWidget(self._card)
 
-        icon_label = QLabel(_ICON_TEXT[self._style])
-        icon_label.setObjectName("toast_icon")
-        icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(icon_label)
+        layout = QHBoxLayout(self._card)
+        layout.setContentsMargins(14, 10, 16, 10)
+        layout.setSpacing(10)
 
-        msg_label = QLabel(self._normalize_message(message))
-        msg_label.setObjectName("toast_message")
-        msg_label.setWordWrap(True)
-        msg_label.setMaximumWidth(340)
-        msg_label.setSizePolicy(
+        self._icon_label = GlyphBadgeLabel(_ICON_TEXT[self._style])
+        self._icon_label.setObjectName("toast_icon")
+        self._icon_label.setProperty("toastStyle", _STYLE_PROPERTY_NAMES[self._style])
+        self._icon_label.setFixedSize(20, 20)
+        self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self._icon_label, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._msg_label = QLabel(self._normalize_message(message))
+        self._msg_label.setObjectName("toast_message")
+        self._msg_label.setWordWrap(True)
+        self._msg_label.setMaximumWidth(340)
+        self._msg_label.setSizePolicy(
             QSizePolicy.Policy.Preferred,
             QSizePolicy.Policy.Minimum,
         )
-        layout.addWidget(msg_label)
+        layout.addWidget(self._msg_label, 1)
 
         self.adjustSize()
-        # Keep short toasts compact; wrap longer messages within the width cap.
-        width = min(max(self.sizeHint().width(), 160), 420)
+        width = min(max(self.sizeHint().width(), 184), 444)
         self.setFixedWidth(width)
         self.adjustSize()
 
-    def paintEvent(self, event) -> None:  # noqa: N802 — Qt override
-        """Paint a rounded pill; avoids the hard rectangular ToolTip chrome on Windows."""
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        path = QPainterPath()
-        path.addRoundedRect(
-            QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
-            _CORNER_RADIUS,
-            _CORNER_RADIUS,
-        )
-        painter.fillPath(path, self._bg_color)
-        painter.end()
-
     # ------------------------------------------------------------------
-    # 主题刷新
+    # Theme refresh
     # ------------------------------------------------------------------
 
     def refresh_theme(self) -> None:
-        """Refresh the toast background colour from the active theme tokens."""
+        """Refresh card fill, hairline border, tinted icon, and elevation shadow."""
         self._is_dark = current_effective_theme(self) == THEME_DARK
         tokens = current_theme_tokens(self)
-        self._bg_color = QColor(tokens[_BACKGROUND_TOKEN_KEYS[self._style]])
+        self._bg_color = QColor(tokens["toast_surface_bg"])
+        self._border_color = QColor(tokens["toast_border"])
+        self._icon_color = QColor(tokens[_ICON_TOKEN_KEYS[self._style]])
+        self._fg_color = QColor(tokens["toast_fg"])
+        self._semantic_fg_color = QColor(tokens["fg_on_semantic"])
+        self._shadow_color = qcolor_from_token(tokens["toast_shadow"])
+
+        self._shadow_effect.setColor(self._shadow_color)
+
+        msg_palette = self._msg_label.palette()
+        msg_palette.setColor(QPalette.ColorRole.WindowText, self._fg_color)
+        self._msg_label.setPalette(msg_palette)
+
+        self._card.update()
         self.update()
 
     # ------------------------------------------------------------------
-    # 定位
+    # Positioning & animations
     # ------------------------------------------------------------------
 
     def _position_at_bottom_center(self) -> QPoint:
-        """计算通知在父组件底部居中的位置。"""
+        """Position the flyout above the bottom center of the parent widget."""
         parent = self.parentWidget()
         if parent is None:
             return QPoint(0, 0)
 
         parent_rect = parent.rect()
         x = parent_rect.center().x() - self.width() // 2
-        y = parent_rect.bottom() - self.height() - 30  # 距底部 30px
-        # 将父组件坐标映射到全局坐标
+        y = parent_rect.bottom() - self.height() - 24
         return parent.mapToGlobal(QPoint(x, y))
 
-    # ------------------------------------------------------------------
-    # 动画
-    # ------------------------------------------------------------------
-
     def _start_animations(self) -> None:
-        """启动滑入动画，并设置延迟淡出。"""
-        # 最终位置
+        """Start slide-up entrance and schedule auto-dismiss fade-out."""
         final_pos = self._position_at_bottom_center()
-        # 起始位置：向下偏移
         start_pos = QPoint(final_pos.x(), final_pos.y() + _SLIDE_OFFSET_PX)
 
+        self.setWindowOpacity(1.0)
         self.move(start_pos)
 
-        # 滑入动画
         self._slide_anim = QPropertyAnimation(self, b"pos", self)
         self._slide_anim.setStartValue(start_pos)
         self._slide_anim.setEndValue(final_pos)
@@ -229,7 +259,6 @@ class ToastNotification(QWidget):
         self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._slide_anim.start()
 
-        # 延迟后开始淡出
         self._dismiss_timer = QTimer(self)
         self._dismiss_timer.setSingleShot(True)
         self._dismiss_timer.setInterval(self._duration_ms)
@@ -237,14 +266,8 @@ class ToastNotification(QWidget):
         self._dismiss_timer.start()
 
     def _start_fade_out(self) -> None:
-        """开始淡出动画，完成后销毁自身。"""
-        # 透明度效果
-        self._opacity_effect = QGraphicsOpacityEffect(self)
-        self._opacity_effect.setOpacity(1.0)
-        self.setGraphicsEffect(self._opacity_effect)
-
-        # 淡出动画
-        self._fade_anim = QPropertyAnimation(self._opacity_effect, b"opacity", self)
+        """Fade window opacity out cleanly without displacing card drop shadow."""
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade_anim.setStartValue(1.0)
         self._fade_anim.setEndValue(0.0)
         self._fade_anim.setDuration(_FADE_DURATION_MS)
@@ -253,6 +276,6 @@ class ToastNotification(QWidget):
         self._fade_anim.start()
 
     def _on_fade_finished(self) -> None:
-        """淡出完成后关闭并销毁。"""
+        """Close and delete once fade-out completes."""
         self.close()
         self.deleteLater()

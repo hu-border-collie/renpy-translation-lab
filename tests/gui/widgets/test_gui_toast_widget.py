@@ -1,8 +1,15 @@
 import unittest
 
 try:
+    from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QWidget
+
+    from gui_qt.appearance.theme_helpers import THEME_DARK, THEME_LIGHT
+    from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
     from gui_qt.widgets.toast_widget import ToastNotification, ToastStyle
 except ImportError as exc:
+    QApplication = None  # type: ignore[assignment,misc]
+    QGraphicsDropShadowEffect = None  # type: ignore[assignment,misc]
+    QWidget = None  # type: ignore[assignment,misc]
     ToastNotification = None  # type: ignore[assignment]
     ToastStyle = None  # type: ignore[assignment]
     IMPORT_ERROR = exc
@@ -66,6 +73,54 @@ class ToastWidgetTests(unittest.TestCase):
         for style in ToastStyle:
             self.assertIn(style, mod._ICON_TEXT)
             self.assertTrue(mod._ICON_TEXT[style])
+
+    def test_fluent_flyout_card_uses_drop_shadow_border_and_theme_tokens(self):
+        app = QApplication.instance() or QApplication([])
+        parent = QWidget()
+        parent.resize(480, 320)
+        parent._theme_preference = THEME_LIGHT  # type: ignore[attr-defined]
+        toast = ToastNotification.show_toast(
+            parent,
+            "✓ 保存完成",
+            ToastStyle.WARNING,
+            duration_ms=50,
+        )
+        try:
+            self.assertIsInstance(
+                toast._card.graphicsEffect(),
+                QGraphicsDropShadowEffect,
+            )
+            self.assertEqual(toast._card.objectName(), "toast_card")
+            self.assertEqual(
+                toast._bg_color.name(),
+                LIGHT_TOKENS["toast_surface_bg"].lower(),
+            )
+            self.assertEqual(
+                toast._border_color.name(),
+                LIGHT_TOKENS["toast_border"].lower(),
+            )
+            self.assertEqual(
+                toast._icon_color.name(),
+                LIGHT_TOKENS["toast_warning_bg"].lower(),
+            )
+            self.assertEqual(toast._icon_label.property("toastStyle"), "warning")
+            self.assertEqual(toast._msg_label.text(), "保存完成")
+
+            parent._theme_preference = THEME_DARK  # type: ignore[attr-defined]
+            toast.refresh_theme()
+            self.assertEqual(
+                toast._bg_color.name(),
+                DARK_TOKENS["toast_surface_bg"].lower(),
+            )
+            self.assertEqual(
+                toast._border_color.name(),
+                DARK_TOKENS["toast_border"].lower(),
+            )
+            app.processEvents()
+        finally:
+            toast.close()
+            parent.deleteLater()
+            app.processEvents()
 
 
 if __name__ == "__main__":

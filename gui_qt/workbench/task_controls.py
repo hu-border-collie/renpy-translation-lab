@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.appearance.status_icons import StatusBadge
 
+from gui_qt.widgets.info_bar import InfoBar
 from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
 from gui_qt.widgets.responsive_layout import FlowButtonBar
 
@@ -277,12 +278,23 @@ class TaskPageLayout:
         self.root.setSpacing(spacing)
         self.root.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
-    def add_notice(self, text: str, *, tone: str = "warning") -> QLabel:
-        notice = QLabel(text)
+    def add_notice(
+        self,
+        text: str,
+        *,
+        tone: str = "warning",
+        title: str = "",
+        closable: bool = False,
+    ) -> InfoBar:
+        notice = InfoBar(
+            text,
+            title=title,
+            tone=tone,
+            closable=closable,
+            parent=self.page,
+        )
         notice.setObjectName("task_page_notice")
-        notice.setProperty("tone", tone)
-        notice.setWordWrap(True)
-        notice.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        notice.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.root.addWidget(notice)
         return notice
 
