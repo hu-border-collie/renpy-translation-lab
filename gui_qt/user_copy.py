@@ -1825,6 +1825,9 @@ TRANSLATION_TARGET_COPY = {
 # Cost / coverage / quality lines are filled by preflight_display so CLI and
 # GUI share one unknown / stale renderer.
 TRANSLATION_PREFLIGHT_COPY = {
+    "sugarcube_batch_title": "SugarCube Batch 离线预检",
+    "offline_batch": "离线包共 {request_count} 个请求，{part_count} 包，{jsonl_bytes} 字节。\n",
+    "offline_batch_part": "{file}：{request_count} 请求，{jsonl_bytes} 字节，预计排队 {estimated_enqueued_tokens} token。\n",
     "title": "开始前确认",
     "blocked_title": "预检未通过",
     "command_label": "翻译预检",
@@ -1917,6 +1920,13 @@ SUGARCUBE_PROJECT_COPY = {
     "glossary_budget_description": "按输入估算单位限制命中的术语。默认 512，设为 0 时关闭注入。",
     "macro_budget_label": "SugarCube 每批宏设定预算",
     "macro_budget_description": "默认 512 个输入估算单位，设为 0 时关闭注入。装不下时跳过整段并在预检提示。",
+    "batch_max_requests_label": "SugarCube Batch 每包请求数",
+    "batch_max_requests_description": "离线分包的请求数上限。默认 600。",
+    "batch_token_limit_label": "SugarCube Batch 每包排队 token",
+    "batch_token_limit_description": "离线分包的估算上限。默认 10,000,000；实际配额以项目为准。",
+    "batch_preflight_command": "SugarCube Batch 离线预检",
+    "batch_build_command": "生成 SugarCube Batch 本地包",
+    "batch_verify_command": "验证 SugarCube Batch 本地包",
     "preflight_command": "SugarCube 启动预检（含运行预算、术语与宏设定）",
     "resume_command": "续跑 SugarCube 同步任务",
     "derive_command": "复用已有译文并派生 SugarCube 任务",

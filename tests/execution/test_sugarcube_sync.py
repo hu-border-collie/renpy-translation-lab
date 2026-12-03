@@ -199,6 +199,16 @@ class SugarCubeSyncTests(unittest.TestCase):
         self.assertEqual(stats["estimated_units"], 0)
         self.assertEqual(stats["cross_passage_rows_evicted"], 0)
 
+    def test_offline_batch_queue_limit_splits_without_reordering_or_rebuilding_requests(self):
+        from execution.sugarcube_batch_offline import _Row, _split
+
+        rows = [_Row(str(i), [str(i)], b"frozen\n", tokens, 4096)
+                for i, tokens in enumerate((6, 4, 5, 5, 1))]
+        self.assertEqual(list(_split(rows, 9, 10)), [rows[:2], rows[2:4], rows[4:]])
+        self.assertEqual(list(_split(rows, 2, 100)), [rows[:2], rows[2:4], rows[4:]])
+        with self.assertRaisesRegex(ValueError, "single-package limit"):
+            list(_split(rows, 9, 5))
+
     def test_partial_settlement_resumes_from_frozen_context_and_renders(self):
         sync = self.fixture("short_event.html")
         plan = self.plan(sync)

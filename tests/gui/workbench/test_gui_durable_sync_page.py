@@ -373,6 +373,11 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                               "budget_per_request": 512, "included_requests": 0, "estimated_units": 0},
             "priority_context": {"estimated_units": 179, "cross_passage_rows_evicted": 1,
                                  "same_passage_rows_evicted": 2},
+            "offline_batch": {
+                "request_count": 21, "part_count": 2, "jsonl_bytes": 733000,
+                "parts": [{"file": "part-0001.jsonl", "request_count": 20, "jsonl_bytes": 630000,
+                           "estimated_enqueued_tokens": 260000}],
+            },
             "risks": [{"code": "SUGARCUBE_RUN_ATTEMPT_LIMIT", "severity": "error", "message": advice}],
         }
         facts = self.window._format_translation_preflight_facts(payload)
@@ -384,9 +389,21 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.assertIn("超出宏设定预算，整段跳过", facts)
         self.assertIn("600 / 上限 512", facts)
         self.assertIn("让出跨页行 1 条、同页行 2 条", facts)
+        self.assertIn("21 个请求，2 包，733000 字节", facts)
+        self.assertIn("预计排队 260000 token", facts)
         self.assertIn(advice, facts)
         del budget["max_in_flight"]
         self.assertIn("时限 3600 秒", self.window._format_translation_preflight_facts(payload))
+
+    def test_sugarcube_batch_button_starts_only_offline_preflight(self) -> None:
+        with (
+            mock.patch.object(self.window, "_active_project_engine", return_value="sugarcube"),
+            mock.patch.object(self.window, "_start_cli_command", return_value=True) as start,
+        ):
+            self.window._start_sugarcube_batch_preflight()
+        self.assertTrue(self.window._pending_translation_start["offline_batch"])
+        self.assertEqual(start.call_args.args[0], "translate_preflight")
+        self.assertEqual(start.call_args.args[2][:3], ["translate-preflight", "--strategy", "gemini_batch"])
 
     def test_preflight_facts_missing_summary_keys_do_not_crash(self) -> None:
         payload = {

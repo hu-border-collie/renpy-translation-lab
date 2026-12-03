@@ -164,6 +164,7 @@ DURABLE_SYNC_COMMANDS = frozenset(
     {'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-derive'}
 )
 TRANSLATE_PREFLIGHT_COMMAND = 'translate-preflight'
+SUGARCUBE_OFFLINE_BATCH_COMMANDS = frozenset({'sugarcube-batch-build', 'sugarcube-batch-verify'})
 PROFILE_COMMANDS = frozenset(
     {
         'profiles-show',
@@ -246,6 +247,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         *COVERAGE_COMMANDS,
         *REVIEW_INDEX_COMMANDS,
         TRANSLATE_PREFLIGHT_COMMAND,
+        *SUGARCUBE_OFFLINE_BATCH_COMMANDS,
     }
 )
 EXPLICIT_TARGET_COMMANDS = frozenset(
@@ -2434,6 +2436,13 @@ def load_manifest(target=None):
             },
         )
     manifest['_manifest_path'] = manifest_path
+    if manifest.get('kind') == 'sugarcube_gemini_batch_offline':
+        raise cli_contract.MachineContractError(
+            'This SugarCube package is offline-only. Use sugarcube-batch-verify.',
+            code_name='SUGARCUBE_BATCH_OFFLINE_ONLY',
+            suggested_action='verify_offline_sugarcube_package',
+            semantic_exit_code=cli_contract.EXIT_BLOCKED,
+        )
     manifest['_package_dir'] = os.path.dirname(manifest_path)
     manifest['_translation_plan_compatibility'] = (
         translation_plan_compatibility_diagnostic(manifest)
@@ -22448,7 +22457,7 @@ def build_arg_parser():
         'coverage, existing quality summary, context sources and risks '
         'without any provider or embedding call. Unknown cost is not shown '
         'as zero; stale or missing quality reports are not shown as a pass. '
-        'SugarCube also reports run limits plus glossary and macro setting budgets.'
+        'SugarCube also reports glossary and macro budgets, plus Sync limits or offline Batch parts.'
     )
     preflight_parser = subparsers.add_parser(
         'translate-preflight',
@@ -22471,6 +22480,17 @@ def build_arg_parser():
         metavar='PROFILE_ID',
         help='Pin this preflight to one configured ModelProfile.',
     )
+    sugarcube_batch_build = subparsers.add_parser(
+        'sugarcube-batch-build', help='Build local-only SugarCube Gemini Batch files.',
+    )
+    add_machine_output_argument(sugarcube_batch_build)
+    sugarcube_batch_build.add_argument('--output-dir', required=True, help='New package directory.')
+    sugarcube_batch_build.add_argument('--profile', default='', help='Pin the offline Gemini Batch profile.')
+    sugarcube_batch_verify = subparsers.add_parser(
+        'sugarcube-batch-verify', help='Check a local SugarCube Batch package against the current project.',
+    )
+    add_machine_output_argument(sugarcube_batch_verify)
+    sugarcube_batch_verify.add_argument('target', help='Path to the offline package manifest.json.')
 
     keyword_build_parser = subparsers.add_parser(
         'build-keywords',
@@ -24230,10 +24250,11 @@ def _sugarcube_run_budget(request_count, policy):
     return budget, risk
 
 
-def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
+def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batch=False):
     from types import SimpleNamespace
     from engine_adapters.sugarcube_requests import SugarCubeRequestBudget
     from execution.sync_retry_policy import ExecutorPolicy
+    from execution.sync_run_contracts import payload_sha256
     from execution.sync_run_service import build_production_generate_once
     from foundation.config_store import read_json_object
     from foundation.project_asset_paths import resolve_configured_glossary_value, resolve_glossary_path
@@ -24249,7 +24270,8 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
     # SugarCube pins only the Sync translation route. The legacy settings
     # loaders project both Sync and Batch and must read the project defaults.
     with primary_profile_override(None):
-        legacy.load_config(require_api_key=False)
+        if not offline_batch:
+            legacy.load_config(require_api_key=False)
         legacy.load_translator_settings(
             persist_corrected_game_root=False, read_sync_macro_setting_file=False,
         )
@@ -24259,7 +24281,10 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
     if require_provider and snapshot.settings.output_html.exists():
         raise ValueError('SugarCube output already exists; choose a new output before starting a run.')
     with primary_profile_override(override):
-        routing = legacy.freeze_translation_routing_plan()
+        routing = (
+            freeze_runtime_routing_plan(execution=model_profile.ExecutionStrategy.GEMINI_BATCH)
+            if offline_batch else legacy.freeze_translation_routing_plan()
+        )
     route = routing.routes[model_profile.STAGE_TRANSLATION]
     resolved_profile = model_profile.profile_for_route(routing, route)
     if require_provider and resolved_profile.adapter == model_profile.ADAPTER_GEMINI:
@@ -24303,6 +24328,23 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
             macro_setting_input_budget=snapshot.settings.macro_setting_input_budget,
         )
         run_budget, budget_risk = _sugarcube_run_budget(len(plan_build.requests), policy)
+    context = SimpleNamespace(
+        plan_build=plan_build, adapter_snapshot=snapshot,
+        pending_jobs=[snapshot] if snapshot.sync.occurrences else [],
+        routing_plan=routing, run_budget=run_budget, budget_risk=budget_risk,
+        macro_file_status=macro_file_status, macro_warning=macro_warning,
+    )
+    if offline_batch:
+        from execution.sugarcube_batch_offline import build_offline_batch
+
+        if resolved_profile.adapter != model_profile.ADAPTER_GEMINI:
+            raise ValueError('SugarCube offline Batch requires a Gemini profile.')
+        context.offline_batch = build_offline_batch(plan_build, snapshot, {
+            'glossary_sha256': payload_sha256(glossary),
+            'macro_setting_sha256': payload_sha256(macro_setting),
+        })
+        context.run_budget = context.budget_risk = None
+        return None, context
     generate = build_production_generate_once(
         routing, route, request_runtime=sync_request.runtime_dependencies(
             timeout_seconds=SYNC_TIMEOUT_SECONDS, create_client=create_batch_client,
@@ -24316,10 +24358,32 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None):
         baseline_texts=plan_build.baseline_texts if plan_build is not None else None,
         macro_setting=macro_setting, macro_setting_input_budget=snapshot.settings.macro_setting_input_budget,
     )
-    return service, SimpleNamespace(plan_build=plan_build, adapter_snapshot=snapshot,
-                                    pending_jobs=[snapshot] if snapshot.sync.occurrences else [],
-                                    routing_plan=routing, run_budget=run_budget, budget_risk=budget_risk,
-                                    macro_file_status=macro_file_status, macro_warning=macro_warning)
+    return service, context
+
+
+def _run_sugarcube_batch_package(args):
+    from engine_adapters.project_config import read_project_configuration
+    from execution.sugarcube_batch_offline import verify_offline_batch, write_offline_batch
+    from execution.sugarcube_product import build_snapshot
+    from providers.model_routing_reader import primary_profile_override
+
+    if args.command == 'sugarcube-batch-verify':
+        config_file = legacy.TRANSLATOR_CONFIG
+        snapshot = build_snapshot(read_project_configuration(config_file), config_file, require_review=False)
+        manifest = verify_offline_batch(args.target, snapshot)
+        payload = {'status': 'verified', **manifest['totals'], 'part_count': len(manifest['parts'])}
+    else:
+        with primary_profile_override(args.profile):
+            _, context = _prepare_sugarcube_sync(require_provider=False, offline_batch=True)
+        snapshot = context.adapter_snapshot
+        if snapshot.review_error or snapshot.relocation_error:
+            raise ValueError(snapshot.review_error or snapshot.relocation_error)
+        package = context.offline_batch
+        path = write_offline_batch(package, args.output_dir)
+        payload = {'status': 'built', 'manifest_path': str(path), **package.summary()}
+    if args.output != 'json':
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return payload
 
 
 def _durable_sync_production_service(*, require_provider, resume_store=None, query_preparation=None):
@@ -25221,7 +25285,7 @@ def summarize_preflight_quality(
     )
 
 
-def _run_translate_preflight(args):
+def _run_translate_preflight(args, *, sugarcube_batch=False):
     """Scan the project and describe the shared plan without provider calls."""
 
     import os
@@ -25236,27 +25300,26 @@ def _run_translate_preflight(args):
         defaults = dict(defaults) if isinstance(defaults, dict) else {}
         strategy = str(defaults.get('execution_strategy') or '').strip()
     mv_mode = legacy.current_project_engine() == 'rpgmaker_mv'
-    sugarcube_mode = legacy.current_project_engine() == 'sugarcube'
+    sugarcube_mode = sugarcube_batch or legacy.current_project_engine() == 'sugarcube'
     if sugarcube_mode:
-        if getattr(args, 'strategy', '') not in ('', None, 'sync'):
-            raise ValueError('SugarCube preflight supports durable Sync.')
-        strategy = 'sync'
+        strategy = 'gemini_batch' if sugarcube_batch else 'sync'
     strategy = strategy or ('sync' if mv_mode else 'gemini_batch')
     if mv_mode and strategy == 'gemini_batch':
         from execution.mv_batch import require_supported_context
         require_supported_context(story_memory=STORY_MEMORY_ENABLED,
                                   project_analysis=PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF)
 
-    context = _prepare_sugarcube_sync(require_provider=False)[1] if sugarcube_mode else legacy.prepare_sync_translation_execution_context(
-        prepare=False,
-        require_provider=False,
-        persist_corrected_game_root=False,
-        preflight=True,
-    )
+    if sugarcube_mode:
+        context = (_prepare_sugarcube_sync(require_provider=False, offline_batch=True)[1]
+                   if sugarcube_batch else _prepare_sugarcube_sync(require_provider=False)[1])
+    else:
+        context = legacy.prepare_sync_translation_execution_context(
+            prepare=False, require_provider=False, persist_corrected_game_root=False, preflight=True,
+        )
     plan_build = context.plan_build
     plan = plan_build.plan
     routing_plan = context.routing_plan
-    if strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value and (
+    if not sugarcube_mode and strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value and (
         not isinstance(section, dict) or section.get('legacy_entrypoints')
     ):
         # Reuse discovery, but resolve the profile that Batch build uses.
@@ -25265,7 +25328,7 @@ def _run_translate_preflight(args):
         routing_plan = freeze_runtime_routing_plan(
             execution=model_profile.ExecutionStrategy.GEMINI_BATCH,
         )
-    if strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
+    if not sugarcube_mode and strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
         source_identity = plan.source_identity
         if hasattr(source_identity, 'to_dict'):
             source_identity = source_identity.to_dict()
@@ -25301,11 +25364,12 @@ def _run_translate_preflight(args):
             'credential_ref': profile.credential_ref.to_manifest_dict(),
         }
     api_key = ''
-    try:
-        api_key = str(default_credential_loader(provider_entry) or '').strip()
-    except Exception:
-        api_key = ''
-    needs_key = profile.credential_ref.kind != model_profile.CREDENTIAL_KIND_NONE
+    if not sugarcube_batch:
+        try:
+            api_key = str(default_credential_loader(provider_entry) or '').strip()
+        except Exception:
+            api_key = ''
+    needs_key = not sugarcube_batch and profile.credential_ref.kind != model_profile.CREDENTIAL_KIND_NONE
 
     capabilities = routing_plan.capabilities.get(route.profile_id)
     context_budget = getattr(capabilities, 'context_budget_tokens', None)
@@ -25314,38 +25378,39 @@ def _run_translate_preflight(args):
     coverage_summary = summarize_preflight_coverage(
         getattr(context, 'adapter_snapshot', None)
     )
-    request_texts = [
-        str(getattr(request, 'system_instruction', '') or '')
-        + str(getattr(request, 'user_prompt', '') or '')
-        for request in requests
-    ]
-    if strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
-        preflight_max_output_tokens = int(BATCH_MAX_OUTPUT_TOKENS or 0)
+    if sugarcube_batch:
+        from execution.sugarcube_batch_offline import estimate_batch_cost
+
+        cost_summary = estimate_batch_cost(context.offline_batch, profile.model, config)
     else:
+        request_texts = [
+            str(getattr(request, 'system_instruction', '') or '')
+            + str(getattr(request, 'user_prompt', '') or '')
+            for request in requests
+        ]
         preflight_max_output_tokens = int(
-            getattr(legacy, 'MAX_OUTPUT_TOKENS', 0) or 0
+            (BATCH_MAX_OUTPUT_TOKENS if strategy == 'gemini_batch' else getattr(legacy, 'MAX_OUTPUT_TOKENS', 0))
+            or 0
         )
-    if preflight_max_output_tokens <= 0 and requests:
-        first_generation = getattr(requests[0], 'generation_config', None)
-        if isinstance(first_generation, dict):
-            preflight_max_output_tokens = int(
-                first_generation.get('max_output_tokens') or 0
-            )
-    cost_summary = batch_cost_estimate.estimate_requests_cost(
-        profile.model,
-        request_texts=request_texts,
-        max_output_tokens_per_request=preflight_max_output_tokens,
-        pricing_config=batch_cost_estimate.load_pricing_config(config),
-        translator_config=config,
-        strategy=strategy,
-    )
+        if preflight_max_output_tokens <= 0 and requests:
+            first_generation = getattr(requests[0], 'generation_config', None)
+            if isinstance(first_generation, dict):
+                preflight_max_output_tokens = int(first_generation.get('max_output_tokens') or 0)
+        cost_summary = batch_cost_estimate.estimate_requests_cost(
+            profile.model,
+            request_texts=request_texts,
+            max_output_tokens_per_request=preflight_max_output_tokens,
+            pricing_config=batch_cost_estimate.load_pricing_config(config),
+            translator_config=config,
+            strategy=strategy,
+        )
     quality_summary = summarize_preflight_quality(
         plan_fingerprint=str(getattr(plan, 'plan_fingerprint', '') or ''),
         base_dir=str(getattr(legacy, 'BASE_DIR', '') or ''),
         tl_dir=str(getattr(legacy, 'TL_DIR', '') or ''),
         strategy=strategy,
     )
-    if strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
+    if not sugarcube_mode and strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
         batch_flags = resolve_batch_context_flags(config, game_root=legacy.BASE_DIR)
         context_sources = {
             'rag': bool(batch_flags.get('rag_enabled')),
@@ -25579,7 +25644,7 @@ def _run_translate_preflight(args):
         'cost': cost_summary,
         'coverage': coverage_summary,
         'quality_summary': quality_summary,
-        'credential_available': bool(api_key) if needs_key else True,
+        'credential_available': None if sugarcube_batch else bool(api_key) if needs_key else True,
         'risks': risks,
         'environment': {
             'python': str(sys.version.split()[0]),
@@ -25604,6 +25669,8 @@ def _run_translate_preflight(args):
             key: glossary[key] + macro[key]
             for key in ('estimated_units', 'cross_passage_rows_evicted', 'same_passage_rows_evicted')
         }
+        if sugarcube_batch:
+            payload['offline_batch'] = context.offline_batch.summary()
     if str(getattr(args, 'output', '') or '') != 'json':
         print(
             f"Preflight {status}: strategy={strategy} "
@@ -25615,12 +25682,17 @@ def _run_translate_preflight(args):
             f"pending_items={payload['counts']['pending_items']} "
             f"chunks={payload['counts']['chunks']}"
         )
-        if sugarcube_mode:
+        if sugarcube_mode and context.run_budget:
             budget = context.run_budget
             print(f"  Run budget: {budget['initial_requests']} initial requests, "
                   f"{budget['max_total_attempts_per_run']} total attempts, "
                   f"{budget['retry_headroom']} spare attempts, {budget['max_elapsed_seconds']} seconds, "
                   f"{budget['max_in_flight']} concurrent requests")
+        if sugarcube_batch:
+            for part in payload['offline_batch']['parts']:
+                print(f"  {part['file']}: {part['request_count']} requests, {part['jsonl_bytes']} bytes, "
+                      f"{part['estimated_enqueued_tokens']} estimated enqueued tokens")
+        if sugarcube_mode:
             glossary = payload['glossary']
             print(f"  Glossary: {glossary['matched']} matched, {glossary['included']} included, "
                   f"{glossary['estimated_units']} estimated units total "
@@ -25711,6 +25783,14 @@ def dispatch_command(parser, args):
 
     if command in DURABLE_SYNC_COMMANDS:
         return run_durable_sync_command(args)
+    if command in SUGARCUBE_OFFLINE_BATCH_COMMANDS:
+        return _run_sugarcube_batch_package(args)
+    if command == TRANSLATE_PREFLIGHT_COMMAND and args.strategy == 'gemini_batch':
+        from engine_adapters.project_config import project_engine
+        if project_engine(read_project_configuration(config_file), config_file=config_file) == 'sugarcube':
+            from providers.model_routing_reader import primary_profile_override
+            with primary_profile_override(args.profile):
+                return _run_translate_preflight(args, sugarcube_batch=True)
 
     if command in PROFILE_COMMANDS:
         return run_profile_command(args)
@@ -26720,6 +26800,7 @@ def build_machine_success_envelope(command, value, args):
         or command in COVERAGE_COMMANDS
         or command in REVIEW_INDEX_COMMANDS
         or command == TRANSLATE_PREFLIGHT_COMMAND
+        or command in SUGARCUBE_OFFLINE_BATCH_COMMANDS
     ):
         payload = dict(value or {})
         status = str(payload.pop('status', 'completed'))
