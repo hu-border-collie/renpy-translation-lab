@@ -238,9 +238,9 @@ git diff --check
 
 **视觉对比**：每个阶段用 offscreen 渲染 MainWindow 各页面（960×640、1280×800、1600×900，亮色和暗色各一套），截图放进 PR 描述做前后对比。这只是补充手段，不能替代自动化测试。
 
-**文档同步**
+**文档同步（已完成）**
 
-- [GUI 工作台](../gui_workbench.md)和 [GUI 快速开始](../quickstart_gui.md)：更新截图和用语；
-- 新图标集的 LICENSE；
-- QSS 文件头注释；
-- 各阶段完成后更新本页状态和[当前工作索引](README.md)。
+- [GUI 工作台](../gui_workbench.md)和 [GUI 快速开始](../quickstart_gui.md)：已更新导航用语并补充 Fluent 2 界面截图（[docs/images/gui/](../images/gui/workbench_light.png)）；
+- 新图标集的 LICENSE：[Fluent UI Icons LICENSE](../../gui_qt/resources/icons/fluent/LICENSE)；
+- QSS 文件头注释：已标记为 Fluent 2 Token 模板；
+- 各阶段状态和[当前工作索引](README.md)已随 P0–P4 合并同步更新。
