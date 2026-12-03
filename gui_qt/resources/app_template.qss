@@ -104,6 +104,15 @@ QFrame#page_header {
     border-bottom: 1px solid ${border_light};
 }
 
+/* Windows 11 Mica shell chrome (opt-in via gui.backdrop=mica; keeps content layer opaque) */
+QMainWindow[micaActive="true"],
+QWidget#app_shell[micaActive="true"],
+QWidget#app_main[micaActive="true"],
+QFrame#app_sidebar[micaActive="true"],
+QFrame#page_header[micaActive="true"] {
+    background-color: transparent;
+}
+
 QLabel#shell_breadcrumb_label {
     color: ${fg_secondary};
     font-size: 12px;

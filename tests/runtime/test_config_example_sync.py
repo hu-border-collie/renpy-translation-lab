@@ -77,6 +77,7 @@ class ConfigExampleSyncTests(unittest.TestCase):
         gui_cfg = _example_config().get("gui", {})
         self.assertEqual(gui_cfg.get("theme"), basic["theme"])
         self.assertEqual(gui_cfg.get("accent"), basic["accent"])
+        self.assertEqual(gui_cfg.get("backdrop"), basic["backdrop"])
 
     def test_new_rag_default_preserves_saved_project_retrieval_choices(self):
         from foundation.project_context_settings import default_context_flags_from_config

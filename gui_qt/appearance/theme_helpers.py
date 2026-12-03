@@ -17,6 +17,11 @@ ACCENT_SYSTEM = "system"
 VALID_ACCENT_PREFERENCES = frozenset({ACCENT_DEFAULT, ACCENT_SYSTEM})
 DEFAULT_ACCENT_PREFERENCE = ACCENT_DEFAULT
 
+BACKDROP_DEFAULT = "default"
+BACKDROP_MICA = "mica"
+VALID_BACKDROP_PREFERENCES = frozenset({BACKDROP_DEFAULT, BACKDROP_MICA})
+DEFAULT_BACKDROP_PREFERENCE = BACKDROP_DEFAULT
+
 _TEMPLATE_FILENAME = "app_template.qss"
 
 
@@ -84,6 +89,32 @@ def write_gui_accent_to_config(config: dict[str, Any], preference: Any) -> None:
         gui = {}
         config["gui"] = gui
     gui["accent"] = normalize_accent_preference(preference)
+
+
+def normalize_backdrop_preference(value: Any) -> str:
+    """Normalize the ``gui.backdrop`` preference to ``default`` or ``mica``."""
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in VALID_BACKDROP_PREFERENCES:
+            return cleaned
+    return DEFAULT_BACKDROP_PREFERENCE
+
+
+def read_gui_backdrop_from_config(config: dict[str, Any]) -> str:
+    """Read ``gui.backdrop`` from *config*, defaulting to ``default``."""
+    gui = config.get("gui")
+    if not isinstance(gui, dict):
+        return DEFAULT_BACKDROP_PREFERENCE
+    return normalize_backdrop_preference(gui.get("backdrop"))
+
+
+def write_gui_backdrop_to_config(config: dict[str, Any], preference: Any) -> None:
+    """Persist ``gui.backdrop`` in *config* without clobbering other ``gui`` keys."""
+    gui = config.get("gui")
+    if not isinstance(gui, dict):
+        gui = {}
+        config["gui"] = gui
+    gui["backdrop"] = normalize_backdrop_preference(preference)
 
 
 _STYLESHEET_CACHE: dict[tuple[str, str, str], str] = {}

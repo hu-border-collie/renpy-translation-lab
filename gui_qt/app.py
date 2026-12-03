@@ -379,18 +379,23 @@ from gui_qt.appearance.icon_provider import fluent_icon, set_fluent_button_icon
 from gui_qt.appearance.theme_helpers import (
     ACCENT_SYSTEM,
     DEFAULT_ACCENT_PREFERENCE,
+    DEFAULT_BACKDROP_PREFERENCE,
     DEFAULT_THEME_PREFERENCE,
     THEME_DARK,
     THEME_LIGHT,
     THEME_SYSTEM,
     normalize_accent_preference,
+    normalize_backdrop_preference,
     normalize_theme_preference,
     read_gui_accent_from_config,
+    read_gui_backdrop_from_config,
     read_gui_theme_from_config,
     resolve_effective_theme,
     write_gui_accent_to_config,
+    write_gui_backdrop_to_config,
     write_gui_theme_to_config,
 )
+from gui_qt.appearance.backdrop import apply_window_backdrop, prepare_window_for_backdrop
 from gui_qt.appearance.theme_tokens import tokens_for_theme
 from gui_qt.appearance.motion import (
     PageTransitionController,
@@ -690,6 +695,7 @@ class MainWindow(QMainWindow):
         litellm_catalog_cache: LiteLLMCatalogCache | None = None,
     ):
         super().__init__()
+        prepare_window_for_backdrop(self)
         app = QApplication.instance()
         if app is not None:
             app.focusChanged.connect(self._ensure_focused_widget_visible)
@@ -747,6 +753,12 @@ class MainWindow(QMainWindow):
             else DEFAULT_ACCENT_PREFERENCE
         )
         self._last_applied_system_accent: str | None = None
+        self._backdrop_preference = (
+            read_gui_backdrop_from_config(bootstrap_config)
+            if isinstance(bootstrap_config, dict)
+            else DEFAULT_BACKDROP_PREFERENCE
+        )
+        self._mica_active = False
         self.runner = CliRunner(self)
         self._runner_terminal_generation = 0
         self._loading_config_to_ui = False
@@ -896,6 +908,7 @@ class MainWindow(QMainWindow):
 
         central = QWidget()
         central.setObjectName("app_shell")
+        self._app_shell = central
         self.setCentralWidget(central)
         root_layout = QHBoxLayout(central)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -905,10 +918,12 @@ class MainWindow(QMainWindow):
 
         main = QWidget()
         main.setObjectName("app_main")
+        self._app_main = main
         main_layout = QVBoxLayout(main)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(0)
-        main_layout.addWidget(self._build_page_header())
+        self._page_header = self._build_page_header()
+        main_layout.addWidget(self._page_header)
         root_layout.addWidget(main, 1)
 
         self.tab_widget = NoWheelTabWidget()
@@ -1128,6 +1143,7 @@ class MainWindow(QMainWindow):
         if not getattr(self, "_initial_focus_set", False):
             self._initial_focus_set = True
             self.setFocus()
+            self._apply_window_backdrop()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         """Return keyboard focus to the window when clicking inert background.
@@ -4109,6 +4125,9 @@ class MainWindow(QMainWindow):
                 preference, persist=False
             ),
             on_accent_preview=lambda preference: self._set_accent_preference(
+                preference, persist=False
+            ),
+            on_backdrop_preview=lambda preference: self._set_backdrop_preference(
                 preference, persist=False
             ),
             on_download_fonts=self._on_download_recommended_fonts,
@@ -11136,6 +11155,20 @@ class MainWindow(QMainWindow):
             getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE)
         )
 
+    def _current_backdrop_preference_from_ui(self) -> str:
+        # Do not materialize Settings · 外观 just to read a backdrop preference.
+        combo = self._settings_widget("backdrop_combo")
+        if combo is not None:
+            try:
+                preference = combo.currentData()
+            except Exception:
+                preference = None
+            if isinstance(preference, str):
+                return normalize_backdrop_preference(preference)
+        return normalize_backdrop_preference(
+            getattr(self, "_backdrop_preference", DEFAULT_BACKDROP_PREFERENCE)
+        )
+
     def _advanced_settings_values_from_ui(self) -> dict[str, object]:
         widgets = getattr(self, "_advanced_setting_widgets", {})
         if not widgets:
@@ -11490,6 +11523,7 @@ class MainWindow(QMainWindow):
             "batch_thinking_level": thinking_level,
             "theme": self._current_theme_preference_from_ui(),
             "accent": self._current_accent_preference_from_ui(),
+            "backdrop": self._current_backdrop_preference_from_ui(),
         }
         snapshot.update(self._advanced_settings_values_from_ui())
         models_page = self._models_page()
@@ -11619,7 +11653,7 @@ class MainWindow(QMainWindow):
                     self._populate_litellm_keys_provider_combo(
                         selected=page._current_litellm_provider()
                     )
-            if "theme" in snapshot or "accent" in snapshot:
+            if "theme" in snapshot or "accent" in snapshot or "backdrop" in snapshot:
                 theme = str(
                     snapshot.get(
                         "theme",
@@ -11634,17 +11668,29 @@ class MainWindow(QMainWindow):
                     )
                     or DEFAULT_ACCENT_PREFERENCE
                 )
+                backdrop = str(
+                    snapshot.get(
+                        "backdrop",
+                        getattr(self, "_backdrop_preference", DEFAULT_BACKDROP_PREFERENCE),
+                    )
+                    or DEFAULT_BACKDROP_PREFERENCE
+                )
                 appearance_page = self._appearance_page()
                 if appearance_page is not None:
-                    appearance_page.load({"theme": theme, "accent": accent}, restore=True)
+                    appearance_page.load(
+                        {"theme": theme, "accent": accent, "backdrop": backdrop},
+                        restore=True,
+                    )
                 else:
                     self._set_theme_combo_value(theme)
                     self._set_accent_combo_value(accent)
+                    self._set_backdrop_combo_value(backdrop)
                 # load(..., restore=True) blocks combo signals, so preview
                 # callbacks never run. Keep the live host preference aligned
                 # with the restored combo (unsaved preview included).
                 self._set_theme_preference(theme, persist=False)
                 self._set_accent_preference(accent, persist=False)
+                self._set_backdrop_preference(backdrop, persist=False)
 
             advanced_keys = {
                 field.key
@@ -11905,6 +11951,8 @@ class MainWindow(QMainWindow):
         self._set_theme_preference(str(values["theme"]), persist=False)
         self._set_accent_combo_value(str(values["accent"]))
         self._set_accent_preference(str(values["accent"]), persist=False)
+        self._set_backdrop_combo_value(str(values["backdrop"]))
+        self._set_backdrop_preference(str(values["backdrop"]), persist=False)
         advanced_defaults = recommended_advanced_settings()
         state = getattr(self, "state", None)
         get_game_root = getattr(state, "get_game_root", None)
@@ -16372,6 +16420,42 @@ class MainWindow(QMainWindow):
         if idx >= 0:
             combo.setCurrentIndex(idx)
 
+    def _set_backdrop_combo_value(self, value: str) -> None:
+        # Use __dict__ lookup so lazy appearance page stays unbuilt on startup.
+        combo = self._settings_widget("backdrop_combo")
+        if combo is None:
+            return
+        backdrop = normalize_backdrop_preference(value)
+        idx = combo.findData(backdrop)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
+    def _backdrop_chrome_widgets(self) -> tuple[QWidget, ...]:
+        candidates = (
+            getattr(self, "_app_shell", None),
+            getattr(self, "_app_main", None),
+            getattr(self, "app_sidebar", None),
+            getattr(self, "_page_header", None),
+        )
+        return tuple(widget for widget in candidates if widget is not None)
+
+    def _apply_window_backdrop(self, effective_theme: str | None = None) -> None:
+        qt_app = getattr(self, "_qt_app", None)
+        resolved_theme = effective_theme
+        if resolved_theme is None:
+            pref = getattr(self, "_theme_preference", DEFAULT_THEME_PREFERENCE)
+            system_is_dark = system_prefers_dark(qt_app) if qt_app is not None else None
+            resolved_theme = resolve_effective_theme(pref, system_is_dark=system_is_dark)
+        backdrop_pref = normalize_backdrop_preference(
+            getattr(self, "_backdrop_preference", DEFAULT_BACKDROP_PREFERENCE)
+        )
+        self._mica_active = apply_window_backdrop(
+            self,
+            backdrop_pref,
+            effective_theme=resolved_theme,
+            chrome_widgets=self._backdrop_chrome_widgets(),
+        )
+
     def _set_batch_thinking_value(self, value: str):
         page = self._models_page()
         if page is not None:
@@ -16380,19 +16464,25 @@ class MainWindow(QMainWindow):
     def _load_theme_to_ui(self, config: dict[str, Any], *, apply: bool = True) -> None:
         theme = read_gui_theme_from_config(config)
         accent = read_gui_accent_from_config(config)
+        backdrop = read_gui_backdrop_from_config(config)
         prev_theme = getattr(self, "_theme_preference", None)
         prev_accent = getattr(self, "_accent_preference", None)
+        prev_backdrop = getattr(self, "_backdrop_preference", None)
         self._theme_preference = theme
         self._accent_preference = accent
+        self._backdrop_preference = backdrop
         self._loading_theme_to_ui = True
         try:
             self._set_theme_combo_value(theme)
             self._set_accent_combo_value(accent)
+            self._set_backdrop_combo_value(backdrop)
         finally:
             self._loading_theme_to_ui = False
         # Re-applying QSS on every settings tab open is a major hitch.
         if apply and (prev_theme != theme or prev_accent != accent):
             self._apply_theme()
+        elif apply and prev_backdrop != backdrop:
+            self._apply_window_backdrop()
 
     def _apply_theme(self) -> None:
         qt_app = getattr(self, "_qt_app", None)
@@ -16401,13 +16491,14 @@ class MainWindow(QMainWindow):
         try:
             resources_dir = getattr(self, "_resources_dir", Path(__file__).resolve().parent / "resources")
             accent_pref = getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE)
-            apply_theme(
+            effective = apply_theme(
                 qt_app,
                 resources_dir,
                 self._theme_preference,
                 accent_preference=accent_pref,
             )
             self._last_applied_system_accent = system_accent_hex(qt_app)
+            self._apply_window_backdrop(effective)
             self._refresh_action_icons()
             if hasattr(self, "_log_highlighter"):
                 self._log_highlighter.update_theme(self._effective_theme_is_dark())
@@ -16457,6 +16548,23 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             message_box_warning(self, "保存强调色失败", str(exc))
             self._append_log(f"保存强调色失败：{exc}")
+
+    def _set_backdrop_preference(self, preference: str, *, persist: bool) -> None:
+        normalized = normalize_backdrop_preference(preference)
+        changed = getattr(self, "_backdrop_preference", None) != normalized
+        self._backdrop_preference = normalized
+        if changed:
+            self._apply_window_backdrop()
+        if not persist:
+            return
+        try:
+            config = self.state.load_translator_config()
+            write_gui_backdrop_to_config(config, self._backdrop_preference)
+            self.state.save_translator_config(config)
+            self._append_log(f"外观窗口背景已保存：{self._backdrop_preference}。")
+        except Exception as exc:
+            message_box_warning(self, "保存窗口背景失败", str(exc))
+            self._append_log(f"保存窗口背景失败：{exc}")
 
     def _on_theme_changed(self, _index: int) -> None:
         if self._loading_config_to_ui or self._loading_theme_to_ui:
@@ -16529,6 +16637,7 @@ class MainWindow(QMainWindow):
                         {
                             "theme": self._theme_preference,
                             "accent": self._accent_preference,
+                            "backdrop": self._backdrop_preference,
                         }
                     )
             elif want is not None and self._appearance_page() is None:
@@ -16537,6 +16646,7 @@ class MainWindow(QMainWindow):
                 # holding an unsaved preview that a later restore must keep.
                 self._theme_preference = read_gui_theme_from_config(config)
                 self._accent_preference = read_gui_accent_from_config(config)
+                self._backdrop_preference = read_gui_backdrop_from_config(config)
 
             # Nothing else to fill until config-bearing pages exist.
             # Use __dict__ so we do not trigger lazy materialization here.
@@ -16547,6 +16657,7 @@ class MainWindow(QMainWindow):
                 and not self.__dict__.get("_advanced_setting_widgets")
                 and self._settings_widget("theme_combo") is None
                 and self._settings_widget("accent_combo") is None
+                and self._settings_widget("backdrop_combo") is None
                 and self.__dict__.get("_profiles_settings_page") is None
             ):
                 return
@@ -16907,6 +17018,7 @@ class MainWindow(QMainWindow):
             "batch_thinking_level": thinking_level,
             "theme": self._current_theme_preference_from_ui(),
             "accent": self._current_accent_preference_from_ui(),
+            "backdrop": self._current_backdrop_preference_from_ui(),
         }
         collected["custom_litellm_providers"] = self._custom_provider_entries()
         profiles_page = self.__dict__.get("_profiles_settings_page")
@@ -17099,11 +17211,13 @@ def run_app(argv: list[str] | None = None) -> int:
         bootstrap_config = project_state.load_translator_config()
         theme_preference = read_gui_theme_from_config(bootstrap_config)
         accent_preference = read_gui_accent_from_config(bootstrap_config)
+        backdrop_preference = read_gui_backdrop_from_config(bootstrap_config)
     except Exception as exc:
         bootstrap_config = {}
         print(f"警告：无法读取主题配置，将使用系统跟随：{exc}")
         theme_preference = DEFAULT_THEME_PREFERENCE
         accent_preference = DEFAULT_ACCENT_PREFERENCE
+        backdrop_preference = DEFAULT_BACKDROP_PREFERENCE
 
     # Build the widget tree *before* applying the app stylesheet. Under a large
     # QSS, every QStackedWidget/QBoxLayout.addWidget pays style-polish cost and
@@ -17117,14 +17231,16 @@ def run_app(argv: list[str] | None = None) -> int:
     )
     win._theme_preference = normalize_theme_preference(theme_preference)
     win._accent_preference = normalize_accent_preference(accent_preference)
+    win._backdrop_preference = normalize_backdrop_preference(backdrop_preference)
     try:
-        apply_theme(
+        effective = apply_theme(
             app,
             resources_dir,
             theme_preference,
             accent_preference=accent_preference,
         )
         win._last_applied_system_accent = system_accent_hex(app)
+        win._apply_window_backdrop(effective)
     except OSError as exc:
         print(f"警告：无法加载 GUI 样式表：{exc}")
 
