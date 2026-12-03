@@ -59,6 +59,92 @@ class SugarCubeProductTests(unittest.TestCase):
             json.dumps({'normalize_map': terms}, ensure_ascii=False), encoding='utf-8',
         )
 
+    def test_offline_keyword_screen_and_explicit_review(self):
+        sample = self.original.replace(
+            b'The ferry is ready to leave.',
+            b'I met Juniper by the Azure Gate beside $SecretToken.\nPerhaps the Silver House is nearby.\n'
+            b'Continue.\nI said I\'m ready.\nThe Silver House has two doors.\nWe called Dr. Vale.\n'
+            b'He said P-please and I-I am ready. We found Helio-Port.',
+        ).replace(
+            b'The log is updated.',
+            b'Juniper crossed the Azure Gate beside $SecretToken.\nI trust Juniper.\nPerhaps it will rain again.\n'
+            b'Continue.\nNow I\'m ready again.\nThey called for Dr. Vale.\n'
+            b'She said P-please and I-I am ready. They entered Helio-Port.',
+        )
+        self.source.write_bytes(sample)
+        candidates = self.root / 'terms.jsonl'
+        arguments = ('sugarcube-keywords', '--candidates-jsonl', str(candidates))
+        with mock.patch.object(batch, 'create_batch_client', side_effect=AssertionError('offline')):
+            self.assertFalse(self.cli(*arguments)[1]['ok'])
+            self.assertFalse(candidates.exists())
+            self.approve()
+            _, screened = self.cli(*arguments)
+            self.assertEqual(screened['status'], 'screened', screened)
+            rows = [json.loads(line) for line in candidates.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual([row['source'] for row in rows], ['Juniper', 'Azure Gate', 'Dr. Vale', 'Helio-Port'])
+            for row in rows:
+                self.assertEqual((row['passage_count'], row['decision'], row['suggested_target']), (2, 'pending', ''))
+                self.assertEqual(len(row['source_item_ids']), 2)
+                self.assertEqual({loc['passage_id'] for loc in row['source_locations']}, {'1', '2'})
+                self.assertTrue(all(row['source'] in evidence for evidence in row['evidence_items']))
+            self.assertFalse(self.cli(*arguments)[1]['ok'])
+            self.glossary(existing='已有')
+            glossary_path = self.root / 'glossary.json'
+            before = glossary_path.read_bytes()
+            _, pending = self.cli('merge-keywords-to-glossary', str(candidates), '--yes')
+            self.assertTrue(pending['ok'], pending)
+            self.assertEqual(glossary_path.read_bytes(), before)
+
+            self.config['sync'] = {'macro_setting_file': 'sync_style.md'}
+            self.config['batch'] = {'macro_setting_file': 'unused.md'}
+            self.save_config()
+            (self.root / 'sync_style.md').write_text('Preserve Azure Gate in English.', encoding='utf-8')
+            (self.root / 'unused.md').write_text('Translate Juniper into Chinese.', encoding='utf-8')
+            rows[0]['decision'] = 'preserve'
+            rows[1].update(decision='translate', suggested_target='天青门')
+            rows.append({'source': 'Pending Name', 'suggested_target': ''})
+            rows.append({'source': 'Skipped Name', 'suggested_target': '跳过', 'decision': 'skip'})
+            candidates.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows), encoding='utf-8')
+            _, preview = self.cli('merge-keywords-to-glossary', str(candidates), '--yes', '--dry-run')
+            self.assertTrue(preview['ok'], preview)
+            self.assertIn('macro_setting 可能要求保留英文', json.dumps(preview, ensure_ascii=False))
+            self.assertNotIn('macro_setting 可能要求翻译', json.dumps(preview, ensure_ascii=False))
+            self.assertEqual(glossary_path.read_bytes(), before)
+            _, merged = self.cli('merge-keywords-to-glossary', str(candidates), '--yes')
+            self.assertTrue(merged['ok'], merged)
+        glossary = json.loads(glossary_path.read_text(encoding='utf-8'))
+        self.assertEqual(glossary['preserve_terms'], ['Juniper'])
+        self.assertEqual(glossary['normalize_map'], {'existing': '已有', 'Azure Gate': '天青门'})
+        self.assertEqual(len(list(self.root.glob('glossary.json.bak*'))), 1)
+        self.assertEqual(self.source.read_bytes(), sample)
+        self.model.assert_not_called()
+
+    def test_offline_keyword_jsonl_matches_baseline(self):
+        sample = self.original.replace(b'\r\n', b'\n').replace(
+            b'The ferry is ready to leave.',
+            b'We met Juniper by the Azure Gate with $GhostToken.\nWe called Dr. Vale.\nContinue.',
+        ).replace(
+            b'The log is updated.',
+            b'Juniper crossed the Azure Gate. We trust Juniper.\nThey called Dr. Vale with $GhostToken.',
+        ).replace(
+            b'</tw-storydata>',
+            b'<tw-passagedata pid="3" name="Landing" tags="">\n'
+            b'After the lights had all gone out and the rails had turned cold, we found Juniper and the Azure Gate. '
+            b'They decided to check the weather and wait for daylight before leaving on the next ferry.\n'
+            b'</tw-passagedata>\n'
+            b'<tw-passagedata pid="4" name="Depot" tags="">\n'
+            b'We waited for Juniper.\nContinue.\n'
+            b'</tw-passagedata>\n</tw-storydata>',
+        )
+        self.source.write_bytes(sample)
+        self.approve()
+        candidates = self.root / 'terms.jsonl'
+        _, screened = self.cli('sugarcube-keywords', '--candidates-jsonl', str(candidates))
+        self.assertEqual(screened['status'], 'screened', screened)
+        baseline = FIXTURE.with_name('offline_keyword_candidates.jsonl')
+        self.assertEqual(candidates.read_bytes(), baseline.read_text(encoding='utf-8').encode('utf-8'))
+        self.model.assert_not_called()
+
     def test_offline_batch_build_matches_frozen_sync_and_rejects_stale_packages(self):
         from execution.sugarcube_sync import SugarCubeSync
 

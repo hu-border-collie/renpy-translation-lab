@@ -239,6 +239,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         'bootstrap-rag',
         'bootstrap-source-index',
         'merge-keywords-to-glossary',
+        'sugarcube-keywords',
         'final-review-build',
         'final-review-status',
         'final-review-export',
@@ -23819,6 +23820,13 @@ def build_arg_parser():
     )
     add_machine_output_argument(keyword_export_parser)
 
+    sugarcube_keywords = subparsers.add_parser(
+        'sugarcube-keywords', help='Screen reviewed SugarCube text for term candidates offline.',
+    )
+    add_machine_output_argument(sugarcube_keywords)
+    sugarcube_keywords.add_argument('--candidates-jsonl', default='', metavar='PATH',
+        help='New candidate file. Defaults to a timestamped file in the project translation_context directory.')
+
     merge_keywords_parser = subparsers.add_parser(
         'merge-keywords-to-glossary',
         help='Review keyword_candidates.jsonl entries and append accepted ones to glossary.json.',
@@ -24430,6 +24438,60 @@ def _run_sugarcube_batch_package(args):
     if args.output != 'json':
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     return payload
+
+
+def _run_sugarcube_keywords(args, config_file):
+    from engine_adapters.project_config import project_engine, read_project_configuration
+    from execution.sugarcube_keywords import screen_candidates
+    from execution.sugarcube_product import build_snapshot
+
+    config = read_project_configuration(config_file)
+    if project_engine(config, config_file=config_file) != 'sugarcube':
+        raise ValueError('Open a reviewed SugarCube project before screening terms.')
+    language = legacy.generation_target.resolve_generation_target_from_config(config).canonical
+    snapshot = build_snapshot(config, config_file, language=language, require_review=False)
+    if snapshot.review_error:
+        raise ValueError(f'SugarCube term screening requires a current coverage review. {snapshot.review_error}')
+    occurrences = snapshot.sync.occurrences.values()
+    candidates = screen_candidates(occurrences)
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    default = snapshot.settings.root / 'translation_context' / f'keyword_candidates_{timestamp}.jsonl'
+    path = Path(args.candidates_jsonl).expanduser().resolve() if args.candidates_jsonl else default
+    if path.suffix.casefold() != '.jsonl' or path.exists():
+        raise ValueError('Choose a new .jsonl file for the SugarCube candidates.')
+    with atomic_io.exclusive_file_lock(path.with_suffix('.jsonl.lock'), timeout=0.1):
+        if path.exists():
+            raise ValueError('SugarCube candidate output already exists. Choose a new file.')
+        atomic_io.atomic_write_jsonl(path, candidates)
+    result = {'candidates_jsonl': str(path), 'candidate_count': len(candidates),
+              'source_items': len(occurrences), 'passage_count': len({
+                  occurrence.locator.locator['passage_id'] for occurrence in occurrences
+              })}
+    if args.output != 'json':
+        print(f"SugarCube keyword candidates: {len(candidates)}\nCandidates JSONL: {path}")
+    return result
+
+
+def _run_keyword_merge(args, default_glossary, **review_options):
+    candidates_path = keyword_glossary_merge.resolve_keyword_candidates_path(args.target)
+    glossary_path = args.glossary.strip() if args.glossary else default_glossary
+    dry_run = args.dry_run or args.preview
+    interactive = not args.yes and not dry_run
+    if interactive and (cli_contract.machine_output_active() or getattr(args, 'non_interactive', False)):
+        message = 'merge-keywords-to-glossary prompts for review; pass --yes or --dry-run to run non-interactively.'
+        if cli_contract.machine_output_active():
+            raise cli_contract.MachineContractError(
+                message, code_name='INTERACTIVE_REVIEW_UNSUPPORTED', suggested_action='pass_yes_or_dry_run',
+                details={'command': 'merge-keywords-to-glossary'},
+            )
+        raise SystemExit(message)
+    summary = keyword_glossary_merge.merge_keywords_to_glossary(
+        candidates_path, glossary_path, dry_run=dry_run,
+        min_confidence=max(0.0, float(args.min_confidence or 0.0)), accept_confidence=args.accept_confidence,
+        overwrite=args.overwrite, interactive=interactive, backup=not args.no_backup,
+        allow_history_review=bool(args.yes), **review_options,
+    )
+    return asdict(summary) if isinstance(summary, keyword_glossary_merge.MergeSummary) else summary
 
 
 class _SugarCubeBatchTransport:
@@ -26006,6 +26068,18 @@ def dispatch_command(parser, args):
         return run_durable_sync_command(args)
     if command in SUGARCUBE_OFFLINE_BATCH_COMMANDS:
         return _run_sugarcube_batch_package(args)
+    if command == 'sugarcube-keywords':
+        return _run_sugarcube_keywords(args, config_file)
+    if command == 'merge-keywords-to-glossary':
+        from engine_adapters.project_config import project_engine, read_sugarcube_project_config
+
+        config = read_project_configuration(config_file)
+        if project_engine(config, config_file=config_file) == 'sugarcube':
+            root = read_sugarcube_project_config(config, config_file).root
+            glossary = keyword_glossary_merge.resolve_glossary_path_from_config(config, game_root=str(root))
+            macro = keyword_glossary_merge.resolve_macro_setting_path_from_config({**config, 'engine': 'sugarcube'},
+                                                                                  game_root=str(root))
+            return _run_keyword_merge(args, glossary, macro_setting_text=keyword_glossary_merge.load_macro_setting_text(macro))
     if command == TRANSLATE_PREFLIGHT_COMMAND and args.strategy == 'gemini_batch':
         from engine_adapters.project_config import project_engine
         if project_engine(read_project_configuration(config_file), config_file=config_file) == 'sugarcube':
@@ -26813,42 +26887,7 @@ def dispatch_command(parser, args):
         )
 
     if command == 'merge-keywords-to-glossary':
-        candidates_path = keyword_glossary_merge.resolve_keyword_candidates_path(args.target)
-        glossary_path = args.glossary.strip() if args.glossary else legacy.GLOSSARY_FILE
-        dry_run = args.dry_run or args.preview
-        interactive = not args.yes and not dry_run
-        if interactive and (
-            cli_contract.machine_output_active()
-            or getattr(args, 'non_interactive', False)
-        ):
-            message = (
-                'merge-keywords-to-glossary prompts for review; '
-                'pass --yes or --dry-run to run non-interactively.'
-            )
-            if cli_contract.machine_output_active():
-                raise cli_contract.MachineContractError(
-                    message,
-                    code_name='INTERACTIVE_REVIEW_UNSUPPORTED',
-                    suggested_action='pass_yes_or_dry_run',
-                    details={'command': 'merge-keywords-to-glossary'},
-                )
-            raise SystemExit(message)
-        summary = keyword_glossary_merge.merge_keywords_to_glossary(
-            candidates_path,
-            glossary_path,
-            dry_run=dry_run,
-            min_confidence=max(0.0, float(args.min_confidence or 0.0)),
-            accept_confidence=args.accept_confidence,
-            overwrite=args.overwrite,
-            interactive=interactive,
-            backup=not args.no_backup,
-            allow_history_review=bool(args.yes),
-        )
-        return (
-            asdict(summary)
-            if isinstance(summary, keyword_glossary_merge.MergeSummary)
-            else summary
-        )
+        return _run_keyword_merge(args, legacy.GLOSSARY_FILE)
 
     if command == 'compare-variants':
         manifest = load_manifest(args.target or None)
@@ -27000,6 +27039,10 @@ def _load_machine_manifest(command, value, args):
 
 def build_machine_success_envelope(command, value, args):
     """Translate existing command return values into the versioned CLI contract."""
+
+    if command == 'sugarcube-keywords':
+        return cli_contract.success_envelope(command, status='screened' if value['candidate_count'] else 'no_work',
+                                             result=value, artifacts={'candidates_jsonl': value['candidates_jsonl']})
 
     if isinstance(value, dict) and value.get('sugarcube_batch_parent'):
         payload = {key: item for key, item in value.items() if key != 'sugarcube_batch_parent'}
@@ -27449,6 +27492,7 @@ def build_machine_success_envelope(command, value, args):
                 glossary_backup=summary.get('backup_path') or '',
                 keyword_candidates=result['candidates_path'],
             ),
+            warnings=summary.get('review_warnings'),
         )
     elif command == 'final-review-status':
         campaign = dict(value or {})

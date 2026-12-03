@@ -387,6 +387,14 @@ TASK_PROJECT_GATE_COPY = {
 # the user's goal (审核并合并到术语表); the on-disk format name (JSONL) stays in
 # file information, tooltips and the file picker instead of the button label.
 KEYWORD_CANDIDATE_COPY = {
+    "sugarcube_start": "离线预筛术语",
+    "sugarcube_done": "已预筛 {count} 条候选，可打开审定并填写译名。",
+    "sugarcube_empty": "未找到满足跨 passage 条件的候选。",
+    "sugarcube_failed": "离线术语预筛失败，请查看诊断日志。",
+    "decision_title": "审定决策",
+    "decision_labels": {"pending": "待定", "translate": "填写译名", "preserve": "保留原文", "skip": "跳过"},
+    "passage_evidence": "{count} 个 passage",
+    "editable_review_hint": "可直接编辑译名或选择保留原文。待定和跳过的候选不会写入术语表。",
     'running_hint': '关键词任务正在运行；结束后可审核并合并候选。',
     "open_action": "打开候选文件",
     "open_tooltip": (

@@ -218,6 +218,50 @@ class GuiKeywordMergeDialogTests(unittest.TestCase):
             data = json.loads(glossary_path.read_text(encoding="utf-8"))
             self.assertEqual(data["normalize_map"], {})
 
+    def test_offline_review_edits_translation_and_only_writes_explicit_decisions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            glossary = root / 'glossary.json'
+            glossary.write_text('{"normalize_map": {"Old Term": "旧设置"}}', encoding='utf-8')
+            candidates = [{'source': source, 'suggested_target': '', 'decision': 'pending',
+                           'passage_count': 3, 'evidence': 'Market · We crossed the Azure Gate.'}
+                          for source in ('Azure Gate', 'Juniper', 'Skip Me', 'Remain Pending')]
+            rows = merge_mod.build_candidate_merge_rows(candidates, merge_mod.load_glossary_file(str(glossary)))
+            dialog = KeywordMergeDialog(
+                None, rows=rows, candidates_path=str(root / 'terms.jsonl'), glossary_path=str(glossary),
+                candidates=candidates, macro_setting_text='Preserve Azure Gate in English.',
+            )
+            original = glossary.read_bytes()
+            try:
+                self.assertIn('3 个 passage', dialog.table.item(0, 6).text())
+                self.assertIn('Market', dialog.table.item(0, 6).toolTip())
+                dialog._select_all()
+                self.assertEqual(dialog._run_merge(dry_run=True).accepted, 0)
+                dialog.table.item(0, 2).setText('天青门初稿')
+                dialog.table.item(0, 2).setText('天青门')
+                self.assertIn('保留英文', dialog.table.item(0, 7).text())
+                preserve = dialog.table.cellWidget(1, 8)
+                preserve.setCurrentIndex(preserve.findData('preserve'))
+                skip = dialog.table.cellWidget(2, 8)
+                skip.setCurrentIndex(skip.findData('skip'))
+                dialog.table.item(3, 2).setText('临时译名')
+                dialog.table.item(3, 2).setText('')
+                self.assertEqual(dialog.table.cellWidget(3, 8).currentData(), 'pending')
+                preview = dialog._run_merge(dry_run=True)
+                self.assertEqual(preview.accepted, 2)
+                self.assertEqual(glossary.read_bytes(), original)
+                with mock.patch('gui_qt.dialogs.keyword_merge_dialog.message_box_question', return_value='yes'):
+                    dialog._on_write()
+                self.assertTrue(dialog.result.summary.wrote_glossary)
+                self.assertEqual(Path(dialog.result.summary.backup_path).read_bytes(), original)
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+                self._app.processEvents()
+            merged = json.loads(glossary.read_text(encoding='utf-8'))
+            self.assertEqual(merged['normalize_map'], {'Old Term': '旧设置', 'Azure Gate': '天青门'})
+            self.assertEqual(merged['preserve_terms'], ['Juniper'])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from quality_review import keyword_glossary_merge as merge_mod
 from PySide6.QtCore import Qt
@@ -10,6 +10,7 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -52,16 +53,21 @@ class KeywordMergeDialog(QDialog):
         candidates: list[dict],
         min_confidence: float = 0.0,
         pre_write_check: Callable[[], str] | None = None,
+        editable_review: bool = False,
+        macro_setting_text: str = '',
     ):
         super().__init__(parent)
         self.setWindowTitle(KEYWORD_CANDIDATE_COPY["merge_dialog_title"])
         self.setModal(True)
         self.resize(960, 640)
-        self._rows = rows
-        self._candidates = candidates
+        self._rows = list(rows)
+        self._candidates = list(candidates)
         self._candidates_path = candidates_path
         self._glossary_path = glossary_path
         self._min_confidence = min_confidence
+        self._editable_review = editable_review or any('decision' in row for row in candidates)
+        self._macro_setting_text = macro_setting_text
+        self._glossary = merge_mod.load_glossary_file(glossary_path) if self._editable_review else {}
         # #539: the coordinator re-checks its project/glossary context right
         # before the write, so a review opened against a previous target can
         # never be applied after a project switch or a retarget.
@@ -79,6 +85,8 @@ class KeywordMergeDialog(QDialog):
             "历史译法冲突、保留不译或无证据的条目；与 macro_setting 或现有 glossary 冲突的条目会以红色提示。"
         )
         hint.setWordWrap(True)
+        if self._editable_review:
+            hint.setText(KEYWORD_CANDIDATE_COPY['editable_review_hint'])
         layout.addWidget(hint)
 
         paths = QLabel(
@@ -105,11 +113,15 @@ class KeywordMergeDialog(QDialog):
         self.overwrite_check.toggled.connect(self._refresh_preview)
         layout.addLayout(selection_row)
 
-        self.table = QTableWidget(0, 8)
+        headers = list(KEYWORD_MERGE_TABLE_HEADERS)
+        if self._editable_review:
+            headers.append(KEYWORD_CANDIDATE_COPY['decision_title'])
+        self.table = QTableWidget(0, len(headers))
         self.table.setObjectName("keyword_merge_table")
-        self.table.setHorizontalHeaderLabels(KEYWORD_MERGE_TABLE_HEADERS)
+        self.table.setHorizontalHeaderLabels(headers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
+                                   if self._editable_review else QAbstractItemView.EditTrigger.NoEditTriggers)
         header = self.table.horizontalHeader()
         if header is not None:
             header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -188,9 +200,22 @@ class KeywordMergeDialog(QDialog):
                 start=1,
             ):
                 item = QTableWidgetItem(value)
+                if self._editable_review and column != 2:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                if column == 6 and isinstance(row.candidate.get('passage_count'), int):
+                    item.setText(KEYWORD_CANDIDATE_COPY['passage_evidence'].format(count=row.candidate['passage_count']))
+                    item.setToolTip(str(row.candidate.get('evidence') or ''))
                 if row.warnings:
                     item.setForeground(warn_color)
                 self.table.setItem(table_row, column, item)
+            if self._editable_review:
+                decisions = QComboBox(self.table)
+                for key in merge_mod.REVIEW_DECISIONS:
+                    decisions.addItem(KEYWORD_CANDIDATE_COPY['decision_labels'][key], key)
+                index = decisions.findData(merge_mod.candidate_review_decision(row.candidate))
+                decisions.setCurrentIndex(max(index, 0))
+                decisions.currentIndexChanged.connect(lambda _, row_number=table_row: self._on_decision_changed(row_number))
+                self.table.setCellWidget(table_row, 8, decisions)
         self.table.blockSignals(False)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -202,7 +227,7 @@ class KeywordMergeDialog(QDialog):
         warning = QBrush(QColor(tokens_for_theme(theme)["badge_warning_fg"]))
         for table_row, row in enumerate(self._rows):
             if row.warnings:
-                for column in range(1, self.table.columnCount()):
+                for column in range(1, 8):
                     self.table.item(table_row, column).setForeground(warning)
 
     def _selected_indices(self) -> set[int]:
@@ -233,6 +258,36 @@ class KeywordMergeDialog(QDialog):
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() == 0:
             self._refresh_preview()
+        elif self._editable_review and item.column() == 2:
+            row = item.row()
+            decision = 'translate' if item.text().strip() else 'pending'
+            combo = self.table.cellWidget(row, 8)
+            combo.blockSignals(True)
+            combo.setCurrentIndex(combo.findData(decision))
+            combo.blockSignals(False)
+            self._on_decision_changed(row)
+
+    def _on_decision_changed(self, table_row: int) -> None:
+        decision = self.table.cellWidget(table_row, 8).currentData()
+        index = self._rows[table_row].index
+        target = self.table.item(table_row, 2).text()
+        candidate = {**self._candidates[index], 'decision': decision, 'suggested_target': target}
+        self._candidates[index] = candidate
+        updated = merge_mod.build_candidate_merge_rows(
+            [candidate], self._glossary, min_confidence=self._min_confidence, macro_setting_text=self._macro_setting_text,
+        )[0]
+        self._rows[table_row] = replace(updated, index=index)
+        self.table.blockSignals(True)
+        self.table.item(table_row, 0).setCheckState(
+            Qt.CheckState.Checked if merge_mod.classify_candidate_entry(candidate) else Qt.CheckState.Unchecked,
+        )
+        self.table.item(table_row, 5).setText(KEYWORD_GLOSSARY_SECTION_LABELS.get(updated.action.section, '-'))
+        self.table.item(table_row, 7).setText('；'.join(updated.warnings))
+        color = QBrush(QColor(current_theme_tokens(self)["badge_warning_fg"])) if updated.warnings else QBrush()
+        for column in range(1, 8):
+            self.table.item(table_row, column).setForeground(color)
+        self.table.blockSignals(False)
+        self._refresh_preview()
 
     def _select_all(self) -> None:
         self._set_all_checks(Qt.CheckState.Checked)

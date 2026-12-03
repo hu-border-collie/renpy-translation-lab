@@ -802,6 +802,7 @@ class MainWindow(QMainWindow):
         self._profile_models_connection_id = ""
         self._translate_preflight_output_lines: list[str] = []
         self._sugarcube_batch_output_lines: list[str] = []
+        self._sugarcube_keyword_output_lines: list[str] = []
         self._sugarcube_batch_manifest = ""
         self._sugarcube_batch_identity: tuple | None = None
         self._pending_translation_start: dict[str, object] | None = None
@@ -7771,6 +7772,8 @@ class MainWindow(QMainWindow):
         callback only continues once a candidate file is resolved from that
         entry or from an extraction result.
         """
+        from quality_review.keyword_glossary_merge import load_macro_setting_text
+
         candidates_path = self._resolve_keyword_merge_candidates_path()
         if not candidates_path:
             message_box_information(
@@ -7830,6 +7833,8 @@ class MainWindow(QMainWindow):
             candidates_path=candidates_path,
             glossary_path=resolved_glossary_path,
             candidates=candidates,
+            **({'editable_review': True, 'macro_setting_text': load_macro_setting_text(_macro_path)}
+               if self._active_project_engine() == 'sugarcube' else {}),
             pre_write_check=partial(
                 self._keyword_review_stale_reason,
                 review_context,
@@ -9144,6 +9149,10 @@ class MainWindow(QMainWindow):
         # #539: the standalone open entry mirrors the coordinator's project gate
         # and running lock, and the loaded candidate context stays visible.
         open_ready, open_message = self._keyword_candidate_open_state(running=running)
+        sugarcube = self._active_project_engine() == 'sugarcube'
+        page.start_btn.setText(KEYWORD_CANDIDATE_COPY['sugarcube_start'] if sugarcube else '提取关键词')
+        page.mode_label.setVisible(not sugarcube)
+        page.mode_combo.setVisible(not sugarcube)
         page.set_task_running(running)
         if hasattr(page, "stop_btn"):
             page.stop_btn.setText(
@@ -9151,9 +9160,9 @@ class MainWindow(QMainWindow):
             )
         page.set_candidate_context(self._keyword_candidate_info_text())
         page.set_controls(
-            start_enabled=self.translate_btn.isEnabled(),
+            start_enabled=open_ready if sugarcube else self.translate_btn.isEnabled(),
             resume_enabled=self.resume_btn.isEnabled(),
-            resume_visible=work_mode_spec(mode).supports_resume,
+            resume_visible=not sugarcube and work_mode_spec(mode).supports_resume,
             resume_label=self.resume_btn.text(),
             merge_enabled=merge_ready,
             merge_message=result_hint,
@@ -12664,6 +12673,11 @@ class MainWindow(QMainWindow):
 
     def _on_start_translation(self):
         spec = work_mode_spec(self._current_work_mode())
+        if self._active_project_engine() == 'sugarcube' and spec.mode in {
+            WorkMode.KEYWORD_EXTRACTION, WorkMode.SYNC_KEYWORD_EXTRACTION,
+        }:
+            self._start_sugarcube_keyword_screen()
+            return
         if not self._engine_allows_work_mode(spec.mode):
             from gui_qt.user_copy import MV_PROJECT_COPY
             message_box_information(self, '执行方式不可用', MV_PROJECT_COPY['unsupported'])
@@ -12796,6 +12810,38 @@ class MainWindow(QMainWindow):
                 TRANSLATION_PREFLIGHT_COPY["start_failed_title"],
                 TRANSLATION_PREFLIGHT_COPY["start_failed_message"],
             )
+
+    def _start_sugarcube_keyword_screen(self):
+        ready, reason = self._keyword_candidate_open_state()
+        if not ready:
+            message_box_information(self, KEYWORD_CANDIDATE_COPY['unavailable_title'], reason)
+            return
+        self._sugarcube_keyword_output_lines = []
+        self._start_cli_command('sugarcube_keywords', self.state.get_batch_script_path(),
+                                ['sugarcube-keywords', '--output', 'json', '--non-interactive'])
+
+    def _finish_sugarcube_keyword_screen(self):
+        copy = KEYWORD_CANDIDATE_COPY
+        try:
+            envelope = cli_contract.parse_result_envelope('\n'.join(self._sugarcube_keyword_output_lines)) or {}
+        except ValueError:
+            envelope = {}
+        self._active_command = ''
+        self._set_task_running(False)
+        result = envelope.get('result') or {}
+        count = int(result.get('candidate_count') or 0)
+        path = str(result.get('candidates_jsonl') or '')
+        if envelope.get('ok') and path and count:
+            self._remember_keyword_merge_candidates(path)
+            self._keyword_candidate_selection = self._load_keyword_candidate_selection(path, source='extraction')
+            self._sync_keywords_page_controls()
+            self._update_keyword_merge_btn_enabled()
+            message = copy['sugarcube_done'].format(count=count)
+        elif envelope.get('ok'):
+            message = copy['sugarcube_empty']
+        else:
+            message = (envelope.get('error') or {}).get('message') or copy['sugarcube_failed']
+        message_box_information(self, copy['sugarcube_start'], message)
 
     def _start_sugarcube_batch_preflight(self):
         """Show a read-only estimate without creating a translation workflow."""
@@ -14637,6 +14683,8 @@ class MainWindow(QMainWindow):
             self._translate_preflight_output_lines.append(text)
         elif self._active_command == "sugarcube_batch":
             self._sugarcube_batch_output_lines.append(text)
+        elif self._active_command == 'sugarcube_keywords':
+            self._sugarcube_keyword_output_lines.append(text)
         elif self._active_command == "apply_revision":
             self._apply_revision_stdout_lines.append(text)
 
@@ -15542,6 +15590,9 @@ class MainWindow(QMainWindow):
 
         if self._active_command == "sugarcube_batch":
             self._finish_sugarcube_batch_operation()
+            return
+        if self._active_command == 'sugarcube_keywords':
+            self._finish_sugarcube_keyword_screen()
             return
 
         if self._active_command == "translate_preflight":

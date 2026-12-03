@@ -8,6 +8,7 @@ import re
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Callable, Iterable
 
 from quality_review import keyword_history
@@ -45,6 +46,7 @@ class MergeSummary:
     skipped_user: int = 0
     overwritten: int = 0
     preview_lines: list[str] = field(default_factory=list)
+    review_warnings: list[str] = field(default_factory=list)
     backup_path: str = ''
     glossary_path: str = ''
     candidates_path: str = ''
@@ -310,14 +312,31 @@ def resolve_keyword_candidates_path(target: str) -> str:
     return resolved
 
 
+REVIEW_DECISIONS = ('pending', 'translate', 'preserve', 'skip')
+
+
+def candidate_review_decision(candidate: dict) -> str:
+    """Treat empty legacy suggestions as pending, and keep explicit decisions authoritative."""
+    if 'decision' in candidate:
+        return _compact_text(candidate['decision']).casefold()
+    source = _compact_text(candidate.get('source'))
+    target = _compact_text(candidate.get('suggested_target'))
+    if not target:
+        return 'pending'
+    return 'preserve' if _match_key(source) == _match_key(target) else 'translate'
+
+
 def classify_candidate_entry(candidate: dict) -> tuple[str, str, str] | None:
     source = _compact_text(candidate.get('source'))
     suggested_target = _compact_text(candidate.get('suggested_target'))
     if not source:
         return None
-    if not suggested_target or _match_key(source) == _match_key(suggested_target):
+    decision = candidate_review_decision(candidate)
+    if decision == 'preserve':
         return (GLOSSARY_SECTION_PRESERVE, source, source)
-    return (GLOSSARY_SECTION_NORMALIZE, source, suggested_target)
+    if decision == 'translate' and suggested_target:
+        return (GLOSSARY_SECTION_NORMALIZE, source, suggested_target)
+    return None
 
 
 def _find_preserve_term(glossary: dict, source: str) -> str:
@@ -366,13 +385,16 @@ def plan_merge_action(
 ) -> MergeAction | None:
     classified = classify_candidate_entry(candidate)
     if not classified:
+        source = _compact_text(candidate.get('source'))
+        decision = candidate_review_decision(candidate)
+        inactive = bool(source) and decision in {'pending', 'skip'}
         return MergeAction(
             candidate=candidate,
             section='',
-            source='',
+            source=source,
             target='',
-            status='skip_empty',
-            reason='missing source',
+            status='skip_user' if inactive else 'skip_empty',
+            reason=decision if inactive else 'missing source or translation, or invalid decision',
         )
 
     section, source, target = classified
@@ -601,15 +623,17 @@ def resolve_macro_setting_path_from_config(
 ) -> str:
     from foundation.project_asset_paths import resolve_macro_setting_path
 
-    batch = config.get('batch')
-    if not isinstance(batch, dict):
-        batch = {}
-    macro_configured = batch.get('macro_setting_file') or ''
-    return resolve_macro_setting_path(
+    sugarcube = config.get('engine') == 'sugarcube'
+    section = config.get('sync' if sugarcube else 'batch')
+    macro_configured = section.get('macro_setting_file') if isinstance(section, dict) else ''
+    path = resolve_macro_setting_path(
         macro_configured if isinstance(macro_configured, str) else '',
         game_root=game_root,
         tool_dir=tool_root,
     )
+    if sugarcube and (not game_root or not Path(path).resolve().is_relative_to(Path(game_root).resolve())):
+        return ''
+    return path
 
 
 def load_macro_setting_text(macro_path: str) -> str:
@@ -618,7 +642,7 @@ def load_macro_setting_text(macro_path: str) -> str:
     try:
         with open(macro_path, encoding='utf-8-sig') as handle:
             return handle.read()
-    except OSError:
+    except (OSError, UnicodeError):
         return ''
 
 
@@ -786,11 +810,11 @@ def preview_selected_merge_actions(
             continue
         counts['selected'] += 1
         action = row.action
-        if action.status in {'skip_empty', 'skip_low_confidence'}:
+        if action.status in {'skip_empty', 'skip_low_confidence', 'skip_user'}:
             counts['skipped'] += 1
             continue
         if action.status == 'skip_duplicate':
-            if overwrite:
+            if overwrite and action.existing_target and 'conflicts' in action.reason:
                 counts['overwrite'] += 1
             else:
                 counts['blocked_duplicate'] += 1
@@ -839,6 +863,10 @@ def merge_selected_candidates(
         if action is None:
             continue
 
+        if action.status == 'skip_user':
+            summary.skipped_user += 1
+            summary.preview_lines.append(_preview_line_for_action(action))
+            continue
         if action.status == 'skip_empty':
             summary.skipped_empty += 1
             summary.preview_lines.append(_preview_line_for_action(action))
@@ -880,6 +908,7 @@ def merge_keywords_to_glossary(
     interactive: bool = True,
     backup: bool = True,
     allow_history_review: bool = False,
+    macro_setting_text: str = '',
     input_func: Callable[[str], str] = input,
 ) -> MergeSummary:
     """Merge reviewed candidates while keeping uncertain history human-gated.
@@ -909,6 +938,20 @@ def merge_keywords_to_glossary(
         if quit_requested:
             break
 
+        if (interactive and candidate_review_decision(candidate) == 'pending'
+                and _compact_text(candidate.get('source'))
+                and _coerce_confidence(candidate.get('confidence')) >= min_confidence):
+            print(format_candidate_preview(candidate, plan_merge_action(candidate, glossary_after)))
+            choice = _compact_text(input_func('Decision [t=translate/p=preserve/s=skip/Enter=pending/q=quit]: ')).lower()
+            if choice == 'q':
+                break
+            if choice == 't':
+                candidate = {**candidate, 'decision': 'translate', 'suggested_target': input_func('Translation: ')}
+            elif choice == 'p':
+                candidate = {**candidate, 'decision': 'preserve'}
+            elif choice == 's':
+                candidate = {**candidate, 'decision': 'skip'}
+
         action = plan_merge_action(
             candidate,
             glossary_after,
@@ -918,6 +961,10 @@ def merge_keywords_to_glossary(
         if action is None:
             continue
 
+        if action.status == 'skip_user':
+            summary.skipped_user += 1
+            summary.preview_lines.append(_preview_line_for_action(action))
+            continue
         if action.status == 'skip_empty':
             summary.skipped_empty += 1
             summary.preview_lines.append(_preview_line_for_action(action))
@@ -931,6 +978,11 @@ def merge_keywords_to_glossary(
             summary.preview_lines.append(_preview_line_for_action(action))
             continue
 
+        macro_warnings = [warning for warning in detect_candidate_warnings(
+            candidate, action, macro_setting_text=macro_setting_text,
+        ) if warning.startswith('macro_setting')] if macro_setting_text else []
+        summary.review_warnings.extend(f'{action.source}: {warning}' for warning in macro_warnings)
+        summary.preview_lines.extend(f'! {action.source}: {warning}' for warning in macro_warnings)
         if (
             _history_requires_review(candidate)
             and not interactive
@@ -952,6 +1004,8 @@ def merge_keywords_to_glossary(
             should_apply = True
         elif interactive:
             print(format_candidate_preview(candidate, action))
+            for warning in macro_warnings:
+                print(warning)
             while True:
                 prompt = 'Add to glossary? [y/N/q]: '
                 choice = _compact_text(input_func(prompt)).lower()
