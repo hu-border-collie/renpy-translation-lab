@@ -119,6 +119,32 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), sample)
         self.model.assert_not_called()
 
+    def test_offline_keyword_jsonl_matches_baseline(self):
+        sample = self.original.replace(b'\r\n', b'\n').replace(
+            b'The ferry is ready to leave.',
+            b'We met Juniper by the Azure Gate with $GhostToken.\nWe called Dr. Vale.\nContinue.',
+        ).replace(
+            b'The log is updated.',
+            b'Juniper crossed the Azure Gate. We trust Juniper.\nThey called Dr. Vale with $GhostToken.',
+        ).replace(
+            b'</tw-storydata>',
+            b'<tw-passagedata pid="3" name="Landing" tags="">\n'
+            b'After the lights had all gone out and the rails had turned cold, we found Juniper and the Azure Gate. '
+            b'They decided to check the weather and wait for daylight before leaving on the next ferry.\n'
+            b'</tw-passagedata>\n'
+            b'<tw-passagedata pid="4" name="Depot" tags="">\n'
+            b'We waited for Juniper.\nContinue.\n'
+            b'</tw-passagedata>\n</tw-storydata>',
+        )
+        self.source.write_bytes(sample)
+        self.approve()
+        candidates = self.root / 'terms.jsonl'
+        _, screened = self.cli('sugarcube-keywords', '--candidates-jsonl', str(candidates))
+        self.assertEqual(screened['status'], 'screened', screened)
+        baseline = FIXTURE.with_name('offline_keyword_candidates.jsonl')
+        self.assertEqual(candidates.read_bytes(), baseline.read_text(encoding='utf-8').encode('utf-8'))
+        self.model.assert_not_called()
+
     def test_offline_batch_build_matches_frozen_sync_and_rejects_stale_packages(self):
         from execution.sugarcube_sync import SugarCubeSync
 
