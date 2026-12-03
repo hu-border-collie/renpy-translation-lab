@@ -227,7 +227,23 @@ python gemini_translate_batch.py apply <NEW_DIR>/manifest.json
 
 提交前复核源 HTML、覆盖审阅和全部分包摘要。回执丢失时，对同一包运行 `recover-submit <MANIFEST> --part N`。如果远端列表暂时看不到唯一匹配的任务，稍后重复恢复。查询确认已保存上传且尚未产生 job 时，才用 `submit <MANIFEST> --part N --resume` 继续。`status --local` 查看保存的进度，无需访问 Gemini。
 
-下载会在包目录 `batch-state/` 保留原始 JSONL、摘要和各包 `unresolved.json`。即使远端显示成功，失败、缺失或不符合目标 ID 的请求仍会留在未解决清单，供后续补译使用。下载和入库可重复执行，已落库结果与用量按原请求去重。父任务覆盖完整后，`check` 生成绑定预览。打开预览核对后再执行 `apply`。写回门禁会再次验证源 HTML、结果和预览摘要，只生成 `sugarcube.output_html` 指定的独立 HTML。
+下载会在包目录 `batch-state/` 保留原始 JSONL、摘要和各包 `unresolved.json`。即使远端显示成功，失败、缺失或不符合目标 ID 的请求仍会留在未解决清单。下载和入库可重复执行，已落库结果与用量按原请求去重。
+
+中断后先查看 `status <PARENT> --local`，再用 `sugarcube-batch-collect <PARENT>` 恢复回执、轮询并回收已完成分包。取消、过期和失败的任务也会先尝试收回可下载结果。未到终态、网络暂时失败或建单结果未知时，继续查询或恢复回执。确认从未建单的分包可以用 `--skip-unsubmitted` 关闭，把这些目标留给补译。
+
+```powershell
+python gemini_translate_batch.py sugarcube-batch-collect <PARENT>
+python gemini_translate_batch.py sugarcube-batch-retry <PARENT>
+python gemini_translate_batch.py submit <RETRY_MANIFEST> --part 1
+python gemini_translate_batch.py sugarcube-batch-collect <PARENT>
+python gemini_translate_batch.py sugarcube-batch-sync <PARENT>
+python gemini_translate_batch.py check <PARENT> --output json
+python gemini_translate_batch.py apply <PARENT>
+```
+
+`sugarcube-batch-retry` 将当前缺口放进父任务目录里的小 Batch，使用最新术语和宏设定。命令返回子清单路径，逐包提交时使用它，收回结果时继续使用父清单。少量缺口可直接用 `sugarcube-batch-sync` 显式启动耐久 Sync，沿用项目并发、次数和时限设置。进程中断后重跑同一命令会续跑冻结队列。若结果未知，确认可能重复付费后可加 `--retry-unknown`。已接受的译文继续保留。
+
+父任务覆盖完整后，`check` 生成绑定预览。打开预览核对后再执行 `apply`。写回门禁会再次验证源 HTML、结果和预览摘要，只生成 `sugarcube.output_html` 指定的独立 HTML。
 
 ```powershell
 python gemini_translate_batch.py doctor
@@ -241,7 +257,7 @@ python gemini_translate_batch.py apply <RUN>
 
 完成覆盖审阅后再导入相应 JSON。运行与检查产物保存在项目的 `logs/sync_runs/`。检查通过后，打开返回的 HTML 预览，核对正文、选项和状态差分，再执行 `apply`。检查清单绑定结果、源快照、译版预览和输出路径。结构阻断、配置为阻断的质量问题或绑定对象发生变化时，写回停止。输出经过原子落盘，重复应用会复核已写出的 HTML。
 
-如果进程中断且运行仍可恢复，使用 `sync-resume <RUN>`。次数或时限耗尽后，通过 `sync-status <RUN>` 确认运行已结束，调整预算，再用 `sync-derive <RUN>` 派生。保持源 HTML、覆盖审阅范围、请求分组和模型配置一致。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标。最终对收齐全量结果的派生运行执行 `check`、审阅绑定预览、再 `apply`。单条结构失败也可使用这一流程补译。Batch 未解决项补译、动态 UI 与高级检索仍在后续范围。 [适配方案](plans/twine-sugarcube-adapter.md)
+如果进程中断且运行仍可恢复，使用 `sync-resume <RUN>`。次数或时限耗尽后，通过 `sync-status <RUN>` 确认运行已结束，调整预算，再用 `sync-derive <RUN>` 派生。保持源 HTML、覆盖审阅范围、请求分组和模型配置一致。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标。最终对收齐全量结果的派生运行执行 `check`、审阅绑定预览、再 `apply`。单条结构失败也可使用这一流程补译。 [适配方案](plans/twine-sugarcube-adapter.md)
 
 ### 1. 生成预览
 

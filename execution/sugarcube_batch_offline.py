@@ -113,7 +113,7 @@ class OfflineBatch:
         }
 
 
-def build_offline_batch(plan_build, snapshot, context_fingerprints):
+def build_offline_batch(plan_build, snapshot, context_fingerprints, *, retry_of=None):
     """Shard the frozen plan without regrouping any translation target."""
     settings = snapshot.settings
     limits = {"max_requests": settings.batch_max_requests,
@@ -150,6 +150,8 @@ def build_offline_batch(plan_build, snapshot, context_fingerprints):
         "parts": descriptions,
         "totals": totals,
     }
+    if retry_of is not None:
+        manifest["retry_of"] = retry_of
     manifest["manifest_sha256"] = payload_sha256(manifest)
     return OfflineBatch(manifest, parts)
 
@@ -187,10 +189,12 @@ def read_manifest(path):
     return manifest
 
 
-def verify_offline_batch(manifest_path, snapshot):
+def verify_offline_batch(manifest_path, snapshot, *, retry_of=None):
     """Reject stale scope or altered package artifacts before any future use."""
     path = Path(manifest_path).resolve()
     manifest = read_manifest(path)
+    if manifest.get("retry_of") != retry_of:
+        raise ValueError("SugarCube Batch retry belongs to another parent package.")
     if (snapshot.review_error or manifest["coverage_review"] != "confirmed"
             or manifest["source_identity"] != snapshot.sync.source_identity
             or manifest["scope_sha256"] != payload_sha256(sorted(snapshot.sync.occurrences))):
@@ -225,7 +229,8 @@ def verify_offline_batch(manifest_path, snapshot):
                 raise ValueError("SugarCube Batch request or target mapping changed; rebuild the offline package.")
             keys.add(row["key"])
             ids.update(expected)
-    if ids != snapshot.sync.occurrences.keys() or len(keys) != manifest["totals"]["request_count"]:
+    valid_scope = bool(ids) and ids <= snapshot.sync.occurrences.keys() if retry_of else ids == snapshot.sync.occurrences.keys()
+    if not valid_scope or len(keys) != manifest["totals"]["request_count"]:
         raise ValueError("SugarCube Batch target mapping incomplete; rebuild the offline package.")
     if next(remaining, None) is not None:
         raise ValueError("SugarCube Batch frozen plan is incomplete; rebuild the offline package.")

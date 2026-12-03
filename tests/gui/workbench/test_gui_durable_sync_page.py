@@ -438,6 +438,38 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.assertIn("7/9", info.call_args.args[2])
         self.assertIn("JOB_STATE_SUCCEEDED", info.call_args.args[2])
 
+    def test_sugarcube_batch_gap_recovery_starts_only_after_explicit_confirmation(self) -> None:
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(json.dumps({"kind": "sugarcube_gemini_batch_offline"}), encoding="utf-8")
+            with (
+                mock.patch.object(self.window, "_active_project_engine", return_value="sugarcube"),
+                mock.patch("gui_qt.app.QInputDialog.getItem", return_value=("启动或继续 Sync 补译", True)),
+                mock.patch("gui_qt.app.QFileDialog.getOpenFileName", return_value=(str(manifest), "")),
+                mock.patch("gui_qt.app.message_box_question", side_effect=("no", "yes")),
+                mock.patch.object(self.window, "_start_cli_command", return_value=True) as start,
+            ):
+                self.window._start_sugarcube_batch_operation()
+                start.assert_not_called()
+                self.window._start_sugarcube_batch_operation()
+                self.assertEqual(start.call_args.args[2], ["sugarcube-batch-sync", str(manifest),
+                                                            "--output", "json", "--non-interactive"])
+            retry_path = str(Path(tmp) / 'retry' / 'manifest.json')
+        self.window._active_command = "sugarcube_batch"
+        self.window._on_cli_stdout_line_ready(json.dumps(cli_contract.success_envelope(
+            "sugarcube-batch-retry", status="retry_built", artifacts={}, result={
+                "valid_items": 7, "expected_items": 9, "unresolved_items": 2, "parts": [],
+                "collection_complete": False, "retry_number": 1, "retry_manifest_path": retry_path,
+                "retry_packages": [{"retry": 1, "manifest_path": retry_path, "parts": []}],
+            },
+        )))
+        with mock.patch("gui_qt.app.message_box_information") as info:
+            self.window._finish_sugarcube_batch_operation()
+        self.assertEqual(self.window._sugarcube_batch_manifest, retry_path)
+        self.assertIn("已创建第 1 轮小 Batch", info.call_args.args[2])
+
     def test_preflight_facts_missing_summary_keys_do_not_crash(self) -> None:
         payload = {
             "strategy": "sync",

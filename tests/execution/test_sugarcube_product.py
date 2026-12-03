@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from io import StringIO
 import json
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
@@ -296,6 +297,157 @@ class SugarCubeProductTests(unittest.TestCase):
                 self.assertEqual(self.cli('check', target)[1]['result']['check']['writeback_gate']['decision'], 'deny')
                 self.assertFalse(self.cli('apply', target, '--force')[1]['ok'])
                 self.assertFalse(self.output.exists())
+        self.model.assert_not_called()
+
+    def test_batch_gap_retry_then_interrupted_sync_uses_current_context_and_one_parent(self):
+        from execution.sync_run_service import SyncRunService
+        from providers.model_usage_ledger import query_usage
+
+        package = self.build_fake_batch(max_requests=10)
+        parent = str(package / 'manifest.json')
+        original_manifest = json.loads(Path(parent).read_text(encoding='utf-8'))
+        failed = max(original_manifest['parts'][0]['requests'], key=lambda row: len(row['expected_ids']))
+        self.assertGreater(len(failed['expected_ids']), 1)
+        rows = [json.loads(line) for line in (package / 'part-0001.jsonl').read_text(encoding='utf-8').splitlines()]
+        failed_prompt = json.loads(next(row for row in rows if row['key'] == failed['key'])
+                                   ['request']['contents'][0]['parts'][0]['text'])
+        sync_tail = failed['expected_ids'][0]
+        source = next(row['text'] for row in failed_prompt['texts'] if row['occurrence_id'] == sync_tail)
+        term = re.search(r'[A-Za-z]{3,}', source).group()
+        remote = FakeGeminiBatch()
+
+        def drop_tail(rows):
+            for row in rows:
+                part = row['response']['candidates'][0]['content']['parts'][0]
+                model = json.loads(part['text'])
+                model['translations'] = [item for item in model['translations'] if item['id'] != sync_tail]
+                part['text'] = json.dumps(model)
+            return rows
+
+        with mock.patch.object(batch, 'create_batch_client', return_value=remote):
+            self.assertFalse(self.cli('sugarcube-batch-retry', parent)[1]['ok'])
+            self.assertFalse(self.cli('sugarcube-batch-sync', parent)[1]['ok'])
+            self.model.assert_not_called()
+            _, submitted = self.cli('submit', parent, '--part', '1')
+            job = submitted['result']['parts'][0]['job_name']
+            remote.complete(job, transform=lambda rows: [
+                {'key': row['key'], 'status': {'code': 13}} if row['key'] == failed['key'] else row for row in rows
+            ])
+            _, collected = self.cli('sugarcube-batch-collect', parent)
+            self.assertTrue(collected['result']['collection_complete'])
+            self.assertEqual(collected['result']['unresolved_items'], len(failed['expected_ids']))
+            from execution.sugarcube_batch_store import BatchResultStore
+
+            store = BatchResultStore(original_manifest, package / 'batch-state', output_lock_dir=self.root / 'locks')
+            before = store.list_item_results()
+            self.assertTrue(before)
+            self.glossary(**{term: '补译指定术语'})
+            self.macro('Current Batch retry setting')
+            self.source.write_bytes(self.original + b'\n')
+            self.assertFalse(self.cli('sugarcube-batch-retry', parent)[1]['ok'])
+            self.source.write_bytes(self.original)
+            _, built = self.cli('sugarcube-batch-retry', parent)
+            self.assertTrue(built['ok'], built)
+            retry_path = Path(built['result']['retry_manifest_path'])
+            retry_manifest = json.loads(retry_path.read_text(encoding='utf-8'))
+            self.assertEqual(retry_manifest['retry_of'], original_manifest['manifest_sha256'])
+            actual = {item for part in retry_manifest['parts'] for req in part['requests'] for item in req['expected_ids']}
+            self.assertEqual(actual, set(failed['expected_ids']))
+            self.assertTrue(self.cli('sugarcube-batch-verify', str(retry_path))[1]['ok'])
+            text = (retry_path.parent / 'part-0001.jsonl').read_text(encoding='utf-8')
+            self.assertIn('Current Batch retry setting', text)
+            self.assertIn('补译指定术语', text)
+            self.assertFalse(self.cli('sugarcube-batch-sync', parent)[1]['ok'])
+            for index in range(1, len(retry_manifest['parts']) + 1):
+                _, sent = self.cli('submit', str(retry_path), '--part', str(index))
+                self.assertTrue(sent['ok'], sent)
+                remote.complete(sent['result']['parts'][index - 1]['job_name'], transform=drop_tail)
+                _, tail = self.cli('sugarcube-batch-collect', parent)
+                self.assertTrue(tail['ok'], tail)
+            self.assertEqual(tail['result']['unresolved_items'], 1)
+            used = query_usage(self.root)['totals']['total_tokens']
+            self.assertTrue(self.cli('sugarcube-batch-collect', parent)[1]['ok'])
+            self.assertEqual(used, query_usage(self.root)['totals']['total_tokens'])
+            self.assertEqual(remote.download_calls, 1 + len(retry_manifest['parts']))
+
+        self.macro('Latest Sync supplement setting')
+        self.config['sugarcube'].update(max_in_flight=3, max_elapsed_seconds=1234, max_total_attempts_per_run=7)
+        self.save_config()
+        self.model.side_effect = lambda payload, *_args, **_kwargs: {
+            **self.respond(payload),
+            'usage_metadata': {'promptTokenCount': 5, 'candidatesTokenCount': 3, 'totalTokenCount': 8},
+        }
+        with mock.patch.object(SyncRunService, '_execute', side_effect=OSError('fixture interrupted after bootstrap')):
+            self.assertFalse(self.cli('sugarcube-batch-sync', parent)[1]['ok'])
+        self.model.assert_not_called()
+        _, interrupted = self.cli('status', parent, '--local')
+        self.assertTrue(interrupted['result']['sync_in_progress'])
+        sync_id = interrupted['result']['sync_run_id']
+        self.assertFalse(self.cli('sugarcube-batch-retry', parent)[1]['ok'])
+        with mock.patch.object(BatchResultStore, 'record_sync', side_effect=OSError('fixture interrupted before parent import')):
+            self.assertFalse(self.cli('sugarcube-batch-sync', parent)[1]['ok'])
+        self.model.assert_called_once()
+        _, complete = self.cli('sugarcube-batch-sync', parent)
+        self.assertTrue(complete['ok'], complete)
+        self.assertEqual(complete['result']['unresolved_items'], 0)
+        self.assertEqual(complete['result']['sync_run_id'], sync_id)
+        self.model.assert_called_once()
+        prompt = self.model.call_args.args[0]['contents']
+        self.assertEqual(json.loads(prompt)['expected_ids'], [sync_tail])
+        self.assertIn('Latest Sync supplement setting', prompt)
+        policy = json.loads(SyncRunStore(package / 'batch-state/sync-runs', sync_id).get_run()['policy_json'])
+        self.assertEqual((policy['max_in_flight'], policy['max_elapsed_seconds'], policy['max_total_attempts_per_run']),
+                         (3, 1234, 7))
+        self.assertEqual(query_usage(self.root)['totals']['total_tokens'], used + 8)
+        self.assertTrue(self.cli('sugarcube-batch-sync', parent)[1]['ok'])
+        self.model.assert_called_once()
+        self.assertEqual(query_usage(self.root)['totals']['total_tokens'], used + 8)
+        current = {row['item_id']: row for row in store.list_item_results()}
+        self.assertEqual(before, [current[row['item_id']] for row in before])
+        _, checked = self.cli('check', parent)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'allow', checked)
+        preview = Path(checked['artifacts']['preview_html']).read_bytes()
+        self.source.write_bytes(self.original + b'\n')
+        self.assertFalse(self.cli('apply', parent, '--force')[1]['ok'])
+        self.assertFalse(self.output.exists())
+        self.source.write_bytes(self.original)
+        self.assertTrue(self.cli('apply', parent)[1]['ok'])
+        self.assertEqual(self.output.read_bytes(), preview)
+        self.assertEqual(self.source.read_bytes(), self.original)
+
+    def test_batch_collect_cancelled_expired_and_failed_parts_before_repair(self):
+        from google.genai.errors import ClientError
+
+        first = self.build_fake_batch()
+        for state in ('JOB_STATE_CANCELLED', 'JOB_STATE_EXPIRED', 'JOB_STATE_FAILED'):
+            with self.subTest(state=state):
+                package = first if state == 'JOB_STATE_CANCELLED' else self.root / state
+                if package != first:
+                    self.assertTrue(self.cli('sugarcube-batch-build', '--output-dir', str(package))[1]['ok'])
+                parent = str(package / 'manifest.json')
+                remote = FakeGeminiBatch()
+                remote.lose_receipt = True
+                with mock.patch.object(batch, 'create_batch_client', return_value=remote):
+                    self.assertFalse(self.cli('submit', parent, '--part', '1')[1]['ok'])
+                    if state != 'JOB_STATE_FAILED':
+                        remote.complete('batches/job-1')
+                    remote.jobs['batches/job-1'].state = state
+                    if state == 'JOB_STATE_EXPIRED':
+                        remote.files.download = mock.Mock(side_effect=ClientError(404, {'message': 'fake expired'}))
+                    _, collected = self.cli('sugarcube-batch-collect', parent, '--skip-unsubmitted')
+                    self.assertTrue(collected['ok'], collected)
+                    self.assertEqual(remote.create_calls, 1)
+                    result = collected['result']
+                    self.assertTrue(result['collection_complete'])
+                    self.assertEqual(result['parts'][0]['job_state'], state)
+                    self.assertGreater(result['unresolved_items'], 0)
+                    self.assertEqual(bool(result['valid_items']), state == 'JOB_STATE_CANCELLED')
+                    report = json.loads(Path(result['parts'][1]['unresolved_path']).read_text(encoding='utf-8'))
+                    self.assertEqual(report['requests'][0]['reason'], 'unsubmitted_skipped')
+                    self.assertFalse(self.cli('submit', parent, '--part', '2')[1]['ok'])
+                    _, retry = self.cli('sugarcube-batch-retry', parent)
+                    self.assertTrue(retry['ok'], retry)
+                    self.assertEqual(remote.create_calls, 1)
         self.model.assert_not_called()
 
     def save_config(self):

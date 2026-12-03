@@ -35,6 +35,9 @@ class BatchResultStore:
                 CREATE TABLE IF NOT EXISTS imports (
                     shard TEXT PRIMARY KEY, raw_sha256 TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS recovery_imports (
+                    receipt TEXT PRIMARY KEY, relative_path TEXT, sha256 TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS artifacts (
                     kind TEXT PRIMARY KEY, relative_path TEXT NOT NULL,
                     sha256 TEXT NOT NULL, schema_version INTEGER NOT NULL
@@ -51,24 +54,58 @@ class BatchResultStore:
             raise ValueError("Invalid SugarCube Batch artifact path.")
         return path
 
-    def record_part(self, part, digest, winners):
+    def record_part(self, part, digest, winners, *, receipt=None, raw_path=None):
         """Commit a part's validated rows and its raw receipt as one transaction."""
         expected = {item for request in part["requests"] for item in request["expected_ids"]}
-        if not winners.keys() <= expected:
+        self._record(part["file"], expected, digest, winners, receipt=receipt, raw_path=raw_path)
+
+    def record_sync(self, run_id, expected, digest, winners, path):
+        """Keep the verified Sync projection alongside the original Batch receipts."""
+        receipt = "sync/" + run_id
+        self._record(receipt, expected, digest, winners, receipt=receipt, raw_path=path)
+
+    def _record(self, shard, expected, digest, winners, *, receipt, raw_path):
+        if not winners.keys() <= expected <= self.expected or (winners and not digest):
             raise ValueError("SugarCube Batch result contains a non-target ID.")
+        relative = None if raw_path is None else raw_path.resolve().relative_to(self.run_dir).as_posix()
+        digest = digest or ""
         with self.connect() as con:
-            shard = part["file"]
-            saved = con.execute("SELECT raw_sha256 FROM imports WHERE shard=?", (shard,)).fetchone()
+            if receipt is None:
+                saved = con.execute("SELECT raw_sha256 FROM imports WHERE shard=?", (shard,)).fetchone()
+                expected_receipt = (digest,)
+            else:
+                saved = con.execute("SELECT sha256, relative_path FROM recovery_imports WHERE receipt=?",
+                                    (receipt,)).fetchone()
+                expected_receipt = (digest, relative)
             if saved is not None:
-                if saved[0] != digest:
+                if tuple(saved) != expected_receipt:
                     raise ValueError("SugarCube Batch imported raw results changed.")
                 return
             from quality_review.translation_plan import canonical_json
 
-            con.executemany("INSERT INTO winners VALUES (?, ?, ?, ?)", (
-                (item, canonical_json(text), payload_sha256(text), shard) for item, text in winners.items()
+            con.executemany("INSERT INTO winners VALUES (?, ?, ?, ?) ON CONFLICT(item_id) DO NOTHING", (
+                (item, canonical_json(text), payload_sha256(text), receipt or shard) for item, text in winners.items()
             ))
-            con.execute("INSERT INTO imports VALUES (?, ?)", (shard, digest))
+            if receipt is None:
+                con.execute("INSERT INTO imports VALUES (?, ?)", (shard, digest))
+            else:
+                con.execute("INSERT INTO recovery_imports VALUES (?, ?, ?)", (receipt, relative, digest))
+
+    def receipts(self):
+        """Read durable collection markers without creating state on local status."""
+        if not self.database.is_file():
+            return {}, {}
+        with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)) as con:
+            tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "imports" not in tables:
+                return {}, {}
+            if [row[0] for row in con.execute("SELECT digest FROM parent")] != [self.run_id]:
+                raise ValueError("SugarCube Batch result database belongs to another manifest.")
+            originals = dict(con.execute("SELECT shard, raw_sha256 FROM imports"))
+            retries = {key: (relative, digest) for key, relative, digest in con.execute(
+                "SELECT receipt, relative_path, sha256 FROM recovery_imports"
+            )} if "recovery_imports" in tables else {}
+            return originals, retries
 
     def list_item_results(self):
         if not self.database.is_file():
@@ -97,17 +134,28 @@ class BatchResultStore:
         return {"plan": plan, "payload_sha256": self.run_id}
 
     def verify_integrity(self):
-        with self.connect() as con:
-            receipts = dict(con.execute("SELECT shard, raw_sha256 FROM imports"))
+        receipts, recoveries = self.receipts()
         parts = {part["file"] for part in self.manifest["parts"]}
         for shard, digest in receipts.items():
             if shard not in parts:
                 return ["unexpected_part_receipt"]
             raw = self.resolve_artifact_path(Path(shard).stem + "/results.jsonl")
-            if not raw.is_file() or atomic_io.file_sha256(raw) != digest:
+            if digest and (not raw.is_file() or atomic_io.file_sha256(raw) != digest):
                 return ["invalid_raw_receipt"]
         if receipts.keys() != parts:
             return ["missing_part_receipt"]
+        for relative, digest in recoveries.values():
+            if digest:
+                if relative is None:
+                    return ["missing_recovery_receipt"]
+                raw = self.resolve_artifact_path(relative)
+                if not raw.is_file() or atomic_io.file_sha256(raw) != digest:
+                    return ["invalid_recovery_receipt"]
+        receipts_with_results = {key for key, digest in receipts.items() if digest} | {
+            key for key, (_, digest) in recoveries.items() if digest
+        }
+        if any(row["shard"] not in receipts_with_results for row in self.list_item_results()):
+            return ["missing_winner_receipt"]
         return []
 
     def get_artifact(self, *, kind):
