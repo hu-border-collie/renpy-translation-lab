@@ -48,7 +48,7 @@ class _MacroSetting:
 
     @cached_property
     def required_units(self):
-        return _context_units({"setting": [self.text]}) if self.text else 0
+        return macro_setting_budget(self.text, self.budget)["required_units_per_request"]
 
 
 @dataclass
@@ -63,6 +63,16 @@ class _BlockFit:
 
 def _context_units(context):
     return len(plans.canonical_json({"project_context": context})) - 1 if context else 0
+
+
+def _macro_budget_fields(required, budget):
+    return {"budget_per_request": budget, "required_units_per_request": required,
+            "over_budget_units": max(0, required - budget)}
+
+
+def macro_setting_budget(text: str, budget: int) -> dict[str, int]:
+    """Use the translation preflight's exact serialized Setting cost before building a plan."""
+    return _macro_budget_fields(_context_units({"setting": [text]}) if text else 0, budget)
 
 
 def _output_estimate(rows):
@@ -252,7 +262,7 @@ def macro_setting_preflight(plan, budget, file_status):
         status = ("disabled" if budget == 0 else "over_budget" if summary["over_budget_requests"]
                   else "input_limited" if summary["over_input_requests"] else "included")
     return {
-        "status": status, "budget_per_request": budget, "required_units_per_request": required,
+        "status": status, **_macro_budget_fields(required, budget),
         **summary,
     }
 

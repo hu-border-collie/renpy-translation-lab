@@ -23,6 +23,8 @@ class BatchCliContractTests(unittest.TestCase):
             return [command, "--output-dir", "offline-batch"]
         if command == "sugarcube-batch-verify":
             return [command, "manifest.json"]
+        if command == "sugarcube-macro-publish":
+            return [command, "--review-sha256", "0" * 64]
         if command == 'work-submit':
             return [command, 'manifest.json', 'submission.json']
         if command.startswith('work-') and command != 'work-export':

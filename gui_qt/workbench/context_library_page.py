@@ -24,6 +24,7 @@ from ..user_copy import (
     ENGINE_SNAPSHOT_COPY,
     PROGRESS_DISPLAY_COPY,
     PROJECT_ANALYSIS_COPY,
+    SUGARCUBE_MACRO_COPY,
     TASK_PROJECT_GATE_COPY,
 )
 from ..work_modes import WorkMode
@@ -236,6 +237,11 @@ class ContextLibraryPage(QFrame):
             lambda: self._trigger_action("reuse_candidates")
         )
         engine_layout.addWidget(self.reuse_candidates_btn)
+        self.sugarcube_macro_btn = QPushButton(SUGARCUBE_MACRO_COPY['entry'])
+        self.sugarcube_macro_btn.setObjectName('context_sugarcube_macro_btn')
+        self.sugarcube_macro_btn.setToolTip(SUGARCUBE_MACRO_COPY['entry_tip'])
+        self.sugarcube_macro_btn.clicked.connect(lambda: self._trigger_action('sugarcube_macro'))
+        engine_layout.addWidget(self.sugarcube_macro_btn)
         engine_layout.addStretch(1)
         outer.addWidget(self.engine_actions_bar)
 
@@ -538,6 +544,8 @@ class ContextLibraryPage(QFrame):
         self.reuse_candidates_btn.setToolTip(ENGINE_SNAPSHOT_COPY[
             "reuse_entry_tip" if reuse_supported else "reuse_unsupported"
         ])
+        self.sugarcube_macro_btn.setVisible(self._engine == 'sugarcube')
+        self.sugarcube_macro_btn.setEnabled(not self._running and self._has_project and self._engine == 'sugarcube')
         self.context_actions.reflow()
 
     def _trigger_project_analysis_primary(self) -> None:

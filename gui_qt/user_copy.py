@@ -1956,6 +1956,28 @@ REPAIR_RECOVERY_COPY = {
     "resume_hint": "可从命令参考复制恢复命令。填写原报告及运行目录，并沿用原有参数。",
 }
 
+SUGARCUBE_MACRO_COPY = {
+    'entry': '宏设定草拟与发布',
+    'entry_tip': '用已审阅的可见文本和术语表离线生成草稿，预览差异和预算后发布。',
+    'title': 'SugarCube 宏设定草稿',
+    'generate_failed': '离线草拟失败。请在诊断日志中查看覆盖审阅或草稿路径的提示。',
+    'editor': '可编辑草稿',
+    'diff': '与已发布版本的差异',
+    'no_diff': '草稿与已发布版本一致。',
+    'budget': '每请求 {required_units_per_request} / {budget_per_request} 估算单位',
+    'over_budget': '超出 {over_budget_units} 单位。请精简后发布，避免翻译时整段跳过。',
+    'disabled': '当前项目的宏设定预算为 0，无法发布。',
+    'empty': '请先填写草稿。',
+    'unsaved': '请先保存当前编辑，再确认发布。',
+    'save': '保存草稿',
+    'publish': '确认发布',
+    'confirm': '将这份已审阅的草稿发布到以下文件？\n{target}\n已有文件会先备份。',
+    'published': '已发布到 {target}',
+    'backup': '旧版本备份在 {backup}',
+    'discard': '放弃尚未保存的草稿编辑？',
+    'stale': '项目路径或宏设定预算已改变，请关闭窗口后重新审阅。',
+}
+
 SUGARCUBE_PROJECT_COPY = {
     "source_label": "SugarCube 原始 HTML",
     "source_description": "填写项目内的 Twine 导出 HTML。相对路径以游戏根目录为基准。",

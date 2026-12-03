@@ -213,6 +213,16 @@ python gemini_translate_batch.py merge-keywords-to-glossary <CANDIDATES.jsonl>
 
 可通过 `sync.macro_setting_file` 提供项目级角色口吻、称呼和世界观设定，默认为项目内的 `macro_setting.md`。路径须解析到当前项目内。宏设定和术语共用装填顺序，分别有预算。宏设定使用 `sugarcube.macro_setting_input_budget`，默认每请求 512 个输入估算单位，填 0 可关闭。超出宏预算或装不进剩余窗口时整段跳过，预检报告原因、所需额度、实际占用及两项合计让位。已创建运行使用保存的设定，派生时未解决目标读取当前文件。
 
+完成覆盖审阅和术语审定后，可以全程离线草拟、编辑和发布宏设定。默认从最多三个代表性 passage 提取审定称呼、口吻原句和明确陈述的世界观原句。世界观原句需结合剧情核对。可重复传入 `--passage ID_OR_NAME` 指定最多三个 passage。草稿默认保存在 `translation_context/sugarcube_macro_setting.draft.md`。也可给这三个命令传入相同的 `--draft`，在项目内另选 Markdown 草稿。
+
+```powershell
+python gemini_translate_batch.py sugarcube-macro-draft
+python gemini_translate_batch.py sugarcube-macro-preview
+python gemini_translate_batch.py sugarcube-macro-publish --review-sha256 <RECEIPT>
+```
+
+编辑草稿后运行预览，查看与当前文件的完整差异及使用翻译预检同一计量得出的估算单位。超额会显示所需、上限及超出量，并阻止发布。确认差异后，用预览给出的回执发布。草稿、目标文件或预算变化后须重新预览；发布时原文件会备份到同目录。运行完整 `translate-preflight` 可继续核对正式翻译请求中宏设定的装填情况。
+
 SugarCube 的 Gemini Batch 先做离线预检和本地封包。下面三个命令无需 API Key。
 
 ```powershell

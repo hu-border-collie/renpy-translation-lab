@@ -165,6 +165,7 @@ DURABLE_SYNC_COMMANDS = frozenset(
 )
 TRANSLATE_PREFLIGHT_COMMAND = 'translate-preflight'
 SUGARCUBE_OFFLINE_BATCH_COMMANDS = frozenset({'sugarcube-batch-build', 'sugarcube-batch-verify'})
+SUGARCUBE_MACRO_COMMANDS = frozenset({'sugarcube-macro-draft', 'sugarcube-macro-preview', 'sugarcube-macro-publish'})
 SUGARCUBE_BATCH_RECOVERY_COMMANDS = frozenset({
     'sugarcube-batch-collect', 'sugarcube-batch-retry', 'sugarcube-batch-sync',
 })
@@ -253,6 +254,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         *REVIEW_INDEX_COMMANDS,
         TRANSLATE_PREFLIGHT_COMMAND,
         *SUGARCUBE_OFFLINE_BATCH_COMMANDS,
+        *SUGARCUBE_MACRO_COMMANDS,
         *SUGARCUBE_BATCH_RECOVERY_COMMANDS,
     }
 )
@@ -23827,6 +23829,22 @@ def build_arg_parser():
     sugarcube_keywords.add_argument('--candidates-jsonl', default='', metavar='PATH',
         help='New candidate file. Defaults to a timestamped file in the project translation_context directory.')
 
+    for command, help_text in (
+        ('sugarcube-macro-draft', 'Draft a SugarCube macro setting from approved passages and the glossary offline.'),
+        ('sugarcube-macro-preview', 'Show the draft diff and exact translation preflight budget without publishing.'),
+        ('sugarcube-macro-publish', 'Publish a reviewed, in-budget draft to the project-local Sync setting.'),
+    ):
+        macro_parser = subparsers.add_parser(command, help=help_text)
+        add_machine_output_argument(macro_parser)
+        macro_parser.add_argument('--draft', metavar='PATH',
+            help='Project-local Markdown draft. Defaults to translation_context/sugarcube_macro_setting.draft.md.')
+        if command == 'sugarcube-macro-draft':
+            macro_parser.add_argument('--passage', action='append', default=[], metavar='ID_OR_NAME',
+                help='Choose a reviewed passage by ID or name. Repeat up to three times. Defaults to an offline sample.')
+        if command == 'sugarcube-macro-publish':
+            macro_parser.add_argument('--review-sha256', required=True, metavar='RECEIPT',
+                help='Confirmation receipt printed by sugarcube-macro-preview for this exact diff.')
+
     merge_keywords_parser = subparsers.add_parser(
         'merge-keywords-to-glossary',
         help='Review keyword_candidates.jsonl entries and append accepted ones to glossary.json.',
@@ -24492,6 +24510,37 @@ def _run_keyword_merge(args, default_glossary, **review_options):
         allow_history_review=bool(args.yes), **review_options,
     )
     return asdict(summary) if isinstance(summary, keyword_glossary_merge.MergeSummary) else summary
+
+
+def _run_sugarcube_macro(args, config_file):
+    from engine_adapters.project_config import read_project_configuration
+    from execution.sugarcube_macro import build_macro_draft, macro_workspace, preview_macro_draft, publish_macro_draft
+
+    config = read_project_configuration(config_file)
+    workspace = macro_workspace(config, config_file, args.draft)
+    if args.command == 'sugarcube-macro-publish':
+        result = publish_macro_draft(workspace, args.review_sha256)
+    else:
+        draft = (build_macro_draft(config, config_file, workspace, passages=args.passage)
+                 if args.command == 'sugarcube-macro-draft' else {})
+        result = preview_macro_draft(workspace)
+        del result['draft'], result['published']
+        if draft:
+            result.update(draft, status='drafted')
+    if args.output != 'json':
+        print(f"Draft: {result['draft_path']}\nSync macro setting: {result['target_path']}")
+        budget = result['budget']
+        print(f"Input estimate: {budget['required_units_per_request']} / {budget['budget_per_request']} units "
+              f"(over by {budget['over_budget_units']})")
+        if args.command == 'sugarcube-macro-preview':
+            print(result['diff'] or 'No changes.')
+            if result['can_publish']:
+                print(f"Review receipt: {result['review_sha256']}")
+            else:
+                print(f"Publication blocked: {result['status']}")
+        elif args.command == 'sugarcube-macro-publish':
+            print(f"{result['status']}. Backup: {result['backup_path'] or '(none)'}")
+    return result
 
 
 class _SugarCubeBatchTransport:
@@ -25739,7 +25788,7 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
             risks.append(_preflight_risk(
                 'SUGARCUBE_MACRO_SETTING_OVER_BUDGET', 'warning',
                 f"宏设定整体需要 {macro['required_units_per_request']} 个输入估算单位，"
-                f"超过每请求上限 {macro['budget_per_request']}，已整段跳过。"
+                f"超过每请求上限 {macro['budget_per_request']}（超出 {macro['over_budget_units']} 单位），已整段跳过。"
                 "请精简文件或调整 sugarcube.macro_setting_input_budget。",
             ))
         if macro['over_input_requests']:
@@ -26070,6 +26119,8 @@ def dispatch_command(parser, args):
         return _run_sugarcube_batch_package(args)
     if command == 'sugarcube-keywords':
         return _run_sugarcube_keywords(args, config_file)
+    if command in SUGARCUBE_MACRO_COMMANDS:
+        return _run_sugarcube_macro(args, config_file)
     if command == 'merge-keywords-to-glossary':
         from engine_adapters.project_config import project_engine, read_sugarcube_project_config
 
@@ -27043,6 +27094,11 @@ def build_machine_success_envelope(command, value, args):
     if command == 'sugarcube-keywords':
         return cli_contract.success_envelope(command, status='screened' if value['candidate_count'] else 'no_work',
                                              result=value, artifacts={'candidates_jsonl': value['candidates_jsonl']})
+
+    if command in SUGARCUBE_MACRO_COMMANDS:
+        return cli_contract.success_envelope(command, status=value['status'], result=value,
+                                             artifacts={'macro_draft': value['draft_path'],
+                                                        'macro_setting_backup': value.get('backup_path', '')})
 
     if isinstance(value, dict) and value.get('sugarcube_batch_parent'):
         payload = {key: item for key, item in value.items() if key != 'sugarcube_batch_parent'}

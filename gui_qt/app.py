@@ -491,6 +491,7 @@ from .user_copy import (
     PROJECT_ANALYSIS_COPY,
     COVERAGE_REVIEW_COPY,
     KEYWORD_CANDIDATE_COPY,
+    SUGARCUBE_MACRO_COPY,
     FINAL_REVIEW_RECOVERY_MESSAGE,
     format_final_review_failure_reasons,
     format_job_fact,
@@ -3175,6 +3176,9 @@ class MainWindow(QMainWindow):
             message_box_information(self, "请先选择项目", "请先选择游戏的 work 目录。")
             return
 
+        if name == 'sugarcube_macro':
+            self._open_sugarcube_macro_draft()
+            return
         if name in {"project_analysis_review", "project_analysis_publish"}:
             self._show_project_analysis_review_dialog()
             return
@@ -3199,6 +3203,28 @@ class MainWindow(QMainWindow):
             return
         if name == "project_analysis_generate":
             self._start_project_analysis_workflow(build=False, generate=True, offer_keywords=False)
+
+    def _open_sugarcube_macro_draft(self, *, generate=True) -> None:
+        if self._active_project_engine() != 'sugarcube':
+            return
+        from engine_adapters.project_config import read_project_configuration
+        from execution.sugarcube_macro import macro_workspace
+        from gui_qt.dialogs.sugarcube_macro_dialog import SugarCubeMacroDialog
+
+        config_file = self.state.config_path
+
+        def load_workspace():
+            return macro_workspace(read_project_configuration(config_file), config_file)
+
+        try:
+            if generate and not load_workspace().draft.is_file():
+                self._run_project_analysis_command('sugarcube_macro_draft',
+                                                   ['sugarcube-macro-draft', '--non-interactive'],
+                                                   SUGARCUBE_MACRO_COPY['entry'])
+            else:
+                SugarCubeMacroDialog(load_workspace, parent=self).exec()
+        except (OSError, ValueError) as exc:
+            message_box_warning(self, SUGARCUBE_MACRO_COPY['title'], str(exc))
 
     def _open_engine_snapshot_dialog(self, *, start_tab: int = 0) -> None:
         """Open the read-only engine/snapshot/reuse dialog for the active project."""
@@ -15593,6 +15619,14 @@ class MainWindow(QMainWindow):
             return
         if self._active_command == 'sugarcube_keywords':
             self._finish_sugarcube_keyword_screen()
+            return
+        if self._active_command == 'sugarcube_macro_draft':
+            self._active_command = ''
+            self._set_task_running(False)
+            if exit_code == 0:
+                self._open_sugarcube_macro_draft(generate=False)
+            else:
+                message_box_warning(self, SUGARCUBE_MACRO_COPY['title'], SUGARCUBE_MACRO_COPY['generate_failed'])
             return
 
         if self._active_command == "translate_preflight":
