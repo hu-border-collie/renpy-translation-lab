@@ -336,6 +336,7 @@ _SUGARCUBE_SUPPORTED_OPERATIONS = frozenset({
     'check', 'apply', 'usage-report', 'usage-import',
     'sugarcube-batch-build', 'sugarcube-batch-verify',
     'sugarcube-keywords', 'merge-keywords-to-glossary',
+    'sugarcube-macro-draft', 'sugarcube-macro-preview', 'sugarcube-macro-publish',
 })
 
 

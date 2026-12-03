@@ -145,6 +145,91 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(candidates.read_bytes(), baseline.read_text(encoding='utf-8').encode('utf-8'))
         self.model.assert_not_called()
 
+    def test_macro_draft_preview_and_confirmed_publication(self):
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.',
+            b'Mira: Keep your voice down. Azure Gate is a myth.\nAzure Gate is the eastern entrance.\n'
+            b'It is a lovely evening. Overhead is a chain of lights. Mira is the first to appear.',
+        ))
+        self.glossary(Mira='米拉', **{'Azure Gate': '天青门', 'Absent Person': '未出现'})
+        self.config['sync'] = {'macro_setting_file': 'context/setting.md'}
+        self.config['batch'] = {'macro_setting_file': 'batch_setting.md'}
+        self.save_config()
+        published = self.root / 'context/setting.md'
+        published.parent.mkdir()
+        old = b'\xef\xbb\xbf# Old setting\r\n'
+        published.write_bytes(old)
+        self.assertFalse(self.cli('sugarcube-macro-draft')[1]['ok'])
+        self.approve()
+
+        with mock.patch.object(runtime, 'load_config', side_effect=AssertionError('offline')), \
+                mock.patch.object(batch, 'create_batch_client', side_effect=AssertionError('offline')):
+            self.assertFalse(self.cli('sugarcube-macro-draft', '--passage', 'unreviewed')[1]['ok'])
+            _, drafted = self.cli('sugarcube-macro-draft', '--passage', 'Canal Crossing')
+            self.assertEqual(drafted['status'], 'drafted', drafted)
+            draft = Path(drafted['result']['draft_path'])
+            self.assertEqual(drafted['result']['evidence_counts'], {'terms': 2, 'tone': 1, 'world': 1})
+            self.assertEqual(drafted['result']['sampled_passages'], [
+                {'passage_id': '1', 'passage_name': 'Canal Crossing'},
+            ])
+            text = draft.read_text(encoding='utf-8')
+            self.assertIn('Mira → 米拉', text)
+            self.assertIn('Mira: Keep your voice down.', text)
+            self.assertIn('Azure Gate is the eastern entrance.', text)
+            self.assertNotIn('Absent Person', text)
+            self.assertNotIn('lovely evening', text)
+            self.assertNotIn('Overhead is', text)
+            self.assertNotIn('first to appear', text)
+            self.assertNotIn('is a myth', text.split('## 世界观')[1])
+            self.assertFalse(self.cli('sugarcube-macro-draft')[1]['ok'])
+            self.assertEqual(draft.read_text(encoding='utf-8'), text)
+
+            draft.write_text(text + 'X' * 514, encoding='utf-8')
+            preview = self.cli('sugarcube-macro-preview')[1]['result']
+            self.assertEqual(preview['status'], 'over_budget')
+            units = preview['budget']
+            self.assertEqual(units['over_budget_units'], units['required_units_per_request'] - 512)
+            _, rejected = self.cli('sugarcube-macro-publish', '--review-sha256', preview['review_sha256'])
+            self.assertFalse(rejected['ok'], rejected)
+            self.assertIn(f"over by {units['over_budget_units']} units", rejected['error']['message'])
+            self.assertEqual(published.read_bytes(), old)
+
+            draft.write_text(text + '- Mira speaks quietly.\n', encoding='utf-8')
+            preview = self.cli('sugarcube-macro-preview')[1]['result']
+            self.assertTrue(preview['can_publish'], preview)
+            self.assertIn('-# Old setting', preview['diff'])
+            self.assertIn('+- Mira speaks quietly.', preview['diff'])
+            published.write_text('Concurrent edit\n', encoding='utf-8')
+            _, stale = self.cli('sugarcube-macro-publish', '--review-sha256', preview['review_sha256'])
+            self.assertFalse(stale['ok'], stale)
+            self.assertIn('changed', stale['error']['message'])
+            self.assertFalse(list(published.parent.glob('setting.md.bak-*')))
+            published.write_bytes(old)
+            _, applied = self.cli('sugarcube-macro-publish', '--review-sha256', preview['review_sha256'])
+            self.assertEqual(applied['status'], 'published', applied)
+            self.assertEqual(Path(applied['result']['backup_path']).read_bytes(), old)
+            self.assertEqual(published.read_text(encoding='utf-8'), draft.read_text(encoding='utf-8'))
+            self.assertFalse((self.root / 'batch_setting.md').exists())
+
+        _, translation = self.cli('translate-preflight', '--strategy', 'sync')
+        macro = translation['result']['macro_setting']
+        self.assertEqual(macro['status'], 'included')
+        self.assertEqual({key: macro[key] for key in preview['budget']}, preview['budget'])
+        self.model.assert_not_called()
+
+    def test_macro_paths_are_project_bound(self):
+        self.config['sync'] = {'macro_setting_file': '../external.md'}
+        self.save_config()
+        self.assertIn('outside the project', self.cli('sugarcube-macro-preview')[1]['error']['message'])
+        self.config['sync']['macro_setting_file'] = 'source.html'
+        self.save_config()
+        self.assertIn('dedicated', self.cli('sugarcube-macro-preview')[1]['error']['message'])
+        self.config['sync']['macro_setting_file'] = 'macro_setting.md'
+        self.save_config()
+        self.assertIn('outside the project', self.cli('sugarcube-macro-draft', '--draft', '../draft.md')[1]['error']['message'])
+        self.assertEqual(self.source.read_bytes(), self.original)
+        self.model.assert_not_called()
+
     def test_offline_batch_build_matches_frozen_sync_and_rejects_stale_packages(self):
         from execution.sugarcube_sync import SugarCubeSync
 

@@ -1155,15 +1155,24 @@ def load_rotation_settings(config):
             print("Model rotation: disabled")
 
 
-def read_sync_macro_setting(base_dir, configured_file, *, allowed_roots=None):
-    """Read the project-bound Sync setting and return text, status and a diagnostic."""
+def resolve_sync_macro_setting_path(base_dir, configured_file, *, allowed_roots=None):
+    """Resolve a Sync macro setting using the same project boundary for reads and writes."""
     path = _resolve_path(base_dir, configured_file)
     roots = [base_dir] if allowed_roots is None else allowed_roots
     if path and not any(_canonical_path_within(root, path) for root in roots):
-        return "", "outside_project", (
+        raise ValueError(
             f"Sync macro setting file {path} is outside the project; ignoring it "
             "(macro_setting.md must live under game_root or its recognized MV package/project root)."
         )
+    return path
+
+
+def read_sync_macro_setting(base_dir, configured_file, *, allowed_roots=None):
+    """Read the project-bound Sync setting and return text, status and a diagnostic."""
+    try:
+        path = resolve_sync_macro_setting_path(base_dir, configured_file, allowed_roots=allowed_roots)
+    except ValueError as exc:
+        return "", "outside_project", str(exc)
     if not path or not os.path.isfile(path):
         return "", "missing", ""
     try:
