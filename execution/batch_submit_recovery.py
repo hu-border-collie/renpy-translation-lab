@@ -52,6 +52,8 @@ def append_submit_journal_entry(package_dir: str, entry: dict[str, Any]) -> None
     journal_path = submit_journal_path(package_dir)
     with open(journal_path, 'a', encoding='utf-8') as handle:
         handle.write(json.dumps(payload, ensure_ascii=False) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def read_submit_journal_entries(package_dir: str) -> list[dict[str, Any]]:

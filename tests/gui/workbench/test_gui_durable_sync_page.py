@@ -405,6 +405,39 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.assertEqual(start.call_args.args[0], "translate_preflight")
         self.assertEqual(start.call_args.args[2][:3], ["translate-preflight", "--strategy", "gemini_batch"])
 
+    def test_sugarcube_batch_operator_dispatches_explicit_part_and_shows_parent_progress(self) -> None:
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(json.dumps({"kind": "sugarcube_gemini_batch_offline"}), encoding="utf-8")
+            with (
+                mock.patch.object(self.window, "_active_project_engine", return_value="sugarcube"),
+                mock.patch("gui_qt.app.QInputDialog.getItem", return_value=("提交分包", True)),
+                mock.patch("gui_qt.app.QInputDialog.getInt", return_value=(2, True)),
+                mock.patch("gui_qt.app.QFileDialog.getOpenFileName", return_value=(str(manifest), "")),
+                mock.patch("gui_qt.app.message_box_question", side_effect=("no", "yes")),
+                mock.patch.object(self.window, "_submit_max_cost_from_config", return_value=4.0),
+                mock.patch.object(self.window, "_start_cli_command", return_value=True) as start,
+            ):
+                self.window._start_sugarcube_batch_operation()
+                start.assert_not_called()
+                self.window._start_sugarcube_batch_operation()
+                self.assertEqual(start.call_args.args[0], "sugarcube_batch")
+                self.assertEqual(start.call_args.args[2], ["submit", str(manifest), "--part", "2", "--max-cost", "4.0",
+                                                           "--output", "json", "--non-interactive"])
+
+        self.window._active_command = "sugarcube_batch"
+        self.window._on_cli_stdout_line_ready(json.dumps(cli_contract.success_envelope(
+            "status", status="incomplete", result={"valid_items": 7, "expected_items": 9, "unresolved_items": 2,
+                "parts": [{"part": 2, "file": "part-0002.jsonl", "job_state": "JOB_STATE_SUCCEEDED",
+                           "request_count": 3, "accepted_items": 7, "unresolved_items": 2}]}, artifacts={},
+        )))
+        with mock.patch("gui_qt.app.message_box_information") as info:
+            self.window._finish_sugarcube_batch_operation()
+        self.assertIn("7/9", info.call_args.args[2])
+        self.assertIn("JOB_STATE_SUCCEEDED", info.call_args.args[2])
+
     def test_preflight_facts_missing_summary_keys_do_not_crash(self) -> None:
         payload = {
             "strategy": "sync",

@@ -16,6 +16,7 @@ import translator_runtime as runtime
 from execution.durable_sync_executor import ProviderFailure
 from execution.sync_run_contracts import ErrorCategory
 from execution.sync_run_store import SyncRunStore
+from tests.support.fake_gemini_batch import FakeGeminiBatch
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / 'fixtures' / 'sugarcube_2373' / 'short_event.html'
@@ -132,6 +133,170 @@ class SugarCubeProductTests(unittest.TestCase):
 
     def macro(self, content):
         (self.root / 'macro_setting.md').write_text(content, encoding='utf-8')
+
+    def build_fake_batch(self, *, max_requests=1):
+        self.approve()
+        self.config['sugarcube'].update(request_grouping='scene', batch_max_requests=max_requests)
+        self.save_config()
+        package = self.root / 'batch-package'
+        _, built = self.cli('sugarcube-batch-build', '--output-dir', str(package))
+        self.assertTrue(built['ok'], built)
+        return package
+
+    def test_batch_receipt_loss_and_checked_parent_output(self):
+        package = self.build_fake_batch()
+        target = str(package / 'manifest.json')
+        remote = FakeGeminiBatch()
+        remote.lose_receipt = True
+        with mock.patch.object(batch, 'create_batch_client', return_value=remote) as client:
+            _, local = self.cli('status', target, '--local')
+            self.assertEqual(local['result']['valid_items'], 0)
+            client.assert_not_called()
+            _, lost = self.cli('submit', target, '--part', '1')
+            self.assertIn('recover-submit', lost['error']['message'])
+            _, blocked = self.cli('submit', target, '--part', '1', '--resume')
+            self.assertIn('uncertain', blocked['error']['message'])
+            remote.hide_jobs = True
+            _, missing = self.cli('recover-submit', target, '--part', '1')
+            self.assertIn('no unique', missing['error']['message'])
+            remote.hide_jobs = False
+            _, recovered = self.cli('recover-submit', target, '--part', '1')
+            self.assertEqual(recovered['result']['parts'][0]['job_name'], 'batches/job-1')
+            self.assertEqual(remote.create_calls, 1)
+            self.assertEqual(next(iter(remote.inputs.values())), (package / 'part-0001.jsonl').read_bytes())
+            _, busy = self.cli('submit', target, '--part', '2')
+            self.assertIn('Another part is active', busy['error']['message'])
+            _, incomplete = self.cli('check', target)
+            self.assertEqual(incomplete['result']['check']['writeback_gate']['decision'], 'deny')
+            raw = remote.complete('batches/job-1')
+            _, polled = self.cli('status', target, '--part', '1')
+            self.assertEqual(polled['result']['parts'][0]['job_state'], 'JOB_STATE_SUCCEEDED')
+            from execution.sugarcube_batch_remote import RemoteBatch
+
+            save = RemoteBatch._save
+
+            def lose_download_commit(state):
+                if state.get('result_jsonl_sha256'):
+                    raise OSError('fake crash after raw download checkpoint')
+                save(state)
+
+            with mock.patch.object(RemoteBatch, '_save', staticmethod(lose_download_commit)):
+                self.assertFalse(self.cli('download', target, '--part', '1')[1]['ok'])
+            _, imported = self.cli('download', target, '--part', '1')
+            self.assertGreater(imported['result']['valid_items'], 0)
+            _, again = self.cli('download', target, '--part', '1')
+            self.assertEqual(imported, again)
+            self.assertEqual(remote.download_calls, 1)
+            self.assertEqual((package / 'batch-state/part-0001/results.jsonl').read_bytes(), raw)
+            from providers.model_usage_ledger import query_usage
+
+            usage = query_usage(str(self.root))
+            self.assertEqual(usage['totals']['total_tokens'], 42)
+            self.source.write_bytes(self.original + b'\n')
+            _, stale = self.cli('submit', target, '--part', '2')
+            self.assertFalse(stale['ok'])
+            self.assertEqual(remote.create_calls, 1)
+            self.source.write_bytes(self.original)
+            self.assertTrue(self.cli('submit', target, '--part', '2')[1]['ok'])
+            remote.complete('batches/job-2')
+            _, full = self.cli('download', target, '--part', '2')
+            self.assertEqual(full['result']['unresolved_items'], 0)
+        _, checked = self.cli('check', target)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'allow', checked)
+        preview = Path(checked['artifacts']['preview_html'])
+        self.assertFalse(self.output.exists())
+        self.source.write_bytes(self.original + b'\n')
+        _, changed = self.cli('apply', target, '--force')
+        self.assertFalse(changed['ok'])
+        self.assertFalse(self.output.exists())
+        self.source.write_bytes(self.original)
+        preview_bytes = preview.read_bytes()
+        preview.write_bytes(preview_bytes + b'\n')
+        self.assertFalse(self.cli('apply', target, '--force')[1]['ok'])
+        preview.write_bytes(preview_bytes)
+        raw_path = package / 'batch-state/part-0001/results.jsonl'
+        raw_path.write_bytes(raw + b'\n')
+        self.assertFalse(self.cli('apply', target, '--force')[1]['ok'])
+        raw_path.write_bytes(raw)
+        _, applied = self.cli('apply', target)
+        self.assertEqual(applied['status'], 'applied', applied)
+        self.assertEqual(self.output.read_bytes(), preview_bytes)
+        self.assertEqual(self.source.read_bytes(), self.original)
+        self.assertEqual(self.cli('apply', target)[1]['status'], 'already_applied')
+        self.model.assert_not_called()
+
+    def test_batch_recover_submit_uses_journal_without_provider(self):
+        from execution.sugarcube_batch_remote import RemoteBatch
+
+        target = str(self.build_fake_batch() / 'manifest.json')
+        remote = FakeGeminiBatch()
+        save = RemoteBatch._save
+
+        def lose_local_commit(state):
+            if state.get('job_name'):
+                raise OSError('fake crash before local job receipt commit')
+            save(state)
+
+        with (
+            mock.patch.object(batch, 'create_batch_client', return_value=remote),
+            mock.patch.object(RemoteBatch, '_save', staticmethod(lose_local_commit)),
+        ):
+            self.assertFalse(self.cli('submit', target, '--part', '1')[1]['ok'])
+        with mock.patch.object(batch, 'create_batch_client', side_effect=AssertionError('offline recovery')):
+            _, recovered = self.cli('recover-submit', target, '--part', '1', '--no-verify')
+        self.assertEqual(recovered['result']['parts'][0]['job_name'], 'batches/job-1')
+        self.assertEqual(remote.create_calls, 1)
+
+    def test_batch_resumes_saved_upload_after_definitive_rejection(self):
+        from google.genai.errors import ClientError
+
+        target = str(self.build_fake_batch() / 'manifest.json')
+        remote = FakeGeminiBatch()
+        create = remote.batches.create
+        remote.batches.create = mock.Mock(side_effect=[ClientError(429, {'message': 'fake queue quota'})])
+        with mock.patch.object(batch, 'create_batch_client', return_value=remote):
+            _, rejected = self.cli('submit', target, '--part', '1')
+            self.assertIn('HTTP 429', rejected['error']['message'])
+            _, local = self.cli('status', target, '--local')
+            self.assertTrue(local['result']['parts'][0]['upload_saved'])
+            self.assertFalse(local['result']['parts'][0]['recovery_required'])
+            self.assertFalse(self.cli('submit', target, '--part', '1')[1]['ok'])
+            remote.batches.create = create
+            _, resumed = self.cli('submit', target, '--part', '1', '--resume')
+        self.assertEqual(resumed['result']['parts'][0]['job_name'], 'batches/job-1')
+        self.assertEqual(len(remote.inputs), 1)
+
+    def test_batch_remote_success_with_failed_missing_or_foreign_rows(self):
+        package = self.build_fake_batch(max_requests=10)
+        remote = FakeGeminiBatch()
+        for label, transform, expected_reasons in (
+            ('valid and failed', lambda rows: [rows[0], {'key': rows[1]['key'], 'status': {'code': 13}}],
+             ['remote_request_failed']),
+            ('missing and foreign', lambda rows: [{'key': rows[0]['key'], 'response': {'text': json.dumps({
+                'translations': [{'id': 'read-only-foreign-id', 'translation': '越权译文'}]})}}],
+             ['unexpected_or_duplicate_target_id', 'missing_request_key']),
+            ('duplicated request', lambda rows: [rows[0], rows[0], rows[1]], ['duplicate_request_key']),
+        ):
+            with self.subTest(label=label), mock.patch.object(batch, 'create_batch_client', return_value=remote):
+                # A separate valid package per fake job avoids changing an imported raw receipt.
+                target_dir = package if label == 'valid and failed' else self.root / label
+                if target_dir != package:
+                    _, built = self.cli('sugarcube-batch-build', '--output-dir', str(target_dir))
+                    self.assertTrue(built['ok'], built)
+                target = str(target_dir / 'manifest.json')
+                _, sent = self.cli('submit', target, '--part', '1')
+                job = sent['result']['parts'][0]['job_name']
+                remote.complete(job, transform=transform)
+                _, result = self.cli('download', target, '--part', '1')
+                self.assertEqual(result['status'], 'incomplete', result)
+                report_path = result['result']['parts'][0]['unresolved_path']
+                report = json.loads(Path(report_path).read_text(encoding='utf-8'))
+                self.assertEqual([row['reason'] for row in report['requests']], expected_reasons)
+                self.assertEqual(report['accepted_items'] > 0, label != 'missing and foreign')
+                self.assertEqual(self.cli('check', target)[1]['result']['check']['writeback_gate']['decision'], 'deny')
+                self.assertFalse(self.cli('apply', target, '--force')[1]['ok'])
+                self.assertFalse(self.output.exists())
+        self.model.assert_not_called()
 
     def save_config(self):
         self.config_file.write_text(json.dumps(self.config), encoding='utf-8')

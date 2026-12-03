@@ -237,7 +237,8 @@ def apply_run(store, load_snapshot, *, quality_policy=None, glossary_file=""):
         target = snapshot.settings.output_html
         journal = store.run_dir / ".sugarcube_apply_transaction.json"
         lock_name = payload_sha256(os.path.normcase(target)) + ".lock"
-        with atomic_io.exclusive_file_lock(store.run_dir.parent / ".sugarcube_output_locks" / lock_name,
+        lock_dir = getattr(store, "output_lock_dir", store.run_dir.parent / ".sugarcube_output_locks")
+        with atomic_io.exclusive_file_lock(lock_dir / lock_name,
                                            timeout=0.1):
             atomic_io.recover_atomic_write_transaction(
                 journal, expected_transaction_kind=_TRANSACTION, verify_targets=True,

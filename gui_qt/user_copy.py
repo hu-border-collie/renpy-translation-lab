@@ -1824,6 +1824,39 @@ TRANSLATION_TARGET_COPY = {
 # shared TranslationPlan scan; no provider/embedding call is made.
 # Cost / coverage / quality lines are filled by preflight_display so CLI and
 # GUI share one unknown / stale renderer.
+SUGARCUBE_BATCH_COPY = {
+    "title": "SugarCube Batch 分包管理",
+    "manifest": "选择分包清单 manifest.json",
+    "invalid_manifest": "请选择可读取的 SugarCube Batch 父任务清单。",
+    "create_directory": "输入要新建的分包目录路径",
+    "action": "选择操作",
+    "part": "分包编号（从 1 开始）",
+    "confirm_submit": "确定向 Gemini 提交第 {part} 包？这会产生模型费用。",
+    "confirm_apply": "确定按最近一次通过的检查生成项目配置中的独立译版 HTML？",
+    "failure": "操作未完成，请查看诊断日志。",
+    "coverage": "父任务有效译文 {valid_items}/{expected_items}，待解决 {unresolved_items} 条。",
+    "part_status": "第 {part} 包 · {file} · {job_state} · {request_count} 个请求",
+    "part_recover": " · 需恢复提交回执",
+    "part_resume": " · 已上传，可续提",
+    "part_results": " · 有效 {accepted_items} 条，待解决 {unresolved_items} 条",
+    "preview": "预览文件：{path}",
+    "output": "译版 HTML：{path}",
+    "created": "已封装 {part_count} 包，清单：{manifest_path}",
+    "gate_allow": "父任务写回检查通过。",
+    "gate_deny": "父任务写回检查未通过。",
+    "actions": (
+        ("创建本地分包", "sugarcube-batch-build", ()),
+        ("查看本地状态", "status", ("--local",)),
+        ("刷新远端分包状态", "status", ()),
+        ("提交分包", "submit", ()),
+        ("从现有上传续提", "submit", ("--resume",)),
+        ("恢复提交回执", "recover-submit", ()),
+        ("下载并校验入库", "download", ()),
+        ("检查父任务并生成预览", "check", ()),
+        ("生成独立译版 HTML", "apply", ()),
+    ),
+}
+
 TRANSLATION_PREFLIGHT_COPY = {
     "sugarcube_batch_title": "SugarCube Batch 离线预检",
     "offline_batch": "离线包共 {request_count} 个请求，{part_count} 包，{jsonl_bytes} 字节。\n",
