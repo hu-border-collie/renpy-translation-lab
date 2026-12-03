@@ -23,10 +23,13 @@ from PySide6.QtWidgets import (
 from gui_qt.appearance.theme_helpers import (
     ACCENT_DEFAULT,
     ACCENT_SYSTEM,
+    BACKDROP_DEFAULT,
+    BACKDROP_MICA,
     THEME_DARK,
     THEME_LIGHT,
     THEME_SYSTEM,
     normalize_accent_preference,
+    normalize_backdrop_preference,
     normalize_theme_preference,
 )
 from gui_qt.widgets.widget_helpers import NoWheelComboBox
@@ -45,6 +48,7 @@ APPEARANCE_IMMEDIATE_ACTION_IDS = _APPEARANCE_SPEC.immediate_action_ids
 APPEARANCE_WIDGET_ATTRS: tuple[str, ...] = (
     "theme_combo",
     "accent_combo",
+    "backdrop_combo",
     "font_install_status_label",
     "download_fonts_btn",
     "font_install_progress",
@@ -52,10 +56,11 @@ APPEARANCE_WIDGET_ATTRS: tuple[str, ...] = (
 
 ThemePreviewCallback = Callable[[str], None]
 AccentPreviewCallback = Callable[[str], None]
+BackdropPreviewCallback = Callable[[str], None]
 
 
 class AppearanceSettingsPage(QObject):
-    """Settings page for GUI theme/accent preview and font install chrome."""
+    """Settings page for GUI theme/accent/backdrop preview and font install chrome."""
 
     page_key = APPEARANCE_PAGE_KEY
     nav_label = APPEARANCE_NAV_LABEL
@@ -69,6 +74,7 @@ class AppearanceSettingsPage(QObject):
         actions: SettingsPageActions | None = None,
         on_theme_preview: ThemePreviewCallback | None = None,
         on_accent_preview: AccentPreviewCallback | None = None,
+        on_backdrop_preview: BackdropPreviewCallback | None = None,
         on_download_fonts: Callable[[], None] | None = None,
         is_font_install_running: Callable[[], bool] | None = None,
     ) -> None:
@@ -76,6 +82,7 @@ class AppearanceSettingsPage(QObject):
         self._actions = actions or SettingsPageActions()
         self._on_theme_preview = on_theme_preview
         self._on_accent_preview = on_accent_preview
+        self._on_backdrop_preview = on_backdrop_preview
         self._on_download_fonts = on_download_fonts
         self._is_font_install_running = is_font_install_running
         self._loading = False
@@ -102,6 +109,8 @@ class AppearanceSettingsPage(QObject):
                 self._set_theme_value(snapshot.get("theme"))
             if "accent" in snapshot:
                 self._set_accent_value(snapshot.get("accent"))
+            if "backdrop" in snapshot:
+                self._set_backdrop_value(snapshot.get("backdrop"))
             if not restore:
                 self._baseline = dict(self.collect())
         finally:
@@ -114,9 +123,13 @@ class AppearanceSettingsPage(QObject):
         accent = self.accent_combo.currentData()
         if not isinstance(accent, str):
             accent = ACCENT_DEFAULT
+        backdrop = self.backdrop_combo.currentData()
+        if not isinstance(backdrop, str):
+            backdrop = BACKDROP_DEFAULT
         return {
             "theme": normalize_theme_preference(preference),
             "accent": normalize_accent_preference(accent),
+            "backdrop": normalize_backdrop_preference(backdrop),
         }
 
     def validate(self) -> Sequence[SettingsIssue]:
@@ -127,9 +140,10 @@ class AppearanceSettingsPage(QObject):
             return
         self.load(self._baseline)
         # load() blocks combo signals, so re-apply the baseline preview on
-        # the host (QSS / _theme_preference / _accent_preference).
+        # the host (QSS / _theme_preference / _accent_preference / _backdrop_preference).
         self._emit_theme_preview(self.theme_combo.currentIndex())
         self._emit_accent_preview(self.accent_combo.currentIndex())
+        self._emit_backdrop_preview(self.backdrop_combo.currentIndex())
 
     def focus_issue(self, issue: SettingsIssue) -> bool:
         if issue.field_key == "theme":
@@ -138,6 +152,9 @@ class AppearanceSettingsPage(QObject):
         if issue.field_key == "accent":
             self.accent_combo.setFocus()
             return True
+        if issue.field_key == "backdrop":
+            self.backdrop_combo.setFocus()
+            return True
         return False
 
     def set_task_running(self, running: bool) -> None:
@@ -145,6 +162,7 @@ class AppearanceSettingsPage(QObject):
         idle = not self._task_running
         self.theme_combo.setEnabled(idle)
         self.accent_combo.setEnabled(idle)
+        self.backdrop_combo.setEnabled(idle)
         font_busy = bool(
             self._is_font_install_running and self._is_font_install_running()
         )
@@ -170,6 +188,16 @@ class AppearanceSettingsPage(QObject):
             finally:
                 self.accent_combo.blockSignals(previous)
 
+    def _set_backdrop_value(self, value: object) -> None:
+        backdrop = normalize_backdrop_preference(value)
+        idx = self.backdrop_combo.findData(backdrop)
+        if idx >= 0:
+            previous = self.backdrop_combo.blockSignals(True)
+            try:
+                self.backdrop_combo.setCurrentIndex(idx)
+            finally:
+                self.backdrop_combo.blockSignals(previous)
+
     def _emit_theme_preview(self, _index: int) -> None:
         if self._loading:
             return
@@ -187,6 +215,15 @@ class AppearanceSettingsPage(QObject):
             return
         if callable(self._on_accent_preview):
             self._on_accent_preview(accent)
+
+    def _emit_backdrop_preview(self, _index: int) -> None:
+        if self._loading:
+            return
+        backdrop = self.backdrop_combo.currentData()
+        if not isinstance(backdrop, str):
+            return
+        if callable(self._on_backdrop_preview):
+            self._on_backdrop_preview(backdrop)
 
     def _emit_download_fonts(self) -> None:
         if callable(self._on_download_fonts):
@@ -212,7 +249,17 @@ class AppearanceSettingsPage(QObject):
         self.accent_combo.currentIndexChanged.connect(self._emit_accent_preview)
         appearance_layout.addRow("强调色：", self.accent_combo)
 
-        hint = QLabel("切换主题或强调色会立即预览；点击保存设置后才会写入 translator_config.json。")
+        self.backdrop_combo = NoWheelComboBox()
+        self.backdrop_combo.setObjectName("backdrop_combo")
+        self.backdrop_combo.addItem("标准背景", BACKDROP_DEFAULT)
+        self.backdrop_combo.addItem("Mica 云母（Windows 11）", BACKDROP_MICA)
+        self.backdrop_combo.currentIndexChanged.connect(self._emit_backdrop_preview)
+        appearance_layout.addRow("窗口背景：", self.backdrop_combo)
+
+        hint = QLabel(
+            "切换主题、强调色或窗口背景会立即预览；点击保存设置后才写入 translator_config.json。"
+            "Mica 云母仅在 Windows 11 桌面生效，其他系统自动使用标准背景。"
+        )
         hint.setWordWrap(True)
         hint.setObjectName("config_hint_label")
         appearance_layout.addRow("", hint)

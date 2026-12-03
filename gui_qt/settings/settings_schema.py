@@ -145,6 +145,7 @@ class SettingField:
 BASIC_RECOMMENDED_VALUES: dict[str, SettingValue] = {
     "theme": "system",
     "accent": "default",
+    "backdrop": "default",
     "context_storage_location": "tool",
     "rag_enabled": False,
     "source_index_enabled": False,

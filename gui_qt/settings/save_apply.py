@@ -27,6 +27,7 @@ from gui_qt.settings.settings_schema import (
 )
 from gui_qt.appearance.theme_helpers import (
     write_gui_accent_to_config,
+    write_gui_backdrop_to_config,
     write_gui_theme_to_config,
 )
 from ..user_copy import CUSTOM_LITELLM_PROVIDER_COPY, MODEL_ROUTING_RUNTIME_COPY
@@ -297,6 +298,8 @@ def apply_collected_settings(
         write_gui_theme_to_config(config, collected.get("theme"))
     if "accent" in collected:
         write_gui_accent_to_config(config, collected.get("accent"))
+    if "backdrop" in collected:
+        write_gui_backdrop_to_config(config, collected.get("backdrop"))
 
     advanced_values = {
         field.key: collected[field.key]

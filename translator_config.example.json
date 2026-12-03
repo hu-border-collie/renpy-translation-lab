@@ -24,7 +24,8 @@
   "tl_subdir": "game/tl/schinese",
   "gui": {
     "theme": "system",
-    "accent": "default"
+    "accent": "default",
+    "backdrop": "default"
   },
   "generation": {
     "target_language": "schinese"
