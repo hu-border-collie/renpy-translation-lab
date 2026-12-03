@@ -165,6 +165,9 @@ DURABLE_SYNC_COMMANDS = frozenset(
 )
 TRANSLATE_PREFLIGHT_COMMAND = 'translate-preflight'
 SUGARCUBE_OFFLINE_BATCH_COMMANDS = frozenset({'sugarcube-batch-build', 'sugarcube-batch-verify'})
+SUGARCUBE_BATCH_RECOVERY_COMMANDS = frozenset({
+    'sugarcube-batch-collect', 'sugarcube-batch-retry', 'sugarcube-batch-sync',
+})
 PROFILE_COMMANDS = frozenset(
     {
         'profiles-show',
@@ -249,10 +252,12 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         *REVIEW_INDEX_COMMANDS,
         TRANSLATE_PREFLIGHT_COMMAND,
         *SUGARCUBE_OFFLINE_BATCH_COMMANDS,
+        *SUGARCUBE_BATCH_RECOVERY_COMMANDS,
     }
 )
 EXPLICIT_TARGET_COMMANDS = frozenset(
     {
+        *SUGARCUBE_BATCH_RECOVERY_COMMANDS,
         'submit',
         'recover-submit',
         'status',
@@ -22503,6 +22508,21 @@ def build_arg_parser():
     )
     add_machine_output_argument(sugarcube_batch_verify)
     sugarcube_batch_verify.add_argument('target', help='Path to the offline package manifest.json.')
+    for name, help_text in (
+        ('sugarcube-batch-collect', 'Recover receipts and collect finished SugarCube Batch parts.'),
+        ('sugarcube-batch-retry', 'Build a new SugarCube Batch package for the collected parent gaps.'),
+        ('sugarcube-batch-sync', 'Explicitly start or resume durable Sync for an incomplete SugarCube Batch parent.'),
+    ):
+        recovery_parser = subparsers.add_parser(name, help=help_text, description=help_text)
+        add_machine_output_argument(recovery_parser)
+        recovery_parser.add_argument('target', nargs='?', default='',
+                                     help='Explicit path to the SugarCube Batch parent manifest.json.')
+        if name == 'sugarcube-batch-collect':
+            recovery_parser.add_argument('--skip-unsubmitted', action='store_true',
+                help='Close parts that definitively never created a job so their gaps can be replanned.')
+        if name == 'sugarcube-batch-sync':
+            recovery_parser.add_argument('--retry-unknown', action='store_true',
+                help='Acknowledge possible duplicate billing when retrying unknown Sync outcomes.')
 
     keyword_build_parser = subparsers.add_parser(
         'build-keywords',
@@ -24266,7 +24286,8 @@ def _sugarcube_run_budget(request_count, policy):
     return budget, risk
 
 
-def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batch=False):
+def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batch=False, snapshot=None,
+                            target_ids=None, retry_of=None, run_root=None, dispatch_guard=None):
     from types import SimpleNamespace
     from engine_adapters.sugarcube_requests import SugarCubeRequestBudget
     from execution.sync_retry_policy import ExecutorPolicy
@@ -24293,7 +24314,8 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
         )
         legacy.require_supported_generation_target()
         load_batch_settings()
-    snapshot = _sugarcube_snapshot(require_review=require_provider)
+    snapshot = snapshot or _sugarcube_snapshot(require_review=require_provider)
+    scoped = snapshot.sync if target_ids is None else snapshot.sync.for_targets(target_ids)
     if require_provider and snapshot.settings.output_html.exists():
         raise ValueError('SugarCube output already exists; choose a new output before starting a run.')
     with primary_profile_override(override):
@@ -24331,7 +24353,7 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
         explicit_macro = isinstance(sync_config, dict) and sync_config.get('macro_setting_file')
         if macro_file_status == 'missing' and not explicit_macro:
             macro_file_status = 'unconfigured'
-        plan_build = snapshot.sync.build_plan(
+        plan_build = scoped.build_plan(
             context_window_tokens=window,
             max_output_tokens=min(legacy.SYNC_MAX_OUTPUT_TOKENS, max(1, window // 2)),
             input_budget_tokens=getattr(capabilities, 'context_budget_tokens', None),
@@ -24358,7 +24380,7 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
         context.offline_batch = build_offline_batch(plan_build, snapshot, {
             'glossary_sha256': payload_sha256(glossary),
             'macro_setting_sha256': payload_sha256(macro_setting),
-        })
+        }, retry_of=retry_of)
         context.run_budget = context.budget_risk = None
         return None, context
     generate = build_production_generate_once(
@@ -24366,27 +24388,35 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
             timeout_seconds=SYNC_TIMEOUT_SECONDS, create_client=create_batch_client,
         ),
     )
-    service = snapshot.sync.service(
-        _durable_sync_root_dir(), generate, model_profile_snapshot=profile,
+    service = scoped.service(
+        run_root or _durable_sync_root_dir(), generate, model_profile_snapshot=profile,
         game_root=snapshot.settings.root, pricing_config=batch_cost_estimate.load_pricing_config(config),
         default_policy=policy,
         glossary=glossary, glossary_input_budget=snapshot.settings.glossary_input_budget,
         baseline_texts=plan_build.baseline_texts if plan_build is not None else None,
         macro_setting=macro_setting, macro_setting_input_budget=snapshot.settings.macro_setting_input_budget,
+        dispatch_guard=dispatch_guard,
     )
     return service, context
 
 
 def _run_sugarcube_batch_package(args):
     from engine_adapters.project_config import read_project_configuration
-    from execution.sugarcube_batch_offline import verify_offline_batch, write_offline_batch
+    from execution.sugarcube_batch_offline import read_manifest, verify_offline_batch, write_offline_batch
     from execution.sugarcube_product import build_snapshot
     from providers.model_routing_reader import primary_profile_override
 
     if args.command == 'sugarcube-batch-verify':
         config_file = legacy.TRANSLATOR_CONFIG
         snapshot = build_snapshot(read_project_configuration(config_file), config_file, require_review=False)
-        manifest = verify_offline_batch(args.target, snapshot)
+        manifest = read_manifest(args.target)
+        if manifest.get('retry_of'):
+            from execution.sugarcube_batch_remote import RemoteBatch
+
+            RemoteBatch(args.target, lambda: snapshot, _SugarCubeBatchTransport(),
+                        output_lock_dir=Path(_durable_sync_root_dir()) / '.sugarcube_output_locks').verify()
+        else:
+            manifest = verify_offline_batch(args.target, snapshot)
         payload = {'status': 'verified', **manifest['totals'], 'part_count': len(manifest['parts'])}
     else:
         with primary_profile_override(args.profile):
@@ -24434,6 +24464,12 @@ class _SugarCubeBatchTransport:
         return isinstance(exc, ClientError) and exc.code in {400, 401, 403, 404, 429}
 
     @staticmethod
+    def file_unavailable(exc):
+        from google.genai.errors import ClientError
+
+        return isinstance(exc, ClientError) and exc.code in {404, 410}
+
+    @staticmethod
     def check_cost(part, model, max_cost):
         if max_cost is None:
             return
@@ -24478,6 +24514,34 @@ def _run_sugarcube_batch_remote(args, path, config_file):
         language = legacy.generation_target.resolve_generation_target_from_config(live).canonical
         return build_snapshot(live, config_file, language=language)
 
+    def prepare_retry(snapshot, targets, parent_digest):
+        _, context = _prepare_sugarcube_sync(require_provider=False, offline_batch=True, snapshot=snapshot,
+                                            target_ids=targets, retry_of=parent_digest)
+        return context.offline_batch
+
+    def prepare_sync(snapshot, targets, store, run_root, require_provider):
+        from engine_adapters.coverage import default_coverage_review_path
+        from execution.sync_run_service import SyncRunService
+
+        if not require_provider:
+            return SyncRunService(run_root, game_root=snapshot.settings.root,
+                                  pricing_config=batch_cost_estimate.load_pricing_config(config)), None
+
+        review = default_coverage_review_path(snapshot.settings.root)
+        review_sha256 = atomic_io.file_sha256(review)
+
+        def guard():
+            live = read_sugarcube_project_config(read_project_configuration(config_file), config_file)
+            if any(getattr(live, name) != getattr(snapshot.settings, name)
+                   for name in ('source_html', 'root', 'output_html', 'candidate_ids')):
+                raise ValueError('SugarCube Batch source or selected scope changed during Sync.')
+            if atomic_io.file_sha256(review) != review_sha256:
+                raise ValueError('SugarCube Batch coverage review changed during Sync.')
+
+        return _prepare_sugarcube_sync(require_provider=require_provider, resume_store=store,
+                                       snapshot=snapshot, target_ids=targets, run_root=run_root,
+                                       dispatch_guard=guard)
+
     command = args.command
     try:
         remote = RemoteBatch(path, load_snapshot, _SugarCubeBatchTransport(),
@@ -24499,6 +24563,16 @@ def _run_sugarcube_batch_remote(args, path, config_file):
                     if args.force:
                         raise ValueError('SugarCube Batch preserves the original provider result and its digest.')
                     result = remote.download(part)
+                elif command == 'sugarcube-batch-collect':
+                    result = remote.collect(skip_unsubmitted=args.skip_unsubmitted)
+                elif command == 'sugarcube-batch-retry':
+                    from execution.sugarcube_batch_recovery import build_retry
+
+                    result = build_retry(remote, prepare_retry)
+                elif command == 'sugarcube-batch-sync':
+                    from execution.sugarcube_batch_recovery import run_sync
+
+                    result = run_sync(remote, prepare_sync, retry_unknown=args.retry_unknown)
                 else:
                     root = read_sugarcube_project_config(config, config_file).root
                     options = {
@@ -25896,12 +25970,14 @@ def dispatch_command(parser, args):
                 suggested_action='check_translator_config', semantic_exit_code=cli_contract.EXIT_USAGE,
             )
 
-    if command in {'submit', 'recover-submit', 'status', 'download', 'check', 'apply'}:
+    if command in SUGARCUBE_BATCH_RECOVERY_COMMANDS or command in {'submit', 'recover-submit', 'status', 'download', 'check', 'apply'}:
         from execution.sugarcube_batch_remote import package_target
 
         path = package_target(getattr(args, 'target', ''))
         if path is not None:
             return _run_sugarcube_batch_remote(args, path, config_file)
+        if command in SUGARCUBE_BATCH_RECOVERY_COMMANDS:
+            raise ValueError('Select an explicit SugarCube Batch parent manifest.')
         if getattr(args, 'part', None) is not None:
             raise ValueError('--part requires an explicit SugarCube Batch parent manifest.')
 

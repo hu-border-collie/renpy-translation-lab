@@ -522,6 +522,17 @@ class SugarCubeSync:
         plan.plan_fingerprint = plans.refresh_plan_fingerprint(plan.to_dict())["plan_fingerprint"]
         return SugarCubePlanBuild(plan, requests, baseline_texts)
 
+    def for_targets(self, ids):
+        """Plan a subset of the reviewed source while preserving its identity."""
+        if not ids or not set(ids) <= self.occurrences.keys():
+            raise ValueError("SugarCube supplement targets are outside the reviewed scope.")
+        subset = SugarCubeSync(self.adapter, self.project, self.inventory,
+                              [row.candidate_id for key, row in self.occurrences.items() if key in ids],
+                              material_identity=self.source_identity["material_identity"])
+        if subset.occurrences.keys() != set(ids):
+            raise ValueError("SugarCube supplement target identity changed.")
+        return subset
+
     def _check_plan_scope(self, store):
         plan = store.get_plan(verify_hash=True)["plan"]
         plans.validate_plan_fingerprint(plan)
@@ -570,6 +581,7 @@ class SugarCubeSync:
         baseline_texts: Mapping[str, list] | None = None,
         macro_setting: str | None = None,
         macro_setting_input_budget: int = DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET,
+        dispatch_guard=None,
     ) -> SyncRunService:
         """Use the shared durable queue with an injected single-call model transport."""
         def resolve_items(_request, expected_ids):
@@ -588,6 +600,8 @@ class SugarCubeSync:
 
         def freshness(store):
             report = self._freshness(store)
+            if report["resume_allowed"] and dispatch_guard is not None:
+                dispatch_guard()
             if (report["resume_allowed"] and model_profile_snapshot is not None
                     and store.get_plan()["plan"]["model_profile_snapshot"]
                     != plans.redact_sensitive(model_profile_snapshot)):
@@ -624,15 +638,23 @@ class SugarCubeSync:
         """Return only complete, source-bound and structurally valid translations."""
         if store.get_run()["status"] != RunStatus.COMPLETED.value:
             raise ValueError("sugarcube.sync.run_incomplete")
+        return self.validated_winners(store, require_complete=True)
+
+    def validated_winners(self, store, *, require_complete=False):
+        """Read only integrity-checked winners, including those in a partial run."""
         self._check_plan_scope(store)
         self._live_documents()
         if store.verify_integrity():
             raise ValueError("sugarcube.sync.run_integrity")
         results = {item["item_id"]: item for item in store.list_item_results()}
-        if results.keys() != self.occurrences.keys():
+        if not results.keys() <= self.occurrences.keys() or (
+            require_complete and results.keys() != self.occurrences.keys()
+        ):
             raise ValueError("sugarcube.sync.result_scope_changed")
         validated = []
         for item, occurrence in self.occurrences.items():
+            if item not in results:
+                continue
             row = results[item]
             translation = json.loads(row["translation_payload_json"])
             if (

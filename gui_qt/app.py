@@ -12850,8 +12850,13 @@ class MainWindow(QMainWindow):
             if not chosen:
                 return
             args.extend(["--part", str(part)])
-        if command in {"submit", "apply"}:
-            question = copy["confirm_submit"].format(part=part) if command == "submit" else copy["confirm_apply"]
+        question = {
+            "submit": copy["confirm_submit"].format(part=part), "apply": copy["confirm_apply"],
+            "sugarcube-batch-sync": copy["confirm_sync_unknown" if flags else "confirm_sync"],
+        }.get(command)
+        if command == "sugarcube-batch-collect" and flags:
+            question = copy["confirm_collect_skips"]
+        if question:
             if message_box_question(self, copy["title"], question, yes_text=label, no_text="取消", default="no") != "yes":
                 return
         if command == "submit" and (limit := self._submit_max_cost_from_config()) is not None:
@@ -12870,15 +12875,31 @@ class MainWindow(QMainWindow):
         lines = []
         if "valid_items" in result:
             lines.append(copy["coverage"].format(**result))
-            for part in result["parts"]:
-                line = copy["part_status"].format(**part)
-                if part.get("recovery_required"):
-                    line += copy["part_recover"]
-                elif part.get("upload_saved") and not part.get("job_name"):
-                    line += copy["part_resume"]
-                if part.get("accepted_items") is not None:
-                    line += copy["part_results"].format(**part)
-                lines.append(line)
+            if result.get("retry_manifest_path"):
+                self._sugarcube_batch_manifest = result["retry_manifest_path"]
+                lines.append(copy["retry_created"].format(**result))
+            if result.get("sync_run_id"):
+                lines.append(copy["sync_run"].format(**result))
+            if result.get("sync_unknown_items"):
+                lines.append(copy["sync_unknown"].format(count=result["sync_unknown_items"]))
+            elif result.get("unresolved_items") and "collection_complete" in result and not result.get("sync_in_progress"):
+                lines.append(copy["collection_complete" if result["collection_complete"] else "collection_pending"])
+            groups = [("", result["parts"])]
+            groups.extend((copy["retry_group"].format(**retry), retry["parts"])
+                          for retry in result.get("retry_packages", ())
+                          if retry["manifest_path"] != result.get("manifest_path"))
+            for heading, parts in groups:
+                if heading:
+                    lines.append(heading)
+                for part in parts:
+                    line = copy["part_status"].format(**part)
+                    if part.get("recovery_required"):
+                        line += copy["part_recover"]
+                    elif part.get("upload_saved") and not part.get("job_name") and not part.get("collected"):
+                        line += copy["part_resume"]
+                    if part.get("accepted_items") is not None:
+                        line += copy["part_results"].format(**part)
+                    lines.append(line)
         elif "check" in result:
             gate = result["check"].get("writeback_gate") or {}
             lines.append(copy["gate_allow"] if gate.get("decision") == "allow" else copy["gate_deny"])
