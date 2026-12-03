@@ -1,6 +1,6 @@
 # GUI Fluent Design 外观改造方案
 
-状态：**P0（#608）、P1（#610）、P2（#614/#615/#619）、P3（#638）与 P4a（跟随系统强调色）已实现**；P4b（页面进入动效）待推进，Mica 暂跳过。日期：2026-11-26（2026-12-02 P4a 更新）。
+状态：**P0（#608）、P1（#610）、P2（#614/#615/#619）、P3（#638）与 P4（P4a 跟随系统强调色 #639、P4b 页面进入动效）已全部实现**；Mica 暂跳过。日期：2026-11-26（2026-12-02 P4 完成更新）。
 盘点基线：`d7727a9` → `main@526fbaf`（PySide6 6.11.1；[样式模板](../../gui_qt/resources/app_template.qss)约 1600 行，[主题 token](../../gui_qt/appearance/theme_tokens.py)每套约 170 个）。
 现行操作仍以 [GUI 工作台](../gui_workbench.md)为准；本方案只约定外观改造的范围、顺序和合同。
 
@@ -211,9 +211,9 @@ flowchart LR
 
 | 项 | 状态与说明 | 额外代价 |
 | --- | --- | --- |
-| 跟随系统强调色（P4a） | **已实现。** 通过 `gui.accent`（`default` / `system`）与 `derive_accent_tokens` 从 `QPalette.ColorRole.Accent`（Qt 6.6+，三端通用）动态推导整套强调色并保证 WCAG 对比度 | 已同步 `translator_config.example.json`、runtime reader、`settings_schema.py`、外观设置页、文档与回归测试 |
+| 跟随系统强调色（P4a） | **已实现（#639）。** 通过 `gui.accent`（`default` / `system`）与 `derive_accent_tokens` 从 `QPalette.ColorRole.Accent`（Qt 6.6+，三端通用）动态推导整套强调色并保证 WCAG 对比度 | 已同步 `translator_config.example.json`、runtime reader、`settings_schema.py`、外观设置页、文档与回归测试 |
 | Mica 背景 | **暂跳过。** Windows 11 的 `DWMWA_SYSTEMBACKDROP_TYPE` | 与 QSS 不透明背景及像素探针冲突；仅 Windows 11 生效 |
-| 页面进入动效（P4b） | **待推进。** 淡入加上移，167–250ms | `app.py` 对切页性能有专门优化，需做性能对比，并尊重减少动效设置 |
+| 页面进入动效（P4b） | **已实现。** [motion.py](../../gui_qt/appearance/motion.py) 提供 `PageTransitionController`（180ms `OutCubic` 淡入 + 12px 上移，完成后自动卸载 `QGraphicsEffect`），覆盖一级导航与设置分类切换并尊重各端减少动效设置 | 已做离屏切页性能对比与单测回归；不修改 `MainWindow` 冷启动懒加载行为 |
 
 ## 8. 测试、文档与验证
 

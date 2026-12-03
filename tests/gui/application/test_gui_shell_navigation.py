@@ -10,10 +10,12 @@ try:
     from PySide6.QtWidgets import QApplication
 
     from gui_qt.app import MainWindow
+    from gui_qt.appearance.motion import PageEntranceEffect
     from gui_qt.reports.check_report import WritebackSummary
     from gui_qt.widgets.shell_nav_delegate import ShellNavItemDelegate
 except ImportError as exc:
     MainWindow = None  # type: ignore[assignment,misc]
+    PageEntranceEffect = None  # type: ignore[assignment,misc]
     WritebackSummary = None  # type: ignore[assignment,misc]
     QApplication = None  # type: ignore[assignment,misc]
     Qt = None  # type: ignore[assignment,misc]
@@ -633,6 +635,69 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window.app_sidebar.width(), 224)
         self.assertFalse(self.window.sidebar_brand_title.isHidden())
         self.assertFalse(self.window.sidebar_brand_subtitle.isHidden())
+
+    def test_page_entrance_transitions_target_routes_and_clean_up_effects(self) -> None:
+        batch_route = _workbench_route(WorkbenchNavItem.TRANSLATION)
+        self.assertFalse(self.window._page_transition.is_running)
+        self.assertEqual(self.window._last_shell_route, batch_route)
+
+        self.window.show()
+        self._app.processEvents()
+
+        with patch("gui_qt.appearance.motion.system_animations_enabled", return_value=True):
+            self.window._activate_shell_route("settings")
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(self.window._page_transition.active_target, self.window._config_tab)
+            self.assertIsInstance(self.window._config_tab.graphicsEffect(), PageEntranceEffect)
+
+            # While on Settings, switching sections animates settings_stack.
+            self.window._finish_page_transition()
+            self.assertIsNone(self.window._config_tab.graphicsEffect())
+            self.window._focus_settings_section("models")
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(self.window._page_transition.active_target, self.window.settings_stack)
+
+            # Switching to Diagnostics settles the previous stack effect cleanly.
+            self.window._activate_shell_route("diagnostics")
+            self.assertIsNone(self.window.settings_stack.graphicsEffect())
+            self.assertIs(self.window._page_transition.active_target, self.window._diagnostics_tab)
+
+            # Re-clicking the already active diagnostics header button does not re-trigger.
+            self.window._finish_page_transition()
+            self.window.header_log_btn.click()
+            self.assertFalse(self.window._page_transition.is_running)
+
+            # Returning to workbench from diagnostics animates the outer workbench tab.
+            self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.KEYWORDS))
+            self.assertIsNone(self.window._diagnostics_tab.graphicsEffect())
+            self.assertIs(self.window._page_transition.active_target, self.window._workbench_tab)
+
+            # Jumping directly from workbench into a specific settings section keeps
+            # the outer _config_tab entrance instead of cancelling it with settings_stack.
+            self.window._finish_page_transition()
+            self.window._focus_settings_section("appearance")
+            self.assertIs(self.window._page_transition.active_target, self.window._config_tab)
+            self.assertIsNone(self.window.settings_stack.graphicsEffect())
+
+            # In-workbench task and prepare transitions target the inner stacks.
+            self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.KEYWORDS))
+            self.window._finish_page_transition()
+            self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.REVISION))
+            self.assertIs(self.window._page_transition.active_target, self.window.workbench_stack)
+            self.window._activate_shell_route("project_prepare")
+            self.assertIsNone(self.window.workbench_stack.graphicsEffect())
+            self.assertIs(self.window._page_transition.active_target, self.window.workbench_status_tabs)
+
+            self.window._finish_page_transition()
+            for widget in (
+                self.window._config_tab,
+                self.window._diagnostics_tab,
+                self.window._workbench_tab,
+                self.window.settings_stack,
+                self.window.workbench_stack,
+                self.window.workbench_status_tabs,
+            ):
+                self.assertIsNone(widget.graphicsEffect())
 
 
 if __name__ == "__main__":

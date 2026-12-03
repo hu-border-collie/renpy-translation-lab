@@ -392,6 +392,11 @@ from gui_qt.appearance.theme_helpers import (
     write_gui_theme_to_config,
 )
 from gui_qt.appearance.theme_tokens import tokens_for_theme
+from gui_qt.appearance.motion import (
+    PageTransitionController,
+    SIDEBAR_TRANSITION_DURATION_MS,
+    system_animations_enabled,
+)
 from gui_qt.settings.settings_schema import (
     ADVANCED_SETTING_FIELD_BY_KEY,
     ADVANCED_SETTING_FIELDS,
@@ -617,7 +622,7 @@ _SHELL_ROUTE_ICONS: dict[str, str] = {
 _SIDEBAR_EXPANDED_WIDTH = 224
 _SIDEBAR_COMPACT_WIDTH = 56
 _SIDEBAR_AUTO_COMPACT_BREAKPOINT = 1008
-_SIDEBAR_ANIMATION_DURATION_MS = 167
+_SIDEBAR_ANIMATION_DURATION_MS = SIDEBAR_TRANSITION_DURATION_MS
 
 
 
@@ -864,6 +869,8 @@ class MainWindow(QMainWindow):
         self._sidebar_user_override: bool | None = None
         self._sidebar_anim: QVariantAnimation | None = None
         self._sidebar_animation_duration_ms = _SIDEBAR_ANIMATION_DURATION_MS
+        self._page_transition = PageTransitionController(self)
+        self._last_shell_route: str | None = None
         self._shell_special_route: str | None = None
         self._shell_task_status_index: int | None = None
         self._last_main_tab_index = 0
@@ -1385,24 +1392,9 @@ class MainWindow(QMainWindow):
 
     def _should_animate_sidebar(self) -> bool:
         """Return whether Fluent width transition should animate on this window."""
-        if (
-            not self.isVisible()
-            or self._sidebar_animation_duration_ms <= 0
-            or QApplication.platformName() in {"offscreen", "minimal"}
-        ):
+        if not self.isVisible() or self._sidebar_animation_duration_ms <= 0:
             return False
-        if os.name == "nt":
-            try:
-                import ctypes
-
-                enabled = ctypes.c_int(1)
-                if ctypes.windll.user32.SystemParametersInfoW(
-                    0x1042, 0, ctypes.byref(enabled), 0
-                ):
-                    return bool(enabled.value)
-            except Exception:
-                pass
-        return True
+        return system_animations_enabled()
 
     def _stop_sidebar_animation(self) -> None:
         anim = getattr(self, "_sidebar_anim", None)
@@ -1434,6 +1426,64 @@ class MainWindow(QMainWindow):
         if getattr(self, "_sidebar_anim", None) is not None:
             self._stop_sidebar_animation()
             self._finalize_sidebar_width(self._sidebar_compact)
+
+    def _stop_page_transition(self) -> None:
+        controller = getattr(self, "_page_transition", None)
+        if controller is not None:
+            controller.stop()
+
+    def _finish_page_transition(self) -> None:
+        """Complete any in-flight page entrance transition immediately (used in tests)."""
+        controller = getattr(self, "_page_transition", None)
+        if controller is not None:
+            controller.finish()
+
+    def _page_transition_target_for_route(
+        self,
+        previous_route: str,
+        route: str,
+    ) -> QWidget | None:
+        def _route_tab_kind(target_route: str) -> str:
+            if target_route == _SHELL_ROUTE_SETTINGS:
+                return "settings"
+            if target_route == _SHELL_ROUTE_DIAGNOSTICS:
+                return "diagnostics"
+            return "workbench"
+
+        if _route_tab_kind(previous_route) != _route_tab_kind(route):
+            tab_widget = getattr(self, "tab_widget", None)
+            return tab_widget.currentWidget() if tab_widget is not None else None
+        if route == _SHELL_ROUTE_PROJECT_PREPARE:
+            return getattr(self, "workbench_status_tabs", None)
+        return getattr(self, "workbench_stack", None)
+
+    def _animate_shell_route_entrance(
+        self,
+        previous_route: str,
+        route: str,
+        *,
+        animate: bool | None = None,
+    ) -> bool:
+        controller = getattr(self, "_page_transition", None)
+        if controller is None:
+            return False
+        target = self._page_transition_target_for_route(previous_route, route)
+        return bool(controller.play(target, host=self, animate=animate))
+
+    def _animate_settings_section_entrance(
+        self,
+        *,
+        animate: bool | None = None,
+    ) -> bool:
+        controller = getattr(self, "_page_transition", None)
+        stack = getattr(self, "settings_stack", None)
+        if controller is None or stack is None or not self._is_config_tab_active():
+            return False
+        if controller.is_running and controller.active_target is getattr(
+            self, "_config_tab", None
+        ):
+            return False
+        return bool(controller.play(stack, host=self, animate=animate))
 
     def _set_sidebar_compact(
         self,
@@ -1666,52 +1716,57 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "tab_widget"):
             return
 
-        if route.startswith(_SHELL_WORKBENCH_PREFIX):
-            nav_value = route[len(_SHELL_WORKBENCH_PREFIX):]
-            nav_item = WorkbenchNavItem(nav_value)
-            if self._context_switching_locked():
-                if nav_item != workbench_nav_for_work_mode(self._current_work_mode()):
+        previous_defer = getattr(self, "_defer_shell_route_transition", False)
+        self._defer_shell_route_transition = True
+        try:
+            if route.startswith(_SHELL_WORKBENCH_PREFIX):
+                nav_value = route[len(_SHELL_WORKBENCH_PREFIX):]
+                nav_item = WorkbenchNavItem(nav_value)
+                if self._context_switching_locked():
+                    if nav_item != workbench_nav_for_work_mode(self._current_work_mode()):
+                        self._sync_shell_nav_selection()
+                        return
+                self.tab_widget.setCurrentWidget(self._workbench_tab)
+                if self.tab_widget.currentWidget() is not self._workbench_tab:
                     self._sync_shell_nav_selection()
                     return
-            self.tab_widget.setCurrentWidget(self._workbench_tab)
-            if self.tab_widget.currentWidget() is not self._workbench_tab:
-                self._sync_shell_nav_selection()
-                return
-            self._set_shell_special_route(None)
-            self.workbench_stack.show()
-            target_mode = self._last_mode_by_nav.get(
-                nav_item,
-                default_work_mode_for_nav(nav_item),
-            )
-            if target_mode != self._current_work_mode():
-                # During 环境检查, restore from session snapshots only. Disk
-                # manifest reloads on the UI thread compete with doctor work and
-                # make page switches feel frozen.
-                refresh_disk = not self._is_doctor_active()
-                self._set_work_mode(
-                    target_mode,
-                    refresh_manifest_writeback=refresh_disk,
+                self._set_shell_special_route(None)
+                self.workbench_stack.show()
+                target_mode = self._last_mode_by_nav.get(
+                    nav_item,
+                    default_work_mode_for_nav(nav_item),
                 )
-            else:
-                self._sync_task_selectors_from_work_mode()
-        elif route == _SHELL_ROUTE_PROJECT_PREPARE:
-            self.tab_widget.setCurrentWidget(self._workbench_tab)
-            if self.tab_widget.currentWidget() is not self._workbench_tab:
-                self._sync_shell_nav_selection()
-                return
-            self._set_shell_special_route(route)
-            self.workbench_stack.hide()
-            self.workbench_status_tabs.setCurrentIndex(_BATCH_STAGE_PREPARE)
-        elif route == _SHELL_ROUTE_SETTINGS:
-            self.tab_widget.setCurrentWidget(self._config_tab)
-            if self.tab_widget.currentWidget() is not self._config_tab:
-                self._sync_shell_nav_selection()
-                return
-        elif route == _SHELL_ROUTE_DIAGNOSTICS:
-            self.tab_widget.setCurrentWidget(self._diagnostics_tab)
-            if self.tab_widget.currentWidget() is not self._diagnostics_tab:
-                self._sync_shell_nav_selection()
-                return
+                if target_mode != self._current_work_mode():
+                    # During 环境检查, restore from session snapshots only. Disk
+                    # manifest reloads on the UI thread compete with doctor work and
+                    # make page switches feel frozen.
+                    refresh_disk = not self._is_doctor_active()
+                    self._set_work_mode(
+                        target_mode,
+                        refresh_manifest_writeback=refresh_disk,
+                    )
+                else:
+                    self._sync_task_selectors_from_work_mode()
+            elif route == _SHELL_ROUTE_PROJECT_PREPARE:
+                self.tab_widget.setCurrentWidget(self._workbench_tab)
+                if self.tab_widget.currentWidget() is not self._workbench_tab:
+                    self._sync_shell_nav_selection()
+                    return
+                self._set_shell_special_route(route)
+                self.workbench_stack.hide()
+                self.workbench_status_tabs.setCurrentIndex(_BATCH_STAGE_PREPARE)
+            elif route == _SHELL_ROUTE_SETTINGS:
+                self.tab_widget.setCurrentWidget(self._config_tab)
+                if self.tab_widget.currentWidget() is not self._config_tab:
+                    self._sync_shell_nav_selection()
+                    return
+            elif route == _SHELL_ROUTE_DIAGNOSTICS:
+                self.tab_widget.setCurrentWidget(self._diagnostics_tab)
+                if self.tab_widget.currentWidget() is not self._diagnostics_tab:
+                    self._sync_shell_nav_selection()
+                    return
+        finally:
+            self._defer_shell_route_transition = previous_defer
         self._sync_shell_nav_selection()
 
     def _current_shell_route(self) -> str:
@@ -1756,6 +1811,12 @@ class MainWindow(QMainWindow):
         self._update_shell_header(route)
         self.header_log_btn.setChecked(route == _SHELL_ROUTE_DIAGNOSTICS)
         self._sync_workbench_status_surface(route)
+        if getattr(self, "_defer_shell_route_transition", False):
+            return
+        previous_route = getattr(self, "_last_shell_route", None)
+        self._last_shell_route = route
+        if previous_route is not None and previous_route != route:
+            self._animate_shell_route_entrance(previous_route, route)
 
     def _update_shell_header(self, route: str) -> None:
         descriptions = {
@@ -3717,13 +3778,23 @@ class MainWindow(QMainWindow):
             stack.setCurrentIndex(index)
         self._settings_pages_built.add(spec.key)
 
+    def _set_settings_stack_index(self, index: int, *, animate: bool = True) -> bool:
+        stack = getattr(self, "settings_stack", None)
+        if stack is None:
+            return False
+        current_index_fn = getattr(stack, "currentIndex", None)
+        previous_index = int(current_index_fn()) if callable(current_index_fn) else index
+        stack.setCurrentIndex(index)
+        changed = previous_index != index
+        if animate and changed:
+            self._animate_settings_section_entrance()
+        return changed
+
     def _show_settings_page_by_key(self, key: str) -> None:
         index = getattr(self, "_settings_nav_rows", {}).get(key)
         if index is None:
             return
-        stack = getattr(self, "settings_stack", None)
-        if stack is not None:
-            stack.setCurrentIndex(index)
+        stack_changed = self._set_settings_stack_index(index, animate=False)
         nav = getattr(self, "settings_nav", None)
         if nav is not None and nav.currentRow() != index:
             previous = nav.blockSignals(True)
@@ -3741,6 +3812,8 @@ class MainWindow(QMainWindow):
             # coordinator.focus_issue() builds via ensure_page without the
             # host populate path used by ordinary navigation.
             self._populate_settings_page(key)
+        if stack_changed:
+            self._animate_settings_section_entrance()
 
     def _request_settings_save(self) -> None:
         self._on_save_config()
@@ -4983,6 +5056,7 @@ class MainWindow(QMainWindow):
             active_labels = coordinator.active_labels() if coordinator is not None else ()
             if not active_labels:
                 self._stop_sidebar_animation()
+                self._stop_page_transition()
                 super().closeEvent(event)
                 return
             self._shutdown_close_ready = False
@@ -5002,6 +5076,7 @@ class MainWindow(QMainWindow):
             return
         if coordinator is None:
             self._stop_sidebar_animation()
+            self._stop_page_transition()
             super().closeEvent(event)
             return
         active_labels = coordinator.active_labels()
@@ -5020,6 +5095,7 @@ class MainWindow(QMainWindow):
             coordinator.begin(timeout_ms=10_000)
             return
         self._stop_sidebar_animation()
+        self._stop_page_transition()
         super().closeEvent(event)
 
     def _on_find_renpy_sdk_dir(self, line_edit: QLineEdit) -> None:
@@ -10943,15 +11019,13 @@ class MainWindow(QMainWindow):
             if index == row:
                 key = page_key
                 break
+        coordinator = getattr(self, "_settings_coordinator", None) if key is not None else None
         if key is not None:
             self._ensure_settings_page(key)
-            coordinator = getattr(self, "_settings_coordinator", None)
-            if coordinator is not None:
-                coordinator.activate(key)
-            else:
-                self.settings_stack.setCurrentIndex(row)
+        if coordinator is not None and key is not None:
+            coordinator.activate(key)
         else:
-            self.settings_stack.setCurrentIndex(row)
+            self._set_settings_stack_index(row)
         self._sync_settings_action_bar_enabled(task_running=self._task_running, nav_row=row)
         if self._settings_nav_rows.get("workspace") == row and self._is_config_tab_active():
             self._activate_workspace_registry_section()
