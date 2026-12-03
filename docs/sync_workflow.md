@@ -202,6 +202,15 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 生成请求使用项目的 `glossary_file`（默认项目内的 `glossary.json`）。只匹配当前批待译文本，命中的保留词和免译词先于既有译名填入只读术语区。可在 `sugarcube` 对象中填写 `"glossary_input_budget": 512`。默认 512 个输入估算单位，填 0 可关闭注入。术语需要空间时，先让出离待译目标最远的跨 passage 普通只读行，再考虑较远的同 passage 行。目标、引用、同动作或同分支证据和紧邻行受保护。预检的文本和 JSON（`glossary`）会报告命中、占用、让出的行和截断的术语。续跑使用已冻结的请求。派生时，能通过原有复用校验的译文继续复用，未解决目标使用派生时的术语表。
 
+覆盖审阅通过后，可用 `sugarcube-keywords` 离线预筛术语。命令只扫描已审阅的可见条目，按不同 passage 数排序，保留条目 ID、passage 和少量原句证据。首版针对有大小写的原文做保守预筛，候选至少出现在两个 passage，单词还需要句中证据。候选默认待定。命令不需要 API Key，省略输出路径时会在当前项目的 `translation_context` 创建带时间戳的候选 JSONL。
+
+```powershell
+python gemini_translate_batch.py sugarcube-keywords --candidates-jsonl <NEW_CANDIDATES.jsonl>
+python gemini_translate_batch.py merge-keywords-to-glossary <CANDIDATES.jsonl>
+```
+
+交互式审定可填写译名、保留原文、跳过或维持待定。也可在 JSONL 里填写 `decision`（`translate`、`preserve`、`skip`、`pending`），翻译时同时填写 `suggested_target`，然后加 `--dry-run --yes` 查看合并预览。确认后去掉 `--dry-run` 写入并备份现有术语表。空译名维持待定，保留原文须明确选择。预览会用项目的 `sync.macro_setting_file` 提示冲突。
+
 可通过 `sync.macro_setting_file` 提供项目级角色口吻、称呼和世界观设定，默认为项目内的 `macro_setting.md`。路径须解析到当前项目内。宏设定和术语共用装填顺序，分别有预算。宏设定使用 `sugarcube.macro_setting_input_budget`，默认每请求 512 个输入估算单位，填 0 可关闭。超出宏预算或装不进剩余窗口时整段跳过，预检报告原因、所需额度、实际占用及两项合计让位。已创建运行使用保存的设定，派生时未解决目标读取当前文件。
 
 SugarCube 的 Gemini Batch 先做离线预检和本地封包。下面三个命令无需 API Key。

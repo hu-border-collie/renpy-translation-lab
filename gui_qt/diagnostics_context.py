@@ -1442,6 +1442,8 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
         ('MV 构建 Batch 翻译任务', ['build', '--skip-prepare']),
         ('导出覆盖材料', ['coverage-status', '--export-dir', '<OUTPUT_DIR>']),
         ('导入覆盖审阅', ['coverage-review-import', '--file', '<REVIEW.json>']),
+        ('离线预筛 SugarCube 术语', ['sugarcube-keywords', '--candidates-jsonl', '<NEW_CANDIDATES.jsonl>']),
+        ('预览审定术语合并', ['merge-keywords-to-glossary', '<CANDIDATES.jsonl>', '--dry-run', '--yes']),
         ('MV 同步关键词与概要', ['sync-keywords']),
         ('继续 MV 同步关键词（复用有效成果，仅补缺失、失败与不完整块）', ['sync-keywords', '--resume', '<MANIFEST>']),
         ('确认重试结果未知的关键词请求', ['sync-keywords', '--resume', '<MANIFEST>', '--retry-unknown']),

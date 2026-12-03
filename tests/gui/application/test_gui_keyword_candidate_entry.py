@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from foundation import cli_contract
+
 try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QDialog
@@ -216,6 +218,28 @@ class GuiKeywordCandidateEntryTests(unittest.TestCase):
             KEYWORD_CANDIDATE_COPY["open_action"],
             self.page.result_hint.text(),
         )
+
+    def test_sugarcube_runs_offline_screen_and_opens_current_result(self) -> None:
+        with (
+            mock.patch.object(self.window, '_active_project_engine', return_value='sugarcube'),
+            mock.patch.object(self.window, '_start_cli_command', return_value=True) as start,
+            mock.patch('gui_qt.app.message_box_information') as info,
+        ):
+            self.window._sync_keywords_page_controls(running=False)
+            self.assertTrue(self.page.start_btn.isEnabled())
+            self.assertTrue(self.page.mode_combo.isHidden())
+            self.window._on_start_translation()
+            self.assertEqual(start.call_args.args[0], 'sugarcube_keywords')
+            self.assertEqual(start.call_args.args[2], ['sugarcube-keywords', '--output', 'json', '--non-interactive'])
+            self.window._active_command = 'sugarcube_keywords'
+            self.window._on_cli_stdout_line_ready(json.dumps(cli_contract.success_envelope(
+                'sugarcube-keywords', status='screened', result={'candidate_count': 3,
+                    'candidates_jsonl': str(self.candidates_path)},
+            )))
+            self.window._finish_sugarcube_keyword_screen()
+            self.assertEqual(self.window._keyword_candidate_selection.candidates_path, str(self.candidates_path))
+            self.assertTrue(self.page.merge_btn.isEnabled())
+            self.assertIn('3 条', info.call_args.args[2])
 
     def test_merge_without_candidate_explains_instead_of_picking(self) -> None:
         """The merge action must not be the hidden file picker anymore (#539)."""
