@@ -30,6 +30,8 @@ from context_engine.embedding_runtime import (
     parse_embedding_output_dimension,
 )
 from engine_adapters.project_config import (
+    DEFAULT_SUGARCUBE_BATCH_MAX_ENQUEUED_TOKENS,
+    DEFAULT_SUGARCUBE_BATCH_MAX_REQUESTS,
     DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
     DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET,
     DEFAULT_SUGARCUBE_REQUEST_GROUPING,
@@ -239,6 +241,14 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
     SettingField('sugarcube_macro_setting_input_budget', ('sugarcube', 'macro_setting_input_budget'),
                  SUGARCUBE_PROJECT_COPY['macro_budget_label'], SUGARCUBE_PROJECT_COPY['macro_budget_description'],
                  'int', DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET, '项目与资源', minimum=0,
+                 maximum=SUGARCUBE_RUN_BUDGET_MAX, inherit_on_null=False),
+    SettingField('sugarcube_batch_max_requests', ('sugarcube', 'batch_max_requests'),
+                 SUGARCUBE_PROJECT_COPY['batch_max_requests_label'], SUGARCUBE_PROJECT_COPY['batch_max_requests_description'],
+                 'int', DEFAULT_SUGARCUBE_BATCH_MAX_REQUESTS, '项目与资源', minimum=1,
+                 maximum=SUGARCUBE_RUN_BUDGET_MAX, inherit_on_null=False),
+    SettingField('sugarcube_batch_max_enqueued_tokens', ('sugarcube', 'batch_max_enqueued_tokens'),
+                 SUGARCUBE_PROJECT_COPY['batch_token_limit_label'], SUGARCUBE_PROJECT_COPY['batch_token_limit_description'],
+                 'int', DEFAULT_SUGARCUBE_BATCH_MAX_ENQUEUED_TOKENS, '项目与资源', minimum=1,
                  maximum=SUGARCUBE_RUN_BUDGET_MAX, inherit_on_null=False),
     SettingField(
         "catalog_gemini_models",
@@ -1622,6 +1632,7 @@ def _existing_raw_accepted_by_runtime(
         "sugarcube_max_total_attempts_per_run", "sugarcube_max_elapsed_seconds", "sugarcube_max_in_flight",
         "sugarcube_glossary_input_budget",
         "sugarcube_macro_setting_input_budget",
+        "sugarcube_batch_max_requests", "sugarcube_batch_max_enqueued_tokens",
     }:
         return type(raw) is int
     if field.key == "batch_non_chinese_extra_static_paths":

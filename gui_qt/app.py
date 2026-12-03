@@ -5263,6 +5263,13 @@ class MainWindow(QMainWindow):
             self.refresh_diagnostics_btn,
             min_width=108,
         )
+        self.sugarcube_batch_preflight_btn = QPushButton(
+            TRANSLATION_PREFLIGHT_COPY["sugarcube_batch_title"],
+        )
+        self.sugarcube_batch_preflight_btn.setObjectName("secondary_btn")
+        self.sugarcube_batch_preflight_btn.clicked.connect(self._start_sugarcube_batch_preflight)
+        self.sugarcube_batch_preflight_btn.hide()
+        diagnostics_action_panel.add_widget(self.sugarcube_batch_preflight_btn, min_width=120)
 
         self.compare_variants_btn = QPushButton("翻译 A/B 对比")
         self.compare_variants_btn.setObjectName("secondary_btn")
@@ -7871,9 +7878,11 @@ class MainWindow(QMainWindow):
             running = self.kill_btn.isEnabled()
         if manifest_path is None:
             manifest_path, manifest = self._current_diagnostics_manifest()
-        ready, message = translation_ab_experiment_ready(
-            manifest_path, manifest, engine=self._active_project_engine(),
-        )
+        engine = self._active_project_engine()
+        if hasattr(self, "sugarcube_batch_preflight_btn"):
+            self.sugarcube_batch_preflight_btn.setVisible(engine == "sugarcube")
+            self.sugarcube_batch_preflight_btn.setEnabled(engine == "sugarcube" and not running)
+        ready, message = translation_ab_experiment_ready(manifest_path, manifest, engine=engine)
         self.compare_variants_btn.setEnabled(not running and ready)
         if ready:
             self.compare_variants_btn.setToolTip(
@@ -12776,6 +12785,20 @@ class MainWindow(QMainWindow):
                 TRANSLATION_PREFLIGHT_COPY["start_failed_message"],
             )
 
+    def _start_sugarcube_batch_preflight(self):
+        """Show a read-only estimate without creating a translation workflow."""
+        if self._active_project_engine() != "sugarcube" or self._task_running:
+            return
+        self._pending_translation_start = {
+            "offline_batch": True, "readiness_identity": self._readiness_task_identity(),
+        }
+        self._translate_preflight_output_lines = []
+        if not self._start_cli_command(
+            "translate_preflight", self.state.get_batch_script_path(),
+            ["translate-preflight", "--strategy", "gemini_batch", "--output", "json", "--non-interactive"],
+        ):
+            self._pending_translation_start = None
+
     def _start_translation_workflow_now(self, *, expected_identity: tuple | None = None) -> None:
         """Create and run the pending translation workflow after preflight."""
         pending = getattr(self, "_pending_translation_start", None)
@@ -12900,6 +12923,14 @@ class MainWindow(QMainWindow):
             "estimated_units", "cross_passage_rows_evicted", "same_passage_rows_evicted",
         } <= priority.keys():
             budget_line += copy["priority_context_budget"].format_map(priority)
+        offline = payload.get("offline_batch")
+        if isinstance(offline, Mapping) and {"request_count", "part_count", "jsonl_bytes"} <= offline.keys():
+            budget_line += copy["offline_batch"].format_map(offline)
+            for part in offline.get("parts") or ():
+                if isinstance(part, Mapping) and {
+                    "file", "request_count", "jsonl_bytes", "estimated_enqueued_tokens",
+                } <= part.keys():
+                    budget_line += copy["offline_batch_part"].format_map(part)
         return copy["body"].format(
             model=profile.get("model") or "(unknown)",
             profile=profile.get("id") or "",
@@ -15409,6 +15440,16 @@ class MainWindow(QMainWindow):
                 envelope_status = str(envelope.get("status") or "")
                 raw_result = envelope.get("result")
                 payload = dict(raw_result) if isinstance(raw_result, Mapping) else {}
+            if pending.get("offline_batch"):
+                self._pending_translation_start = None
+                self._active_command = ""
+                self._set_task_running(False)
+                message_box_information(
+                    self, TRANSLATION_PREFLIGHT_COPY["sugarcube_batch_title"],
+                    self._format_translation_preflight_facts(payload)
+                    if payload else TRANSLATION_PREFLIGHT_COPY["failed_message"],
+                )
+                return
             self._readiness_preflight_identity = self._readiness_task_identity()
             self._readiness_preflight_status = (
                 "failed" if exit_code != 0

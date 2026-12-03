@@ -19,6 +19,10 @@ from execution.sync_run_contracts import ErrorCode, SyncRunError
 class BatchCliContractTests(unittest.TestCase):
     @staticmethod
     def _machine_command_argv(command):
+        if command == "sugarcube-batch-build":
+            return [command, "--output-dir", "offline-batch"]
+        if command == "sugarcube-batch-verify":
+            return [command, "manifest.json"]
         if command == 'work-submit':
             return [command, 'manifest.json', 'submission.json']
         if command.startswith('work-') and command != 'work-export':

@@ -182,6 +182,8 @@ class MvProjectSetupRequiredError(ValueError):
 DEFAULT_SUGARCUBE_REQUEST_GROUPING = "file_order"
 DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET = 512
 DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET = 512
+DEFAULT_SUGARCUBE_BATCH_MAX_REQUESTS = 600
+DEFAULT_SUGARCUBE_BATCH_MAX_ENQUEUED_TOKENS = 10_000_000
 SUGARCUBE_REQUEST_GROUPINGS = (DEFAULT_SUGARCUBE_REQUEST_GROUPING, "scene")
 SUGARCUBE_RUN_BUDGET_MAX = 2**31 - 1  # QSpinBox's largest representable value.
 
@@ -198,6 +200,8 @@ class SugarCubeProjectConfig:
     max_in_flight: int | None = None
     glossary_input_budget: int = DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET
     macro_setting_input_budget: int = DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET
+    batch_max_requests: int = DEFAULT_SUGARCUBE_BATCH_MAX_REQUESTS
+    batch_max_enqueued_tokens: int = DEFAULT_SUGARCUBE_BATCH_MAX_ENQUEUED_TOKENS
 
 
 def read_sugarcube_project_config(
@@ -245,6 +249,14 @@ def read_sugarcube_project_config(
         value = section.get(name, default)
         if type(value) is not int or not 0 <= value <= SUGARCUBE_RUN_BUDGET_MAX:
             raise ValueError(f"sugarcube.{name} must be an integer from 0 to {SUGARCUBE_RUN_BUDGET_MAX}.")
+        budget[name] = value
+    for name, default in (
+        ("batch_max_requests", DEFAULT_SUGARCUBE_BATCH_MAX_REQUESTS),
+        ("batch_max_enqueued_tokens", DEFAULT_SUGARCUBE_BATCH_MAX_ENQUEUED_TOKENS),
+    ):
+        value = section.get(name, default)
+        if type(value) is not int or not 1 <= value <= SUGARCUBE_RUN_BUDGET_MAX:
+            raise ValueError(f"sugarcube.{name} must be an integer from 1 to {SUGARCUBE_RUN_BUDGET_MAX}.")
         budget[name] = value
     return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping, **budget)
 
@@ -322,6 +334,7 @@ _SUGARCUBE_SUPPORTED_OPERATIONS = frozenset({
     'doctor', 'translate-preflight', 'coverage-status', 'coverage-review-import',
     'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-derive',
     'check', 'apply', 'usage-report', 'usage-import',
+    'sugarcube-batch-build', 'sugarcube-batch-verify',
 })
 
 

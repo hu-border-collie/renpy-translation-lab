@@ -204,6 +204,16 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 可通过 `sync.macro_setting_file` 提供项目级角色口吻、称呼和世界观设定，默认为项目内的 `macro_setting.md`。路径须解析到当前项目内。宏设定和术语共用装填顺序，分别有预算。宏设定使用 `sugarcube.macro_setting_input_budget`，默认每请求 512 个输入估算单位，填 0 可关闭。超出宏预算或装不进剩余窗口时整段跳过，预检报告原因、所需额度、实际占用及两项合计让位。已创建运行使用保存的设定，派生时未解决目标读取当前文件。
 
+SugarCube 的 Gemini Batch 现阶段提供离线预检和本地封包。下面三个命令无需 API Key。
+
+```powershell
+python gemini_translate_batch.py translate-preflight --strategy gemini_batch --output json
+python gemini_translate_batch.py sugarcube-batch-build --output-dir <NEW_DIR>
+python gemini_translate_batch.py sugarcube-batch-verify <NEW_DIR>/manifest.json
+```
+
+`sugarcube.batch_max_requests` 和 `sugarcube.batch_max_enqueued_tokens` 默认分别为 600 和 10,000,000。预检按冻结输入估算每 2.4 个序列化字符为 1 个排队 token，实际以项目配额为准。费用区间用输入估算和冻结输出上限计算。分包沿用冻结请求顺序，保留原提示词、schema 和生成限制。构包需要已确认的覆盖审阅，清单记录源、范围、上下文指纹和分包摘要。源 HTML 或审阅范围改变后重新构包。生成的清单仅供离线验证。
+
 ```powershell
 python gemini_translate_batch.py doctor
 python gemini_translate_batch.py coverage-status --export-dir <COVERAGE_DIR>

@@ -57,6 +57,79 @@ class SugarCubeProductTests(unittest.TestCase):
             json.dumps({'normalize_map': terms}, ensure_ascii=False), encoding='utf-8',
         )
 
+    def test_offline_batch_build_matches_frozen_sync_and_rejects_stale_packages(self):
+        from execution.sugarcube_sync import SugarCubeSync
+
+        self.approve()
+        self.glossary(ferry='渡船')
+        self.macro('Keep the narrative voice dry.')
+        self.config['sugarcube'].update(request_grouping='scene', batch_max_requests=1)
+        self.config['model_routing'] = {
+            'schema_version': 1,
+            'providers': {'gemini': {
+                'label': 'Gemini', 'adapter': 'gemini', 'provider': 'gemini',
+                'credential_ref': {'kind': 'api_keys_json', 'name': 'api_keys'},
+            }},
+            'profiles': {'same': {'label': 'Gemini', 'provider_id': 'gemini', 'model': 'gemini-3.1-flash-lite'}},
+            'defaults': {'primary_profile_id': 'same', 'execution_strategy': 'sync'},
+            'legacy_entrypoints': {'sync_profile_id': 'same', 'batch_profile_id': 'same'},
+            'routes': {},
+        }
+        self.save_config()
+        plans = []
+        real = SugarCubeSync.build_plan
+
+        def capture(service, **kwargs):
+            plan = real(service, **kwargs)
+            plans.append(plan)
+            return plan
+
+        out = self.root / 'batch-offline'
+        with (
+            mock.patch.object(SugarCubeSync, 'build_plan', capture),
+            mock.patch.object(batch, 'create_batch_client', side_effect=AssertionError('offline')),
+        ):
+            _, sync = self.cli('translate-preflight', '--strategy', 'sync')
+            _, preview = self.cli('translate-preflight', '--strategy', 'gemini_batch')
+            _, built = self.cli('sugarcube-batch-build', '--output-dir', str(out))
+        self.assertEqual(preview['status'], 'ready', preview)
+        self.assertEqual(built['status'], 'built', built)
+        self.assertEqual(sync['result']['priority_context'], preview['result']['priority_context'])
+        self.assertEqual(preview['result']['offline_batch']['part_count'], 2)
+        self.assertEqual(preview['result']['offline_batch']['parts'], built['result']['parts'])
+        manifest_path = out / 'manifest.json'
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        for i, part in enumerate(manifest['parts']):
+            frozen = plans[0].requests[i]
+            row = json.loads((out / part['file']).read_text(encoding='utf-8'))
+            request = row['request']
+            self.assertEqual(request['contents'][0]['parts'][0]['text'], frozen.user_prompt)
+            self.assertEqual(request['systemInstruction']['parts'][0]['text'], frozen.system_instruction)
+            self.assertEqual(request['generationConfig']['responseJsonSchema'], frozen.response_schema)
+            self.assertEqual(request['generationConfig']['maxOutputTokens'],
+                             frozen.generation_config['max_output_tokens'])
+            self.assertEqual(part['requests'], [{'key': row['key'], 'expected_ids': frozen.expected_ids}])
+        self.assertEqual(manifest['coverage_review'], 'confirmed')
+        self.assertTrue(all(manifest['context_fingerprints'].values()))
+        _, verified = self.cli('sugarcube-batch-verify', str(manifest_path))
+        self.assertEqual(verified['status'], 'verified', verified)
+        part_path = out / manifest['parts'][0]['file']
+        original_part = part_path.read_bytes()
+        part_path.write_bytes(original_part + b'\n')
+        _, corrupt = self.cli('sugarcube-batch-verify', str(manifest_path))
+        self.assertIn('rebuild', corrupt['error']['message'])
+        part_path.write_bytes(original_part)
+        self.config['sugarcube']['candidate_ids'] = manifest['parts'][0]['requests'][0]['expected_ids'][:1]
+        self.save_config()
+        _, stale_scope = self.cli('sugarcube-batch-verify', str(manifest_path))
+        self.assertIn('scope changed', stale_scope['error']['message'])
+        del self.config['sugarcube']['candidate_ids']
+        self.save_config()
+        self.source.write_bytes(self.original + b'\n')
+        _, stale_html = self.cli('sugarcube-batch-verify', str(manifest_path))
+        self.assertIn('rebuild', stale_html['error']['message'])
+        self.model.assert_not_called()
+
     def macro(self, content):
         (self.root / 'macro_setting.md').write_text(content, encoding='utf-8')
 
