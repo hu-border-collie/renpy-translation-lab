@@ -175,16 +175,22 @@ def write_offline_batch(package, output_dir):
     return manifest_path
 
 
+def read_manifest(path):
+    """Verify the immutable package index without consulting the live project."""
+    manifest = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("Invalid SugarCube Batch manifest; rebuild the offline package.")
+    checksum = manifest.get("manifest_sha256")
+    if (manifest.get("kind") != MANIFEST_KIND or manifest.get("schema_version") != 1
+            or checksum != payload_sha256({k: v for k, v in manifest.items() if k != "manifest_sha256"})):
+        raise ValueError("Invalid SugarCube Batch manifest; rebuild the offline package.")
+    return manifest
+
+
 def verify_offline_batch(manifest_path, snapshot):
     """Reject stale scope or altered package artifacts before any future use."""
     path = Path(manifest_path).resolve()
-    manifest = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict):
-        raise ValueError("Invalid SugarCube Batch manifest; rebuild the offline package.")
-    checksum = manifest.pop("manifest_sha256", None)
-    if (manifest.get("kind") != MANIFEST_KIND or manifest.get("schema_version") != 1
-            or checksum != payload_sha256(manifest)):
-        raise ValueError("Invalid SugarCube Batch manifest; rebuild the offline package.")
+    manifest = read_manifest(path)
     if (snapshot.review_error or manifest["coverage_review"] != "confirmed"
             or manifest["source_identity"] != snapshot.sync.source_identity
             or manifest["scope_sha256"] != payload_sha256(sorted(snapshot.sync.occurrences))):

@@ -475,6 +475,7 @@ from .user_copy import (
     SHELL_WRITEBACK_STATUS_COPY,
     DURABLE_SYNC_RUN_COPY,
     DIAGNOSTICS_LOG_COPY,
+    SUGARCUBE_BATCH_COPY,
     TRANSLATION_PREFLIGHT_COPY,
     TRANSLATION_TARGET_COPY,
     LITELLM_CACHE_COPY,
@@ -800,6 +801,9 @@ class MainWindow(QMainWindow):
         self._profile_models_profile_id = ""
         self._profile_models_connection_id = ""
         self._translate_preflight_output_lines: list[str] = []
+        self._sugarcube_batch_output_lines: list[str] = []
+        self._sugarcube_batch_manifest = ""
+        self._sugarcube_batch_identity: tuple | None = None
         self._pending_translation_start: dict[str, object] | None = None
         self._readiness_doctor_summary = idle_summary()
         self._readiness_doctor_identity = None
@@ -5270,6 +5274,11 @@ class MainWindow(QMainWindow):
         self.sugarcube_batch_preflight_btn.clicked.connect(self._start_sugarcube_batch_preflight)
         self.sugarcube_batch_preflight_btn.hide()
         diagnostics_action_panel.add_widget(self.sugarcube_batch_preflight_btn, min_width=120)
+        self.sugarcube_batch_remote_btn = QPushButton(SUGARCUBE_BATCH_COPY["title"])
+        self.sugarcube_batch_remote_btn.setObjectName("secondary_btn")
+        self.sugarcube_batch_remote_btn.clicked.connect(self._start_sugarcube_batch_operation)
+        self.sugarcube_batch_remote_btn.hide()
+        diagnostics_action_panel.add_widget(self.sugarcube_batch_remote_btn, min_width=120)
 
         self.compare_variants_btn = QPushButton("翻译 A/B 对比")
         self.compare_variants_btn.setObjectName("secondary_btn")
@@ -7882,6 +7891,9 @@ class MainWindow(QMainWindow):
         if hasattr(self, "sugarcube_batch_preflight_btn"):
             self.sugarcube_batch_preflight_btn.setVisible(engine == "sugarcube")
             self.sugarcube_batch_preflight_btn.setEnabled(engine == "sugarcube" and not running)
+        if hasattr(self, "sugarcube_batch_remote_btn"):
+            self.sugarcube_batch_remote_btn.setVisible(engine == "sugarcube")
+            self.sugarcube_batch_remote_btn.setEnabled(engine == "sugarcube" and not running)
         ready, message = translation_ab_experiment_ready(manifest_path, manifest, engine=engine)
         self.compare_variants_btn.setEnabled(not running and ready)
         if ready:
@@ -12799,6 +12811,91 @@ class MainWindow(QMainWindow):
         ):
             self._pending_translation_start = None
 
+    def _start_sugarcube_batch_operation(self):
+        if self._active_project_engine() != "sugarcube" or self._task_running:
+            return
+        copy = SUGARCUBE_BATCH_COPY
+        choices = {label: (command, flags) for label, command, flags in copy["actions"]}
+        label, chosen = QInputDialog.getItem(self, copy["title"], copy["action"], list(choices), editable=False)
+        if not chosen:
+            return
+        command, flags = choices[label]
+        identity = self._readiness_task_identity()
+        if self._sugarcube_batch_identity != identity:
+            self._sugarcube_batch_manifest = ""
+        self._sugarcube_batch_identity = identity
+        if command == "sugarcube-batch-build":
+            target, accepted = QInputDialog.getText(self, copy["title"], copy["create_directory"])
+            if not accepted or not target.strip():
+                return
+            args = [command, "--output-dir", target.strip()]
+        else:
+            target, _ = QFileDialog.getOpenFileName(
+                self, copy["manifest"], self._sugarcube_batch_manifest, "manifest.json (manifest.json)",
+            )
+            if not target:
+                return
+            try:
+                manifest = json.loads(Path(target).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                manifest = None
+            if not isinstance(manifest, dict) or manifest.get("kind") != "sugarcube_gemini_batch_offline":
+                message_box_information(self, copy["title"], copy["invalid_manifest"])
+                return
+            self._sugarcube_batch_manifest = target
+            args = [command, target, *flags]
+        part = 0
+        if command in {"submit", "recover-submit", "download"} or (command == "status" and not flags):
+            part, chosen = QInputDialog.getInt(self, copy["title"], copy["part"], 1, 1, 2147483647)
+            if not chosen:
+                return
+            args.extend(["--part", str(part)])
+        if command in {"submit", "apply"}:
+            question = copy["confirm_submit"].format(part=part) if command == "submit" else copy["confirm_apply"]
+            if message_box_question(self, copy["title"], question, yes_text=label, no_text="取消", default="no") != "yes":
+                return
+        if command == "submit" and (limit := self._submit_max_cost_from_config()) is not None:
+            args.extend(["--max-cost", str(limit)])
+        self._sugarcube_batch_output_lines = []
+        self._start_cli_command("sugarcube_batch", self.state.get_batch_script_path(),
+                                [*args, "--output", "json", "--non-interactive"])
+
+    def _finish_sugarcube_batch_operation(self):
+        copy = SUGARCUBE_BATCH_COPY
+        try:
+            envelope = cli_contract.parse_result_envelope("\n".join(self._sugarcube_batch_output_lines)) or {}
+        except ValueError:
+            envelope = {}
+        result = envelope.get("result") or {}
+        lines = []
+        if "valid_items" in result:
+            lines.append(copy["coverage"].format(**result))
+            for part in result["parts"]:
+                line = copy["part_status"].format(**part)
+                if part.get("recovery_required"):
+                    line += copy["part_recover"]
+                elif part.get("upload_saved") and not part.get("job_name"):
+                    line += copy["part_resume"]
+                if part.get("accepted_items") is not None:
+                    line += copy["part_results"].format(**part)
+                lines.append(line)
+        elif "check" in result:
+            gate = result["check"].get("writeback_gate") or {}
+            lines.append(copy["gate_allow"] if gate.get("decision") == "allow" else copy["gate_deny"])
+            if gate.get("reason"):
+                lines.append(gate["reason"])
+            if result.get("preview_html"):
+                lines.append(copy["preview"].format(path=result["preview_html"]))
+        elif result.get("applied_files"):
+            lines.extend(copy["output"].format(path=path) for path in result["applied_files"])
+        elif result.get("part_count") is not None and result.get("manifest_path"):
+            self._sugarcube_batch_manifest = result["manifest_path"]
+            lines.append(copy["created"].format(**result))
+        self._active_command = ""
+        self._set_task_running(False)
+        message_box_information(self, copy["title"], "\n".join(lines) or
+                                (envelope.get("error") or {}).get("message") or copy["failure"])
+
     def _start_translation_workflow_now(self, *, expected_identity: tuple | None = None) -> None:
         """Create and run the pending translation workflow after preflight."""
         pending = getattr(self, "_pending_translation_start", None)
@@ -14517,6 +14614,8 @@ class MainWindow(QMainWindow):
             self._doctor_stdout_lines.append(text)
         elif self._active_command == "translate_preflight":
             self._translate_preflight_output_lines.append(text)
+        elif self._active_command == "sugarcube_batch":
+            self._sugarcube_batch_output_lines.append(text)
         elif self._active_command == "apply_revision":
             self._apply_revision_stdout_lines.append(text)
 
@@ -15418,6 +15517,10 @@ class MainWindow(QMainWindow):
                     self.statusBar().showMessage("重新检查完成，当前禁止写回。", 6000)
                 else:
                     self.statusBar().showMessage("重新检查完成。", 6000)
+            return
+
+        if self._active_command == "sugarcube_batch":
+            self._finish_sugarcube_batch_operation()
             return
 
         if self._active_command == "translate_preflight":

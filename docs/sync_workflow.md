@@ -204,7 +204,7 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 可通过 `sync.macro_setting_file` 提供项目级角色口吻、称呼和世界观设定，默认为项目内的 `macro_setting.md`。路径须解析到当前项目内。宏设定和术语共用装填顺序，分别有预算。宏设定使用 `sugarcube.macro_setting_input_budget`，默认每请求 512 个输入估算单位，填 0 可关闭。超出宏预算或装不进剩余窗口时整段跳过，预检报告原因、所需额度、实际占用及两项合计让位。已创建运行使用保存的设定，派生时未解决目标读取当前文件。
 
-SugarCube 的 Gemini Batch 现阶段提供离线预检和本地封包。下面三个命令无需 API Key。
+SugarCube 的 Gemini Batch 先做离线预检和本地封包。下面三个命令无需 API Key。
 
 ```powershell
 python gemini_translate_batch.py translate-preflight --strategy gemini_batch --output json
@@ -212,7 +212,22 @@ python gemini_translate_batch.py sugarcube-batch-build --output-dir <NEW_DIR>
 python gemini_translate_batch.py sugarcube-batch-verify <NEW_DIR>/manifest.json
 ```
 
-`sugarcube.batch_max_requests` 和 `sugarcube.batch_max_enqueued_tokens` 默认分别为 600 和 10,000,000。预检按冻结输入估算每 2.4 个序列化字符为 1 个排队 token，实际以项目配额为准。费用区间用输入估算和冻结输出上限计算。分包沿用冻结请求顺序，保留原提示词、schema 和生成限制。构包需要已确认的覆盖审阅，清单记录源、范围、上下文指纹和分包摘要。源 HTML 或审阅范围改变后重新构包。生成的清单仅供离线验证。
+`sugarcube.batch_max_requests` 和 `sugarcube.batch_max_enqueued_tokens` 默认分别为 600 和 10,000,000。预检按冻结输入估算每 2.4 个序列化字符为 1 个排队 token，实际以项目配额为准。费用区间用输入估算和冻结输出上限计算。分包沿用冻结请求顺序，保留原提示词、schema 和生成限制。构包需要已确认的覆盖审阅，清单记录源、范围、上下文指纹和分包摘要。源 HTML 或审阅范围改变后重新构包。
+
+使用同一父清单逐包操作，编号从 1 开始。每个父任务允许一个活动分包。上包进入终态后可提交下一包。远端操作使用冻结 Gemini 配置的凭据，接续时应保留原上传凭据和包目录。
+
+```powershell
+python gemini_translate_batch.py submit <NEW_DIR>/manifest.json --part 1
+python gemini_translate_batch.py status <NEW_DIR>/manifest.json --local
+python gemini_translate_batch.py status <NEW_DIR>/manifest.json --part 1
+python gemini_translate_batch.py download <NEW_DIR>/manifest.json --part 1
+python gemini_translate_batch.py check <NEW_DIR>/manifest.json --output json
+python gemini_translate_batch.py apply <NEW_DIR>/manifest.json
+```
+
+提交前复核源 HTML、覆盖审阅和全部分包摘要。回执丢失时，对同一包运行 `recover-submit <MANIFEST> --part N`。如果远端列表暂时看不到唯一匹配的任务，稍后重复恢复。查询确认已保存上传且尚未产生 job 时，才用 `submit <MANIFEST> --part N --resume` 继续。`status --local` 查看保存的进度，无需访问 Gemini。
+
+下载会在包目录 `batch-state/` 保留原始 JSONL、摘要和各包 `unresolved.json`。即使远端显示成功，失败、缺失或不符合目标 ID 的请求仍会留在未解决清单，供后续补译使用。下载和入库可重复执行，已落库结果与用量按原请求去重。父任务覆盖完整后，`check` 生成绑定预览。打开预览核对后再执行 `apply`。写回门禁会再次验证源 HTML、结果和预览摘要，只生成 `sugarcube.output_html` 指定的独立 HTML。
 
 ```powershell
 python gemini_translate_batch.py doctor
@@ -226,7 +241,7 @@ python gemini_translate_batch.py apply <RUN>
 
 完成覆盖审阅后再导入相应 JSON。运行与检查产物保存在项目的 `logs/sync_runs/`。检查通过后，打开返回的 HTML 预览，核对正文、选项和状态差分，再执行 `apply`。检查清单绑定结果、源快照、译版预览和输出路径。结构阻断、配置为阻断的质量问题或绑定对象发生变化时，写回停止。输出经过原子落盘，重复应用会复核已写出的 HTML。
 
-如果进程中断且运行仍可恢复，使用 `sync-resume <RUN>`。次数或时限耗尽后，通过 `sync-status <RUN>` 确认运行已结束，调整预算，再用 `sync-derive <RUN>` 派生。保持源 HTML、覆盖审阅范围、请求分组和模型配置一致。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标。最终对收齐全量结果的派生运行执行 `check`、审阅绑定预览、再 `apply`。单条结构失败也可使用这一流程补译。SugarCube 首版走耐久 Sync。Gemini Batch、动态 UI 与高级检索仍在后续范围。 [适配方案](plans/twine-sugarcube-adapter.md)
+如果进程中断且运行仍可恢复，使用 `sync-resume <RUN>`。次数或时限耗尽后，通过 `sync-status <RUN>` 确认运行已结束，调整预算，再用 `sync-derive <RUN>` 派生。保持源 HTML、覆盖审阅范围、请求分组和模型配置一致。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标。最终对收齐全量结果的派生运行执行 `check`、审阅绑定预览、再 `apply`。单条结构失败也可使用这一流程补译。Batch 未解决项补译、动态 UI 与高级检索仍在后续范围。 [适配方案](plans/twine-sugarcube-adapter.md)
 
 ### 1. 生成预览
 

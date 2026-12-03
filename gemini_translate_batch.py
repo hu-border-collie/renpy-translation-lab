@@ -208,6 +208,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         'doctor',
         'build',
         'submit',
+        'recover-submit',
         'status',
         'download',
         'check',
@@ -253,6 +254,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
 EXPLICIT_TARGET_COMMANDS = frozenset(
     {
         'submit',
+        'recover-submit',
         'status',
         'download',
         'check',
@@ -1087,6 +1089,14 @@ def create_batch_client(api_key_index=None, *, api_key=None):
                 raise SystemExit(f'Invalid API key index: {api_key_index}')
             api_key = legacy.API_KEYS[index]
     return genai.Client(api_key=api_key)
+
+
+def upload_batch_jsonl(client, path, display_name):
+    """Upload an already serialized Gemini Batch input file without rewriting it."""
+    uploaded = client.files.upload(
+        file=path, config=genai_types.UploadFileConfig(display_name=display_name, mime_type='jsonl'),
+    )
+    return getattr(uploaded, 'name', '')
 
 
 def is_quota_error(exc):
@@ -2438,7 +2448,7 @@ def load_manifest(target=None):
     manifest['_manifest_path'] = manifest_path
     if manifest.get('kind') == 'sugarcube_gemini_batch_offline':
         raise cli_contract.MachineContractError(
-            'This SugarCube package is offline-only. Use sugarcube-batch-verify.',
+            'Use an explicit SugarCube parent manifest with submit, recover-submit, status, download, check or apply.',
             code_name='SUGARCUBE_BATCH_OFFLINE_ONLY',
             suggested_action='verify_offline_sugarcube_package',
             semantic_exit_code=cli_contract.EXIT_BLOCKED,
@@ -9534,14 +9544,7 @@ def submit_manifest(
                 print(f"Reusing uploaded JSONL: {uploaded_file_name}")
             else:
                 print(f"Uploading JSONL: {manifest['input_jsonl_path']}")
-                uploaded_file = client.files.upload(
-                    file=manifest['input_jsonl_path'],
-                    config=genai_types.UploadFileConfig(
-                        display_name=manifest['display_name'],
-                        mime_type='jsonl',
-                    ),
-                )
-                uploaded_file_name = getattr(uploaded_file, 'name', '')
+                uploaded_file_name = upload_batch_jsonl(client, manifest['input_jsonl_path'], manifest['display_name'])
                 batch_submit_recovery.record_upload_completed(
                     manifest,
                     package_dir=package_dir,
@@ -9684,6 +9687,18 @@ def decode_downloaded_content(downloaded):
     return str(downloaded)
 
 
+def checkpoint_batch_download(path, content):
+    """Atomically replace a Batch result and persist the digest of its exact bytes."""
+    if isinstance(content, bytes):
+        content_sha = hashlib.sha256(content).hexdigest()
+        atomic_io.atomic_write(path, lambda handle: handle.buffer.write(content))
+    else:
+        content_sha = sha256_text(content)
+        atomic_write_text(path, content)
+    atomic_write_text(f'{path}.sha256', content_sha + '\n')
+    return content_sha
+
+
 def download_results(target=None, force=False):
     manifest = load_manifest(target)
     manifest = refresh_manifest_status(manifest)
@@ -9712,12 +9727,9 @@ def download_results(target=None, force=False):
     text = decode_downloaded_content(downloaded)
     if not isinstance(text, str):
         text = str(text)
-    content_sha = sha256_text(text)
-
     # Atomic replace so a crash cannot leave a truncated results.jsonl that
     # later download runs would skip without --force.
-    atomic_write_text(result_path, text)
-    atomic_write_text(f'{result_path}.sha256', content_sha + '\n')
+    content_sha = checkpoint_batch_download(result_path, text)
 
     manifest['result_jsonl_path'] = result_path
     manifest['result_jsonl_sha256'] = content_sha
@@ -23534,6 +23546,7 @@ def build_arg_parser():
         'recover-submit',
         help='Recover a batch job from submit journal when manifest was not updated.',
     )
+    add_machine_output_argument(recover_submit_parser)
     recover_submit_parser.add_argument(
         'target',
         nargs='?',
@@ -23709,6 +23722,9 @@ def build_arg_parser():
         help='Manifest path or package dir. Defaults to latest package.',
     )
     download_parser.add_argument('--force', action='store_true', help='Overwrite local results.jsonl.')
+    for part_parser in (submit_parser, recover_submit_parser, status_parser, download_parser):
+        part_parser.add_argument('--part', type=int, metavar='N',
+                                 help='One-based part number in a SugarCube Batch parent manifest.')
 
     apply_parser = subparsers.add_parser(
         'apply',
@@ -24384,6 +24400,126 @@ def _run_sugarcube_batch_package(args):
     if args.output != 'json':
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     return payload
+
+
+class _SugarCubeBatchTransport:
+    """Bind SugarCube to the shared Gemini SDK, download and usage machinery."""
+
+    state_name = staticmethod(get_state_name)
+
+    @staticmethod
+    def upload(client, path, display_name):
+        return upload_batch_jsonl(client, path, display_name)
+
+    @staticmethod
+    def client(profile, saved_digest):
+        from providers.model_capability_probe import default_credential_loader
+
+        if profile.get('adapter') != model_profile.ADAPTER_GEMINI or not profile.get('model'):
+            raise ValueError('SugarCube Batch requires a frozen Gemini profile and model.')
+        key = default_credential_loader(profile)
+        if not key:
+            raise ValueError('Gemini credential unavailable for the frozen SugarCube Batch profile.')
+        digest = sha256_text(key)
+        if saved_digest and digest != saved_digest:
+            raise ValueError('Gemini credential changed since upload. Restore the original credential to continue.')
+        return create_batch_client(api_key=key), digest
+
+    @staticmethod
+    def create_rejected(exc):
+        # These explicit provider rejections leave the upload reusable. A timeout,
+        # transport error or 5xx can leave a real job without a local receipt.
+        from google.genai.errors import ClientError
+
+        return isinstance(exc, ClientError) and exc.code in {400, 401, 403, 404, 429}
+
+    @staticmethod
+    def check_cost(part, model, max_cost):
+        if max_cost is None:
+            return
+        from execution.sugarcube_batch_offline import OfflineBatch, estimate_batch_cost
+
+        estimate = estimate_batch_cost(OfflineBatch({'totals': part}, []), model, _read_translator_config_object())
+        if estimate['status'] != 'known' or batch_cost_estimate.cost_estimate_exceeds_max(estimate, max_cost):
+            raise ValueError('SugarCube Batch part price is unknown or above --max-cost.')
+
+    @staticmethod
+    def status_snapshot(state, job):
+        write_status_snapshot(state, job)
+        return extract_batch_stats(job) or {
+            name: value for name, attr in (
+                ('successful_request_count', 'successful_count'), ('failed_request_count', 'failed_count'),
+                ('pending_request_count', 'incomplete_count'),
+            ) if (value := get_nested(get_nested(job, 'completion_stats'), attr)) is not None
+        }
+
+    @staticmethod
+    def download(client, remote_file, path):
+        raw = client.files.download(file=remote_file)
+        return checkpoint_batch_download(path, raw if isinstance(raw, bytes) else decode_downloaded_content(raw))
+
+    @staticmethod
+    def import_usage(state, path, root):
+        import_manifest_usage_best_effort({**state, 'base_dir': str(root), 'execution': 'batch'}, str(path))
+
+
+def _run_sugarcube_batch_remote(args, path, config_file):
+    from engine_adapters.project_config import project_engine, read_project_configuration, read_sugarcube_project_config
+    from execution.sugarcube_batch_remote import RemoteBatch
+    from execution.sugarcube_product import build_snapshot
+    from foundation.project_asset_paths import resolve_configured_glossary_value, resolve_glossary_path
+
+    config = read_project_configuration(config_file)
+    if project_engine(config, config_file=config_file) != 'sugarcube':
+        raise ValueError('Open the SugarCube project that owns this Batch package.')
+
+    def load_snapshot():
+        live = read_project_configuration(config_file)
+        language = legacy.generation_target.resolve_generation_target_from_config(live).canonical
+        return build_snapshot(live, config_file, language=language)
+
+    command = args.command
+    try:
+        remote = RemoteBatch(path, load_snapshot, _SugarCubeBatchTransport(),
+                             output_lock_dir=Path(_durable_sync_root_dir()) / '.sugarcube_output_locks')
+        part = getattr(args, 'part', None)
+        if command == 'status' and args.local:
+            result = remote.status(local=True, number=part)
+        else:
+            with remote.lock():
+                if command == 'submit':
+                    if args.force or args.display_name or args.model:
+                        raise ValueError('SugarCube Batch submits a frozen part. Use --part and optionally --resume.')
+                    result = remote.submit(part, resume=args.resume, max_cost=args.max_cost)
+                elif command == 'recover-submit':
+                    result = remote.recover(part, verify_remote=not args.no_verify)
+                elif command == 'status':
+                    result = remote.status(local=False, number=part)
+                elif command == 'download':
+                    if args.force:
+                        raise ValueError('SugarCube Batch preserves the original provider result and its digest.')
+                    result = remote.download(part)
+                else:
+                    root = read_sugarcube_project_config(config, config_file).root
+                    options = {
+                        'quality_policy': translation_quality.load_policy_from_config(config),
+                        'glossary_file': resolve_glossary_path(resolve_configured_glossary_value(config),
+                                                               game_root=root),
+                    }
+                    if command == 'apply':
+                        if args.export_only or args.export_dir or args.retry_unknown_rag:
+                            raise ValueError('SugarCube Batch applies to the configured output_html only.')
+                        result = remote.apply(**options)
+                    else:
+                        result = remote.check(**options)
+    except atomic_io.AtomicFileLockTimeoutError as exc:
+        raise cli_contract.MachineContractError(
+            'Another command is operating on this SugarCube Batch package.', code_name='SUGARCUBE_BATCH_BUSY',
+            suggested_action='retry_command', retryable=True, semantic_exit_code=cli_contract.EXIT_BLOCKED,
+        ) from exc
+    if getattr(args, 'output', 'text') != 'json':
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    return {**result, 'sugarcube_batch_parent': True}
 
 
 def _durable_sync_production_service(*, require_provider, resume_store=None, query_preparation=None):
@@ -25760,6 +25896,15 @@ def dispatch_command(parser, args):
                 suggested_action='check_translator_config', semantic_exit_code=cli_contract.EXIT_USAGE,
             )
 
+    if command in {'submit', 'recover-submit', 'status', 'download', 'check', 'apply'}:
+        from execution.sugarcube_batch_remote import package_target
+
+        path = package_target(getattr(args, 'target', ''))
+        if path is not None:
+            return _run_sugarcube_batch_remote(args, path, config_file)
+        if getattr(args, 'part', None) is not None:
+            raise ValueError('--part requires an explicit SugarCube Batch parent manifest.')
+
     if command not in PROFILE_COMMANDS and command not in {'init', 'config'}:
         from engine_adapters.project_config import (
             ProjectEngineMismatchError, MvProjectSetupRequiredError,
@@ -26779,6 +26924,18 @@ def _load_machine_manifest(command, value, args):
 
 def build_machine_success_envelope(command, value, args):
     """Translate existing command return values into the versioned CLI contract."""
+
+    if isinstance(value, dict) and value.get('sugarcube_batch_parent'):
+        payload = {key: item for key, item in value.items() if key != 'sugarcube_batch_parent'}
+        check = payload.get('last_check_summary') or {}
+        artifacts = _nonempty_artifacts(manifest=payload.get('manifest_path') or payload.get('_manifest_path'),
+                                        preview_html=payload.get('preview_html'))
+        if check:
+            payload['check'] = payload.pop('last_check_summary')
+        return cli_contract.success_envelope(
+            command, status=payload.get('last_apply_result') or check.get('check_status') or payload.get('status')
+            or 'completed', result=payload, artifacts=artifacts,
+        )
 
     if command in {'bootstrap-rag', 'bootstrap-source-index'}:
         payload = dict(value or {})
