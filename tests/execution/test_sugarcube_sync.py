@@ -10,7 +10,8 @@ from unittest import mock
 from engine_adapters import InventoryPolicy, ProjectDiscoveryRequest, SugarCubeAdapter
 from execution.durable_sync_executor import ProviderFailure
 from execution.sugarcube_sync import (
-    SugarCubeSync, _fit_glossary, _input_estimate, glossary_preflight,
+    SugarCubeSync, _MacroSetting, _fit_project_context, _input_estimate, glossary_preflight,
+    macro_setting_preflight,
 )
 from execution.sync_run_contracts import ErrorCategory, ErrorCode, RunStatus, SyncRunError
 from execution.sync_run_store import SyncRunStore
@@ -156,9 +157,11 @@ class SugarCubeSyncTests(unittest.TestCase):
         }
         instruction = "Translate."
         limit = _input_estimate(instruction, translation_plan.canonical_json(payload))
-        fitted, detail = _fit_glossary(
-            payload, instruction, limit, {"normalize_map": {"hatch": "舱门", "ordinary": "普通"}}, 512,
+        glossary = {"normalize_map": {"hatch": "舱门", "ordinary": "普通"}}
+        fitted, diagnostics = _fit_project_context(
+            payload, instruction, limit, glossary, 512, _MacroSetting("", 512),
         )
+        detail = diagnostics["glossary"]
         self.assertEqual(fitted["expected_ids"], ["target"])
         self.assertEqual(fitted["references"], payload["references"])
         self.assertEqual(fitted["texts"], payload["texts"][1:])
@@ -168,6 +171,33 @@ class SugarCubeSyncTests(unittest.TestCase):
         self.assertEqual(detail["cross_passage_rows_evicted"], 1)
         self.assertEqual(detail["matched"], 1)
         self.assertLessEqual(_input_estimate(instruction, translation_plan.canonical_json(fitted)), limit)
+        macro = _MacroSetting("Keep narration plain. " * 19, 512)
+        stacked, diagnostics = _fit_project_context(payload, instruction, limit, glossary, 512, macro)
+        self.assertEqual(stacked["texts"], payload["texts"][2:])
+        self.assertEqual(stacked["references"], payload["references"])
+        self.assertEqual(stacked["project_context"]["setting"], [macro.text])
+        self.assertEqual(diagnostics["glossary"]["cross_passage_rows_evicted"], 1)
+        self.assertEqual(diagnostics["macro_setting"]["cross_passage_rows_evicted"], 1)
+        self.assertLessEqual(_input_estimate(instruction, translation_plan.canonical_json(stacked)), limit)
+
+        protected = {**payload, "texts": payload["texts"][2:]}
+        tight_limit = _input_estimate(instruction, translation_plan.canonical_json(protected))
+        unchanged, diagnostics = _fit_project_context(protected, instruction, tight_limit, {}, 512, macro)
+        self.assertEqual(unchanged, protected)
+        self.assertEqual(diagnostics["macro_setting"]["over_input_requests"], 1)
+
+    def test_oversized_macro_setting_is_omitted_whole_without_displacing_rows(self):
+        sync = self.fixture("short_event.html")
+        base = self.plan(sync)
+        self.assertEqual(self.plan(sync, macro_setting=""), base)
+        oversized = self.plan(sync, macro_setting="Preserve this complete paragraph. " * 30)
+        self.assertEqual(oversized.requests, base.requests)
+        stats = macro_setting_preflight(oversized.plan, 512, "ready")
+        self.assertEqual(stats["status"], "over_budget")
+        self.assertGreater(stats["required_units_per_request"], 512)
+        self.assertEqual(stats["over_budget_requests"], len(base.requests))
+        self.assertEqual(stats["estimated_units"], 0)
+        self.assertEqual(stats["cross_passage_rows_evicted"], 0)
 
     def test_partial_settlement_resumes_from_frozen_context_and_renders(self):
         sync = self.fixture("short_event.html")

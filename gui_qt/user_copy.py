@@ -1847,6 +1847,16 @@ TRANSLATION_PREFLIGHT_COPY = {
     "glossary_budget": "术语命中 {matched} 次，注入 {included} 次，共占用 {estimated_units} 估算单位（每批上限 {budget_per_request}）。"
                        "术语预算截断 {truncated_by_budget} 次，窗口截断 {truncated_by_input} 次，让出跨页只读行 {cross_passage_rows_evicted} 条。\n",
     "glossary_omitted": "截断术语（最多显示 8 项）：{terms}\n",
+    "macro_statuses": {
+        "unconfigured": "未配置", "missing": "文件不存在", "empty": "文件为空",
+        "outside_project": "文件在项目目录外", "unreadable": "文件不可读",
+        "disabled": "已关闭", "over_budget": "超出宏设定预算，整段跳过",
+        "input_limited": "部分请求受输入窗口限制", "included": "已注入",
+    },
+    "macro_budget": "宏设定 {status}，每请求需要 {required_units_per_request} / 上限 {budget_per_request}，"
+                    "注入 {included_requests} 个请求，共占用 {estimated_units} 估算单位。\n",
+    "priority_context_budget": "术语和宏设定共占用 {estimated_units} 估算单位，"
+                               "让出跨页行 {cross_passage_rows_evicted} 条、同页行 {same_passage_rows_evicted} 条。\n",
     "no_risks": "无",
     "context_labels": {
         "rag": "RAG 记忆库",
@@ -1905,7 +1915,9 @@ SUGARCUBE_PROJECT_COPY = {
     "concurrency_description": "同一时间可发出的请求数，默认 1。新建或派生任务保存当前值，续跑沿用已保存的上限。",
     "glossary_budget_label": "SugarCube 每批术语预算",
     "glossary_budget_description": "按输入估算单位限制命中的术语。默认 512，设为 0 时关闭注入。",
-    "preflight_command": "SugarCube 启动预检（含运行预算、并发和术语命中）",
+    "macro_budget_label": "SugarCube 每批宏设定预算",
+    "macro_budget_description": "默认 512 个输入估算单位，设为 0 时关闭注入。装不下时跳过整段并在预检提示。",
+    "preflight_command": "SugarCube 启动预检（含运行预算、术语与宏设定）",
     "resume_command": "续跑 SugarCube 同步任务",
     "derive_command": "复用已有译文并派生 SugarCube 任务",
     "sync_message": "SugarCube 使用耐久 Sync。新任务默认按文件顺序分组，可在项目设置切换。检查通过后可以打开 HTML 预览，再写出独立译版。",

@@ -31,6 +31,7 @@ from context_engine.embedding_runtime import (
 )
 from engine_adapters.project_config import (
     DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET,
+    DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET,
     DEFAULT_SUGARCUBE_REQUEST_GROUPING,
     SUGARCUBE_REQUEST_GROUPINGS,
     SUGARCUBE_RUN_BUDGET_MAX,
@@ -233,6 +234,10 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
     SettingField('sugarcube_glossary_input_budget', ('sugarcube', 'glossary_input_budget'),
                  SUGARCUBE_PROJECT_COPY['glossary_budget_label'], SUGARCUBE_PROJECT_COPY['glossary_budget_description'],
                  'int', DEFAULT_SUGARCUBE_GLOSSARY_INPUT_BUDGET, '项目与资源', minimum=0,
+                 maximum=SUGARCUBE_RUN_BUDGET_MAX, inherit_on_null=False),
+    SettingField('sugarcube_macro_setting_input_budget', ('sugarcube', 'macro_setting_input_budget'),
+                 SUGARCUBE_PROJECT_COPY['macro_budget_label'], SUGARCUBE_PROJECT_COPY['macro_budget_description'],
+                 'int', DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET, '项目与资源', minimum=0,
                  maximum=SUGARCUBE_RUN_BUDGET_MAX, inherit_on_null=False),
     SettingField(
         "catalog_gemini_models",
@@ -1615,6 +1620,7 @@ def _existing_raw_accepted_by_runtime(
     if field.key in {
         "sugarcube_max_total_attempts_per_run", "sugarcube_max_elapsed_seconds", "sugarcube_max_in_flight",
         "sugarcube_glossary_input_budget",
+        "sugarcube_macro_setting_input_budget",
     }:
         return type(raw) is int
     if field.key == "batch_non_chinese_extra_static_paths":

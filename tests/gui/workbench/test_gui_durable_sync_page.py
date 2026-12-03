@@ -369,6 +369,10 @@ class DurableSyncAppWiringTests(unittest.TestCase):
             "glossary": {"matched": 3, "included": 2, "estimated_units": 179, "budget_per_request": 512,
                          "truncated_by_budget": 1, "truncated_by_input": 0, "cross_passage_rows_evicted": 1,
                          "omitted_terms": ["ramp"]},
+            "macro_setting": {"status": "over_budget", "required_units_per_request": 600,
+                              "budget_per_request": 512, "included_requests": 0, "estimated_units": 0},
+            "priority_context": {"estimated_units": 179, "cross_passage_rows_evicted": 1,
+                                 "same_passage_rows_evicted": 2},
             "risks": [{"code": "SUGARCUBE_RUN_ATTEMPT_LIMIT", "severity": "error", "message": advice}],
         }
         facts = self.window._format_translation_preflight_facts(payload)
@@ -377,6 +381,9 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.assertIn("术语命中 3 次，注入 2 次", facts)
         self.assertIn("跨页只读行 1 条", facts)
         self.assertIn("ramp", facts)
+        self.assertIn("超出宏设定预算，整段跳过", facts)
+        self.assertIn("600 / 上限 512", facts)
+        self.assertIn("让出跨页行 1 条、同页行 2 条", facts)
         self.assertIn(advice, facts)
         del budget["max_in_flight"]
         self.assertIn("时限 3600 秒", self.window._format_translation_preflight_facts(payload))
