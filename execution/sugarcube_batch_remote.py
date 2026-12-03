@@ -38,20 +38,6 @@ def _remote_call(operation, call, **kwargs):
                        code="SUGARCUBE_BATCH_REMOTE_ERROR", action="retry_command") from exc
 
 
-def package_target(target):
-    """Recognize an explicitly selected SugarCube parent package."""
-    if not target:
-        return None
-    path = Path(target).expanduser().resolve()
-    if path.is_dir():
-        path = path / sugarcube_batch_offline.MANIFEST_NAME
-    try:
-        manifest = _read(path)
-    except (OSError, ValueError):
-        return None
-    return path if isinstance(manifest, dict) and manifest.get("kind") == sugarcube_batch_offline.MANIFEST_KIND else None
-
-
 def _response_items(row, expected, sync):
     status = row.get("status")
     response = row.get("response")

@@ -24,6 +24,12 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from foundation import atomic_io
+from engine_adapters.project_config import (
+    SUGARCUBE_BATCH_MANIFEST_KIND,
+    SUGARCUBE_BATCH_MANIFEST_OPERATIONS,
+    SUGARCUBE_BATCH_RECOVERY_OPERATIONS as SUGARCUBE_BATCH_RECOVERY_COMMANDS,
+    sugarcube_batch_manifest_path,
+)
 from foundation.atomic_io import (
     atomic_write,
     atomic_write_json,
@@ -166,9 +172,6 @@ DURABLE_SYNC_COMMANDS = frozenset(
 TRANSLATE_PREFLIGHT_COMMAND = 'translate-preflight'
 SUGARCUBE_OFFLINE_BATCH_COMMANDS = frozenset({'sugarcube-batch-build', 'sugarcube-batch-verify'})
 SUGARCUBE_MACRO_COMMANDS = frozenset({'sugarcube-macro-draft', 'sugarcube-macro-preview', 'sugarcube-macro-publish'})
-SUGARCUBE_BATCH_RECOVERY_COMMANDS = frozenset({
-    'sugarcube-batch-collect', 'sugarcube-batch-retry', 'sugarcube-batch-sync',
-})
 PROFILE_COMMANDS = frozenset(
     {
         'profiles-show',
@@ -2454,7 +2457,7 @@ def load_manifest(target=None):
             },
         )
     manifest['_manifest_path'] = manifest_path
-    if manifest.get('kind') == 'sugarcube_gemini_batch_offline':
+    if manifest.get('kind') == SUGARCUBE_BATCH_MANIFEST_KIND:
         raise cli_contract.MachineContractError(
             'Use an explicit SugarCube parent manifest with submit, recover-submit, status, download, check or apply.',
             code_name='SUGARCUBE_BATCH_OFFLINE_ONLY',
@@ -26081,16 +26084,10 @@ def dispatch_command(parser, args):
                 suggested_action='check_translator_config', semantic_exit_code=cli_contract.EXIT_USAGE,
             )
 
-    if command in SUGARCUBE_BATCH_RECOVERY_COMMANDS or command in {'submit', 'recover-submit', 'status', 'download', 'check', 'apply'}:
-        from execution.sugarcube_batch_remote import package_target
-
-        path = package_target(getattr(args, 'target', ''))
-        if path is not None:
-            return _run_sugarcube_batch_remote(args, path, config_file)
-        if command in SUGARCUBE_BATCH_RECOVERY_COMMANDS:
-            raise ValueError('Select an explicit SugarCube Batch parent manifest.')
-        if getattr(args, 'part', None) is not None:
-            raise ValueError('--part requires an explicit SugarCube Batch parent manifest.')
+    batch_manifest = (sugarcube_batch_manifest_path(getattr(args, 'target', ''))
+                      if command in SUGARCUBE_BATCH_MANIFEST_OPERATIONS else None)
+    if getattr(args, 'part', None) is not None and batch_manifest is None:
+        raise ValueError('--part requires an explicit SugarCube Batch manifest.')
 
     if command not in PROFILE_COMMANDS and command not in {'init', 'config'}:
         from engine_adapters.project_config import (
@@ -26098,8 +26095,8 @@ def dispatch_command(parser, args):
             read_project_configuration, require_engine_operation,
         )
         try:
-            require_engine_operation(read_project_configuration(config_file), command,
-                                     config_file=config_file)
+            require_engine_operation(read_project_configuration(config_file), command, config_file=config_file,
+                                     manifest_kind=SUGARCUBE_BATCH_MANIFEST_KIND if batch_manifest else '')
         except ProjectEngineMismatchError as exc:
             raise cli_contract.MachineContractError(str(exc), code_name='ENGINE_PROJECT_MISMATCH',
                 suggested_action='configure_project_engine',
@@ -26115,7 +26112,11 @@ def dispatch_command(parser, args):
 
     if command in DURABLE_SYNC_COMMANDS:
         return run_durable_sync_command(args)
+    if batch_manifest is not None and command != 'sugarcube-batch-verify':
+        return _run_sugarcube_batch_remote(args, batch_manifest, config_file)
     if command in SUGARCUBE_OFFLINE_BATCH_COMMANDS:
+        if batch_manifest is not None:
+            args.target = str(batch_manifest)
         return _run_sugarcube_batch_package(args)
     if command == 'sugarcube-keywords':
         return _run_sugarcube_keywords(args, config_file)

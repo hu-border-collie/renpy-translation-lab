@@ -1834,6 +1834,11 @@ TRANSLATION_TARGET_COPY = {
 # GUI share one unknown / stale renderer.
 SUGARCUBE_BATCH_COPY = {
     "title": "SugarCube Batch 分包管理",
+    "work_mode": "SugarCube Batch 从本地离线预检和封包开始；提交、恢复、检查与导出在「分包管理」中操作。",
+    "profile_title": "选择 SugarCube Batch 模型",
+    "profile_label": "Gemini Batch ModelProfile",
+    "profile_configured": "使用项目的 Batch 路由",
+    "profile_unavailable": "当前项目没有支持 Gemini Batch 的 ModelProfile。请先在「模型与供应商」中配置。",
     "manifest": "选择分包清单 manifest.json",
     "invalid_manifest": "请选择可读取的 SugarCube Batch 父任务清单。",
     "create_directory": "输入要新建的分包目录路径",
@@ -1857,6 +1862,8 @@ SUGARCUBE_BATCH_COPY = {
     "part_resume": " · 已上传，可续提",
     "part_results": " · 有效 {accepted_items} 条，待解决 {unresolved_items} 条",
     "preview": "预览文件：{path}",
+    "open_preview": "在浏览器打开绑定预览",
+    "preview_unavailable": "绑定预览已移动、更改或无法打开。请重新检查父任务。",
     "output": "译版 HTML：{path}",
     "created": "已封装 {part_count} 包，清单：{manifest_path}",
     "gate_allow": "父任务写回检查通过。",
@@ -1961,6 +1968,12 @@ SUGARCUBE_MACRO_COPY = {
     'entry_tip': '用已审阅的可见文本和术语表离线生成草稿，预览差异和预算后发布。',
     'title': 'SugarCube 宏设定草稿',
     'generate_failed': '离线草拟失败。请在诊断日志中查看覆盖审阅或草稿路径的提示。',
+    'options_title': '打开或新建宏设定草稿',
+    'options_open': '打开或草拟',
+    'draft_path': '项目内 Markdown 草稿',
+    'passage': 'Passage {number}（ID 或名称）',
+    'sample_hint': '留空时自动选择代表性 passage。指定 passage 时请选择尚未创建的草稿文件。',
+    'existing_draft': '草稿已存在。清空 passage 以打开它，或指定新的草稿路径。',
     'editor': '可编辑草稿',
     'diff': '与已发布版本的差异',
     'no_diff': '草稿与已发布版本一致。',
@@ -1979,6 +1992,7 @@ SUGARCUBE_MACRO_COPY = {
 }
 
 SUGARCUBE_PROJECT_COPY = {
+    "unsupported_work_mode": "当前 SugarCube 项目不支持此任务。可在「翻译」执行 Sync 或 Gemini Batch，在「关键词／术语」和「上下文库」准备项目资料。",
     "source_label": "SugarCube 原始 HTML",
     "source_description": "填写项目内的 Twine 导出 HTML。相对路径以游戏根目录为基准。",
     "output_label": "SugarCube 译版 HTML",

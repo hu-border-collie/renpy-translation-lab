@@ -231,6 +231,8 @@ python gemini_translate_batch.py sugarcube-batch-build --output-dir <NEW_DIR>
 python gemini_translate_batch.py sugarcube-batch-verify <NEW_DIR>/manifest.json
 ```
 
+预检和封包都可加 `--profile <GEMINI_PROFILE_ID>`，省略时沿用项目 Batch 路由。分包命令使用 SugarCube 项目及其显式清单；`check` 和 `apply` 也接受该项目的耐久 Sync 运行。GUI 在「翻译」页的 Gemini Batch 模式及「诊断与运行日志」提供同一组操作。
+
 `sugarcube.batch_max_requests` 和 `sugarcube.batch_max_enqueued_tokens` 默认分别为 600 和 10,000,000。预检按冻结输入估算每 2.4 个序列化字符为 1 个排队 token，实际以项目配额为准。费用区间用输入估算和冻结输出上限计算。分包沿用冻结请求顺序，保留原提示词、schema 和生成限制。构包需要已确认的覆盖审阅，清单记录源、范围、上下文指纹和分包摘要。源 HTML 或审阅范围改变后重新构包。
 
 使用同一父清单逐包操作，编号从 1 开始。每个父任务允许一个活动分包。上包进入终态后可提交下一包。远端操作使用冻结 Gemini 配置的凭据，接续时应保留原上传凭据和包目录。

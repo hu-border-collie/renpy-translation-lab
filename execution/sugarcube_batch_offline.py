@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from engine_adapters.project_config import SUGARCUBE_BATCH_MANIFEST_KIND as MANIFEST_KIND
 from execution.sync_run_contracts import payload_sha256
 from foundation.atomic_io import atomic_write_text
 from providers import batch_cost_estimate
@@ -13,7 +14,6 @@ from quality_review.translation_plan import canonical_json, validate_plan_finger
 
 
 MANIFEST_NAME = "manifest.json"
-MANIFEST_KIND = "sugarcube_gemini_batch_offline"
 # The dense SugarCube JSON prompts in the local pilot used around 2.4
 # serialized characters per input token. This is an estimate, not a quota check.
 CHARS_PER_INPUT_TOKEN = 2.4

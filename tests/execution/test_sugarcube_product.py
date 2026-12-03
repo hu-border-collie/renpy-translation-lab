@@ -230,6 +230,42 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), self.original)
         self.model.assert_not_called()
 
+    def test_batch_dispatch_requires_the_sugarcube_engine_and_explicit_batch_kind(self):
+        from engine_adapters.project_config import SUGARCUBE_BATCH_MANIFEST_KIND, engine_supports_operation
+
+        manifest = self.root / 'manifest.json'
+        manifest.write_text(json.dumps({'kind': 'translation'}), encoding='utf-8')
+        for command in ('submit', 'status', 'sugarcube-batch-collect'):
+            with self.subTest(command=command):
+                self.assertTrue(engine_supports_operation('sugarcube', command))
+                self.assertTrue(engine_supports_operation('sugarcube', command, manifest_kind=SUGARCUBE_BATCH_MANIFEST_KIND))
+                self.assertFalse(engine_supports_operation('sugarcube', command, manifest_kind='translation'))
+                rejected = self.cli(command, str(manifest))[1]
+                self.assertEqual(rejected['error']['code'], 'ENGINE_ROUTE_UNSUPPORTED', rejected)
+                self.assertIn('explicit SugarCube Batch manifest', rejected['error']['message'])
+        self.assertFalse(engine_supports_operation('sugarcube', 'apply', manifest_kind='translation'))
+        self.assertTrue(engine_supports_operation('sugarcube', 'apply', manifest_kind=''))
+
+        manifest.write_text(json.dumps({'kind': SUGARCUBE_BATCH_MANIFEST_KIND}), encoding='utf-8')
+        with mock.patch.object(batch, '_run_sugarcube_batch_remote', return_value={
+            'sugarcube_batch_parent': True, 'status': 'selected',
+        }) as remote:
+            selected = self.cli('status', str(self.root), '--local')[1]
+            self.assertEqual(selected['status'], 'selected', selected)
+            self.assertEqual(remote.call_args.args[1], manifest.resolve())
+            remote.reset_mock()
+            self.config['engine'] = 'renpy'
+            self.save_config()
+            for command in ('status', 'check', 'apply'):
+                rejected = self.cli(command, str(manifest))[1]
+                self.assertEqual(rejected['error']['code'], 'ENGINE_ROUTE_UNSUPPORTED', rejected)
+                self.assertIn('owns this Batch manifest', rejected['error']['message'])
+            missing = self.cli('sugarcube-batch-collect')[1]
+            self.assertEqual(missing['error']['code'], 'ENGINE_ROUTE_UNSUPPORTED', missing)
+            self.assertIn('Select a SugarCube project', missing['error']['message'])
+            remote.assert_not_called()
+        self.model.assert_not_called()
+
     def test_offline_batch_build_matches_frozen_sync_and_rejects_stale_packages(self):
         from execution.sugarcube_sync import SugarCubeSync
 

@@ -39,6 +39,7 @@
 | 让 Agent 或脚本通过 CLI 操作 | [Agent / CLI 快速开始](docs/quickstart_agent.md) |
 | 查完整 Batch 命令与恢复流程 | [Batch 工作流与安全检查](docs/batch_workflows.md) |
 | 使用同步执行并审查后写回（支持完整项目耐久执行） | [同步翻译工作流](docs/sync_workflow.md) |
+| 翻译 Twine／SugarCube 单文件 HTML | [SugarCube 的 CLI 入口](docs/quickstart_agent.md#sugarcube-单文件-html) · [GUI 操作](docs/gui_workbench.md#主流程) |
 | 选择模型与执行方式、跑四类 smoke | [Provider / 执行策略 Smoke Matrix](docs/provider_smoke_matrix.md) |
 | 修改本仓库代码或文档 | [AGENTS.md](AGENTS.md) → [CONTRIBUTING.md](CONTRIBUTING.md) |
 
@@ -76,6 +77,7 @@ python -m gui_qt
 本项目面向熟悉游戏目录、能够准备独立工作副本并按检查结果处理问题的使用者，正式交付方式是源码安装运行。
 稳定 tag 的能力以该 tag 的手册为准；`main` 的引擎、入口和未验边界以[Engine Adapter](docs/engine_adapter.md)及专题手册为准。
 
+- SugarCube 支持 Twine 2 导出的 **SugarCube 2.37.3** 单文件 HTML，覆盖静态正文与受支持的选项和分支。完成覆盖审阅后，可走耐久 Sync 或 Gemini Batch。GUI 在「翻译」页可进入 Batch 离线预检和分包管理。通过 `check` 并核对绑定预览后，`apply` 生成独立译版 HTML。 [SugarCube 工作流](docs/sync_workflow.md#sugarcube-单文件-html)
 - 一键安装、零配置发行、完整游戏解包／重打包和 Excel／HTML 协作流不在当前交付范围。
 - RAG、Story Memory 与 Project Analysis 是按需使用的上下文能力；现有工具和实验不等于完整自动图谱或超大项目多波次生产方案。
 - 写回前的结构检查与译文语义、字体／排版、原生游玩分别验收。初译输出应经过机械检查和语义审阅后再交付。
