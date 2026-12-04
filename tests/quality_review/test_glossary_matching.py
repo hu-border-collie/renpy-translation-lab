@@ -8,6 +8,24 @@ from quality_review import final_review_llm, translation_plan, translation_quali
 
 
 class GlossaryMatchingTests(unittest.TestCase):
+    def test_glossary_check_shields_mixed_targets_and_assigns_each_residual_span_once(self):
+        cases = (
+            ({'VIP': 'VIP会员'}, 'Your VIP card is ready.', '你的VIP会员卡已就绪。', []),
+            ({'VIP': 'VIP会员'}, 'Your VIP card is ready, VIP.', '你的VIP会员卡好了，VIP。',
+             [{'source': 'VIP', 'target': 'VIP会员'}]),
+            ({'Credits': '鸣谢', 'credits': '积分'}, 'Credits and credits.', '鸣谢和 credits。',
+             [{'source': 'credits', 'target': '积分'}]),
+            ({'Credits': '鸣谢', 'credits': '积分'}, 'Credits only.', '鸣谢和 credits。',
+             [{'source': 'credits', 'target': '积分'}]),
+            ({'VIP': 'VIP会员', 'Pass': 'VIP会员卡'}, 'VIP and Pass.', '这张VIP会员卡。',
+             []),
+        )
+        for glossary, source, translation, expected in cases:
+            with self.subTest(source=source, translation=translation):
+                self.assertEqual(translation_quality.check_glossary_term_not_applied(
+                    {'source': source, 'translation': translation}, glossary,
+                ), expected)
+
     def test_mechanical_check_ignores_placeholders_and_preserve_rules_but_reports_mixed_residue(self):
         from engine_adapters.sugarcube_markup import quality_placeholder_spans
 

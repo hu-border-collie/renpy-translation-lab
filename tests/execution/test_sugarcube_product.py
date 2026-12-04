@@ -67,6 +67,25 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(saved['case_sensitive'], {'Credits': True})
         self.model.assert_not_called()
 
+    def test_cli_merge_keeps_default_case_sensitive_entries_in_both_modes(self):
+        glossary_path = self.root / 'glossary.json'
+        before = {'preserve_terms': ['US'], 'non_translatable_exact': ['Badge']}
+        new_terms = {'us': '我们', 'badge': '徽章'}
+        candidates = self.root / 'candidates.jsonl'
+        candidates.write_text(''.join(json.dumps({
+            'source': key, 'suggested_target': target, 'decision': 'translate',
+        }) + '\n' for key, target in new_terms.items()), encoding='utf-8')
+        for options in ((), ('--overwrite',)):
+            with self.subTest(options=options):
+                glossary_path.write_text(json.dumps(before), encoding='utf-8')
+                _, merged = self.cli('merge-keywords-to-glossary', str(candidates), '--yes', *options)
+                self.assertTrue(merged['ok'], merged)
+                self.assertEqual(merged['result']['accepted'], 2)
+                self.assertEqual(merged['result']['overwritten'], 0)
+                self.assertEqual(json.loads(glossary_path.read_text(encoding='utf-8')),
+                                 {**before, 'normalize_map': new_terms})
+        self.model.assert_not_called()
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -1233,6 +1252,28 @@ class SugarCubeProductTests(unittest.TestCase):
         _, applied = self.cli('apply', run, '--force')
         self.assertNotEqual(applied['status'], 'applied', applied)
         self.assertFalse(self.output.exists())
+
+    def test_glossary_blocker_allows_an_applied_mixed_language_target(self):
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.', b'Your VIP card is ready.', 1,
+        ))
+        self.glossary(VIP='VIP会员')
+        self.config['batch'] = {'quality_gate': {'rules': {'glossary_term_not_applied': 'blocker'}}}
+        self.save_config()
+
+        def with_vip_target(payload, *_args, **_kwargs):
+            response = self.respond(payload)
+            for row in response['parsed']['translations']:
+                if 'Your VIP card is ready.' in row['translation']:
+                    row['translation'] = '你的VIP会员卡已就绪。'
+            return response
+
+        self.model.side_effect = with_vip_target
+        run = self.completed()
+        preview = self.check(run)
+        self.assertIn('你的VIP会员卡已就绪。', preview.read_text(encoding='utf-8'))
+        _, applied = self.cli('apply', run)
+        self.assertEqual(applied['status'], 'applied', applied)
 
     def test_spacing_rule_ignores_only_runtime_placeholder_names(self):
         self.config['batch'] = {'quality_gate': {'rules': {'cjk_latin_spacing': 'blocker'}}}

@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable
 
-from quality_review import keyword_history
+from quality_review import glossary_matching, keyword_history
 from foundation.source_location import json_source_location
 
 
@@ -356,10 +356,15 @@ def _glossary_has_source(glossary: dict, source: str) -> tuple[str, str, str]:
             if _match_key(spelling) == key:
                 matches.setdefault(spelling, (section, spelling, target))
     if len(matches) == 1:
-        spelling, entry = next(iter(matches.items()))
-        overrides = glossary.get('case_sensitive')
-        if not isinstance(overrides, dict) or overrides.get(spelling) is not True:
-            return entry
+        section, spelling, target = next(iter(matches.values()))
+        kind = {
+            GLOSSARY_SECTION_NORMALIZE: 'normalize',
+            GLOSSARY_SECTION_PRESERVE: 'preserve',
+            GLOSSARY_SECTION_NON_TRANSLATABLE: 'non_translatable',
+        }[section]
+        overrides = glossary_matching.case_overrides(glossary.get('case_sensitive'))
+        if not glossary_matching.GlossaryTerm(spelling, target, kind, overrides.get(spelling)).exact_case:
+            return section, spelling, target
     return '', '', ''
 
 

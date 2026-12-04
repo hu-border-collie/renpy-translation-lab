@@ -689,11 +689,10 @@ def check_suspicious_english_residue(
     subject: Mapping[str, Any],
     policy: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
-    translation = str(subject.get('translation') or '')
-    if not re.search(_CJK_CLASS, translation):
+    cleaned = _visible_text_without_placeholders(subject, 'translation', legacy_markup_fallback=True)
+    if not re.search(_CJK_CLASS, cleaned):
         return []
     allowed = scoped_latin_tokens(policy, 'language')
-    cleaned = _mask_markup(translation)
     evidence: list[dict[str, Any]] = []
     seen: set[tuple[int, int]] = set()
     for match in _LATIN_TOKEN_RE.finditer(cleaned):
@@ -789,14 +788,14 @@ def _mask_placeholder_spans(text, spans):
     return text
 
 
-def _glossary_visible_text(subject, field):
+def _visible_text_without_placeholders(subject, field, *, legacy_markup_fallback=False):
     text = str(subject.get(field) or '')
     span_key = f'{field}_placeholder_spans'
     if span_key in subject:
         return _mask_placeholder_spans(text, subject[span_key])
     file_path = str(subject.get('file_rel_path') or subject.get('file') or '')
     if file_path and not file_path.lower().endswith('.rpy'):
-        return text
+        return _mask_markup(text) if legacy_markup_fallback else text
     try:
         spans = structure_rules.spans(text, 'renpy')
     except ValueError:
@@ -810,8 +809,8 @@ def check_glossary_term_not_applied(
 ) -> list[dict[str, Any]]:
     if not glossary_map or not subject.get('source') or not subject.get('translation'):
         return []
-    source_text = _glossary_visible_text(subject, 'source')
-    translation = _glossary_visible_text(subject, 'translation')
+    source_text = _visible_text_without_placeholders(subject, 'source')
+    translation = _visible_text_without_placeholders(subject, 'translation')
     terms = getattr(glossary_map, 'terms', None)
     if terms is None:
         terms = glossary_matching.glossary_terms(dict(sorted(glossary_map.items())))
@@ -819,16 +818,25 @@ def check_glossary_term_not_applied(
                    if term.kind == 'normalize']
     if not source_hits:
         return []
-    # Only winning translation spans can be residue. A keep rule covering a
-    # spelling such as US shields it from the case-insensitive translation of us.
-    residuals = {translation[start:end] for start, end, index, _ in
-                 glossary_matching.matched_spans(translation, terms)
-                 if terms[index].kind == 'normalize'}
-    return [
-        {'source': term.source, 'target': term.target}
-        for term in source_hits
-        if any(text != term.target and glossary_matching.matches_whole_term(text, term) for text in residuals)
-    ]
+    targets = [glossary_matching.GlossaryTerm(target, '', case_sensitive=True)
+               for target in dict.fromkeys(term.target for term in source_hits)]
+    translation = _mask_placeholder_spans(translation, (
+        (start, end) for start, end, _, _ in glossary_matching.matched_spans(translation, targets)
+    ))
+    applicable = {}
+    for term in source_hits:
+        applicable.setdefault(term.source.casefold(), []).append(term)
+    evidence = {}
+    for start, end, index, _ in glossary_matching.matched_spans(translation, terms):
+        term = terms[index]
+        if term.kind != 'normalize':
+            continue
+        # The winning span determines ownership. Source hits only establish
+        # whether this spelling is relevant to the current source.
+        if any(glossary_matching.matches_whole_term(translation[start:end], source_term)
+               for source_term in applicable.get(term.source.casefold(), ())):
+            evidence.setdefault(term.source, {'source': term.source, 'target': term.target})
+    return list(evidence.values())
 
 
 def check_speaker_label_untranslated(

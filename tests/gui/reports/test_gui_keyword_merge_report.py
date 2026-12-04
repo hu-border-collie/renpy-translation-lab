@@ -192,6 +192,31 @@ class GuiKeywordMergeReportTests(unittest.TestCase):
                 "normalize_map": {"Credits": "鸣谢", "credits": "点数"},
             })
 
+    def test_case_sensitive_defaults_allow_new_variants_in_preview_and_on_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidates_path = root / "candidates.jsonl"
+            glossary_path = root / "glossary.json"
+            original = {"preserve_terms": ["US"], "non_translatable_exact": ["Badge"]}
+            new_terms = {"us": "我们", "badge": "徽章"}
+            self._write_jsonl(candidates_path, [
+                {"source": source, "suggested_target": target, "decision": "translate"}
+                for source, target in new_terms.items()
+            ])
+            for overwrite in (False, True):
+                with self.subTest(overwrite=overwrite):
+                    glossary_path.write_text(json.dumps(original), encoding="utf-8")
+                    rows, candidates, resolved, _ = load_keyword_merge_context(
+                        candidates_path=str(candidates_path), config={}, game_root=tmp, tool_root=tmp,
+                    )
+                    self.assertEqual([row.action.status for row in rows], ["accept", "accept"])
+                    summary = merge_mod.merge_selected_candidates(
+                        candidates, {0, 1}, resolved, overwrite=overwrite, backup=False,
+                    )
+                    self.assertEqual((summary.accepted, summary.overwritten), (2, 0))
+                    self.assertEqual(json.loads(glossary_path.read_text(encoding="utf-8")),
+                                     {**original, "normalize_map": new_terms})
+
     def test_summarize_keyword_merge_result_for_dry_run(self):
         summary = merge_mod.MergeSummary(
             candidates_read=2,

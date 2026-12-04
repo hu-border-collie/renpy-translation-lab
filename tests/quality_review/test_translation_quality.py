@@ -307,6 +307,30 @@ class QualityRuleTests(unittest.TestCase):
             {finding['reason_code'] for finding in flagged},
         )
 
+    def test_suspicious_english_residue_masks_both_engines_and_keeps_visible_offsets(self):
+        from engine_adapters.sugarcube_markup import quality_placeholder_spans
+
+        policy = quality.normalize_policy({'rules': {'suspicious_english_residue': 'blocker'}})
+        cases = (
+            ('积分：$credits，?credits。', True),
+            ('积分：[credits]，%(credits)d。', False),
+        )
+        for visible, sugarcube in cases:
+            for text in (visible, visible + '还有 credits。'):
+                with self.subTest(text=text):
+                    item = subject(translation=text)
+                    if sugarcube:
+                        item['file_rel_path'] = 'source.html'
+                        item['translation_placeholder_spans'] = quality_placeholder_spans(text)
+                    findings = [
+                        json.loads(row['evidence']) for row in quality.check_subject(item, policy=policy)
+                        if row['reason_code'] == quality.REASON_SUSPICIOUS_ENGLISH_RESIDUE
+                    ]
+                    expected = [] if text == visible else [
+                        {'token': 'credits', 'span': [text.rindex('credits'), text.rindex('credits') + len('credits')]},
+                    ]
+                    self.assertEqual(findings, expected)
+
     def test_cjk_latin_spacing_reports_adjacent_token(self):
         findings = quality.check_subject(subject(translation='这是iPhone手机'))
 

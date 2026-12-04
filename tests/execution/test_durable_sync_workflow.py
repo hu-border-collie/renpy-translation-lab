@@ -151,6 +151,30 @@ class DurableSyncWorkflowTests(unittest.TestCase):
             self.assertEqual(len(request.expected_ids), 1)
             self.assertIn('north gate -> 北门', request.user_prompt)
 
+    def test_preflight_keeps_exact_translation_override_with_outer_punctuation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            translatable = ('credits', 'credits.', 'credits)', '(credits)')
+            preserved = ('Credits', '(Credits)', '[credits]')
+            source.write_text(''.join(f'    "{line}"\n' for line in (*translatable, *preserved)), encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=['Credits'], NORMALIZE_TRANSLATION_MAP={'credits': '积分'},
+                    NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                ),
+            ):
+                for line in preserved:
+                    self.assertTrue(runtime.is_non_translatable(line), line)
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
+            rows = json.JSONDecoder().raw_decode(target_text)[0]
+            self.assertEqual([row['text'] for row in rows], list(translatable))
+
     def _resume_fixture(self, root):
         tl_dir = root / 'game' / 'tl' / 'schinese'
         tl_dir.mkdir(parents=True)

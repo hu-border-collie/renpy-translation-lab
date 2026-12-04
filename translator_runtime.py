@@ -14,6 +14,7 @@ import pickle
 import shutil
 import subprocess
 import threading
+import unicodedata
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -4000,6 +4001,19 @@ def is_preserve_term(text):
                glossary_matching.glossary_terms(preserve_terms=PRESERVE_TERMS, case_sensitive=GLOSSARY_CASE_SENSITIVE))
 
 
+def _strip_glossary_line_punctuation(text):
+    def surrounding(char):
+        # Ren'Py placeholders and escape syntax belong to the line itself.
+        return char.isspace() or (char not in '[]{}_\\' and unicodedata.category(char).startswith('P'))
+
+    start, end = 0, len(text)
+    while start < end and surrounding(text[start]):
+        start += 1
+    while start < end and surrounding(text[end - 1]):
+        end -= 1
+    return text[start:end]
+
+
 def is_non_translatable(text):
     if not text:
         return True
@@ -4009,6 +4023,10 @@ def is_non_translatable(text):
         case_sensitive=GLOSSARY_CASE_SENSITIVE,
     )
     hit = glossary_matching.match_whole_text(stripped, terms)
+    if not hit:
+        core = _strip_glossary_line_punctuation(stripped)
+        if core != stripped:
+            hit = glossary_matching.match_whole_text(core, terms)
     if hit:
         return hit.kind != 'normalize'
     if NON_TRANSLATABLE_TAG_ONLY.match(stripped):
