@@ -188,7 +188,12 @@ _WIKI_EXPRESSION = re.compile(
     r"""["+=*/:;&\x60]|[A-Za-z_$]\w*\.[A-Za-z_$]"""
     r"""|(?:^|\w)\(|(?:^|[ \t(])[!?]"""
 )
-_WIKI_FUNCTION_CALL = re.compile(r"[A-Za-z_$][\w$]*[ \t]+\(\s*[\w$.-]*\s*\)")
+_WIKI_SPACED_CALL = re.compile(r"(?!\d)[\w$]+\s+\((?P<arguments>.*)\)")
+_WIKI_PROSE_NOTE = re.compile(r"(?:[A-Za-z]+|[0-9]+(?:\.[0-9]+)?)(?:\s+[A-Za-z]+)+")
+_WIKI_EXPRESSION_WORD = re.compile(
+    r"\b(?:to|eq|neq|is|isnot|gt|gte|lt|lte|and|or|not|def|ndef"
+    r"|new|typeof|void|delete|await|yield|in|instanceof)\b"
+)
 _WIKI_PARENTHETICAL = re.compile(r"\([^()]*\)")
 _PLAIN_TAGS = set(
     "a b blockquote br center div em h1 h2 h3 h4 h5 h6 hr i img li ol p s small span strong "
@@ -273,6 +278,19 @@ def _literal_issue(text: str) -> str:
     ):
         return "unsupported"
     return ""
+
+
+def _wiki_spaced_label_is_call(label: str) -> bool:
+    if not (call := _WIKI_SPACED_CALL.fullmatch(label)):
+        return False
+    # Mask quoted arguments before splitting so commas in strings do not
+    # turn their contents into apparent prose. A note such as `50 credits`
+    # has adjacent words with no operator and cannot be a call argument.
+    arguments = re.sub(rf"{_DQ}|{_SQ}", " ", call["arguments"])
+    return not any(
+        _WIKI_PROSE_NOTE.fullmatch(part.strip()) and not _WIKI_EXPRESSION_WORD.search(part)
+        for part in arguments.split(",")
+    )
 
 
 def safe_translation(
@@ -486,7 +504,7 @@ class _MarkupScan:
                 unquoted = re.sub(_DQ, " ", value)
                 if (
                     _WIKI_EXPRESSION.search(unquoted)
-                    or _WIKI_FUNCTION_CALL.fullmatch(unquoted)
+                    or _wiki_spaced_label_is_call(value)
                     or re.search(r"[()]", _WIKI_PARENTHETICAL.sub("", unquoted))
                 ):
                     self.add(Region(*match.span(), "dynamic"))

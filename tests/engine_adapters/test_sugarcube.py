@@ -378,6 +378,9 @@ class SugarCubeTests(unittest.TestCase):
             b"[[  Keep going! -&gt;  Quiet&#32;Room  ][$route = &quot;left&quot;]]\r\n"
             b"[[Quiet Room&lt;-  Ask them (carefully)  ]]\r\n"
             b"[[ Order the &quot;Full course&quot; | Quiet Room ]]\r\n"
+            b'[[Buy a &quot;Puppy pal&quot; cybernetic companion (1000 credits)-&gt;Quiet Room]]\r\n'
+            b"[[Rest (50 credits)|Quiet Room]]\r\n"
+            b"[[Rest (recover health, one use)|Quiet Room]]\r\n"
         )
         self.path.write_bytes(self.original.replace(marker, marker + source_rows))
         project = self.discover()
@@ -386,6 +389,9 @@ class SugarCubeTests(unittest.TestCase):
             "Keep going!": "继续走！",
             "Ask them (carefully)": "询问他们（小心地）",
             'Order the "Full course"': '点 "全套菜"。',
+            'Buy a "Puppy pal" cybernetic companion (1000 credits)': "购买小狗伙伴（1000 信用点）",
+            "Rest (50 credits)": "休息（50 信用点）",
+            "Rest (recover health, one use)": "休息（恢复体力，限用一次）",
         }
         selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
         labels = self.adapter.extract_occurrences(project, inventory, selected)
@@ -397,6 +403,9 @@ class SugarCubeTests(unittest.TestCase):
             '[[  &quot;继续走！&quot; -&gt;  Quiet&#32;Room  ][$route = &quot;left&quot;]]\r\n'
             '[[Quiet Room&lt;-  &quot;询问他们（小心地）&quot;  ]]\r\n'
             '[[ &quot;点 \\&quot;全套菜\\&quot;。&quot; | Quiet Room ]]\r\n'
+            '[[&quot;购买小狗伙伴（1000 信用点）&quot;-&gt;Quiet Room]]\r\n'
+            '[[&quot;休息（50 信用点）&quot;|Quiet Room]]\r\n'
+            '[[&quot;休息（恢复体力，限用一次）&quot;|Quiet Room]]\r\n'
         ).encode("utf-8")
         self.assertEqual(preview, self.original.replace(marker, marker + replaced))
         self.assertEqual(self.path.read_bytes(), self.original.replace(marker, marker + source_rows))
@@ -439,6 +448,10 @@ class SugarCubeTests(unittest.TestCase):
             b"[[getLabel()-&gt;Quiet Room]]\r\n"
             b"[[getLabel (&quot;text&quot;)-&gt;Quiet Room]]\r\n"
             b"[[Number (42)-&gt;Quiet Room]]\r\n"
+            b'[[either (&quot;Heads&quot;, &quot;Tails&quot;)-&gt;Quiet Room]]\r\n'
+            b"[[random (1, 6)-&gt;Quiet Room]]\r\n"
+            b"[[pick&#160;(foo - bar, score is ready)-&gt;Quiet Room]]\r\n"
+            b"[[choose ('Heads, restore health, Tails', 6)-&gt;Quiet Room]]\r\n"
             b"[[State.label + &quot;!&quot;-&gt;Quiet Room]]\r\n"
             b"[[Missing passage!-&gt;No such passage]]\r\n"
             b"&lt;&lt;link $Label $Destination&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n"
@@ -447,7 +460,11 @@ class SugarCubeTests(unittest.TestCase):
         self.path.write_bytes(self.original.replace(marker, marker + source_rows))
         inventory = self.adapter.inventory_candidates(self.discover(), InventoryPolicy())
         visible = {row.unit.text for row in inventory.candidates if row.unit}
-        for term in ("getLabel", "Number (42)", "State.label", "Missing passage!", "$Label", "Check elsewhere"):
+        self.assertIn("Salt & wind.", visible)
+        for term in (
+            "getLabel", "Number (42)", "either (", "random (", "pick\u00a0(", "choose (",
+            "State.label", "Missing passage!", "$Label", "Check elsewhere",
+        ):
             self.assertFalse(any(term in value for value in visible), term)
 
     def test_translation_must_preserve_context_and_validation(self):
