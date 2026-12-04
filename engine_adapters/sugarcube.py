@@ -100,6 +100,7 @@ class SugarCubeAdapter:
                 "adapter_version": self.adapter_version,
                 "format_version": FORMAT_VERSION,
                 "inline_body_revision": 1,
+                "link_label_revision": 3,
             }
         )
 
@@ -384,7 +385,7 @@ class SugarCubeAdapter:
         if occurrence.engine != self.engine or occurrence.locator.engine != self.engine:
             raise ValueError("sugarcube.validation.engine")
         digest = _sha(translated_text.encode("utf-8", errors="surrogatepass"))
-        kind, quote = address["kind"], address["quote"]
+        kind = address["kind"]
         try:
             translated_text.encode("utf-8")
         except UnicodeEncodeError:
@@ -395,7 +396,7 @@ class SugarCubeAdapter:
                 ""
                 if translated_text == occurrence.unit.text
                 or safe_translation(
-                    translated_text, kind, quote, expected,
+                    translated_text, kind, expected,
                     tuple(address.get("protected_raw", ())), tuple(address.get("format_wrapper", ())),
                 )
                 else "sugarcube.translation.syntax"
@@ -468,6 +469,9 @@ class SugarCubeAdapter:
                 replacement = escape(json.dumps(item.translated_text, ensure_ascii=False))
                 if kind == "wiki_bare":
                     replacement += "|" + raw
+            elif kind == "macro_label":
+                quote = address["quote"]
+                replacement = escape(item.translated_text.replace(quote, "\\" + quote), quote=False)
             elif protected_raw := address.get("protected_raw"):
                 replacement = render_protected_body(item.translated_text, protected_raw)
             else:
@@ -512,6 +516,25 @@ class SugarCubeAdapter:
         html = "".join(rendered[doc.file_rel_path])
         after = read_story(html)
         names = {p.attributes["name"] for p in story.passages}
+        # The writer serializes Wiki translations as string expressions. Only
+        # those exact generated spans may be masked during the structural check.
+        source_wiki_labels = set()
+        output_wiki_labels = set()
+        shift = 0
+        for operation in operations:
+            address = canonical[operation.occurrence_id].locator.locator
+            source_length = address["end"] - address["start"]
+            output_length = len(operation.replacement_fragment)
+            if address["kind"] in {"wiki_label", "wiki_bare"}:
+                source_wiki_labels.add((address["start"], address["end"]))
+                start = address["start"] + shift
+                label_length = output_length
+                if address["kind"] == "wiki_bare":
+                    label_length -= source_length + 1  # The original target and the inserted pipe.
+                output_wiki_labels.add((start, start + label_length))
+            shift += output_length - source_length
+        source_label_spans = frozenset(source_wiki_labels)
+        output_label_spans = frozenset(output_wiki_labels)
         if (
             story.attributes != after.attributes
             or len(story.passages) != len(after.passages)
@@ -519,7 +542,9 @@ class SugarCubeAdapter:
                 old.attributes != new.attributes
                 or (
                     old.raw != new.raw
-                    and structure_signature(old, names) != structure_signature(new, names)
+                    and structure_signature(old, names, changed_wiki_labels=source_label_spans) != structure_signature(
+                        new, names, changed_wiki_labels=output_label_spans,
+                    )
                 )
                 for old, new in zip(story.passages, after.passages)
             )

@@ -724,6 +724,39 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertIn("译文 Keep //both// gates closed.\n  \\&gt; \t译文 Examine the chart.\n''译文 Background''".encode(), output)
         self.assertNotIn(b'{{sc:', output)
 
+    def test_link_labels_reach_the_model_and_preserve_targets_through_apply(self):
+        source_rows = (
+            b'[[Go back! -&gt; Trip&#32;Record]]\n'
+            b'&lt;&lt;link&quot;View log&quot; &quot;Trip Record&quot;&gt;&gt;&lt;&lt;/link&gt;&gt;\n'
+            b'&lt;&lt;link &quot;Leave&quot;  $Destination&gt;&gt;&lt;&lt;/link&gt;&gt;\n'
+            b'&lt;&lt;link &quot;\\&quot;Status\\&quot; mode&quot;&gt;&gt;&lt;&lt;/link&gt;&gt;'
+        )
+        source = self.original.replace(b'The ferry is ready to leave.', source_rows)
+        self.assertNotEqual(source, self.original)
+        self.source.write_bytes(source)
+        run = self.completed()
+        target_texts = set()
+        for call in self.model.call_args_list:
+            payload = json.loads(call.args[0]['contents'])
+            expected_ids = set(payload['expected_ids'])
+            target_texts.update(row['text'] for row in payload['texts'] if row['occurrence_id'] in expected_ids)
+        self.assertTrue({'Go back!', 'View log', 'Leave', '"Status" mode'} <= target_texts)
+        self.assertNotIn('$Destination', target_texts)
+
+        preview = self.check(run)
+        _, applied = self.cli('apply', run)
+        self.assertEqual(applied['status'], 'applied', applied)
+        output = self.output.read_bytes()
+        self.assertEqual(output, preview.read_bytes())
+        self.assertEqual(self.source.read_bytes(), source)
+        for portion in (
+            '[[&quot;译文 Go back!&quot; -&gt; Trip&#32;Record]]',
+            '&lt;&lt;link&quot;译文 View log&quot; &quot;Trip Record&quot;&gt;&gt;',
+            '&lt;&lt;link &quot;译文 Leave&quot;  $Destination&gt;&gt;',
+            '&lt;&lt;link &quot;译文 \\"Status\\" mode&quot;&gt;&gt;',
+        ):
+            self.assertIn(portion.encode(), output)
+
     def test_preflight_and_direct_start_block_over_budget_without_dispatch(self):
         self.approve()
         _, default = self.cli('translate-preflight', '--strategy', 'sync')

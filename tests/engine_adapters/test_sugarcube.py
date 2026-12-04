@@ -1,9 +1,10 @@
 from codecs import BOM_UTF8
 from dataclasses import replace
-from html import unescape
+from html import escape, unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from engine_adapters import (
     EngineAdapter,
@@ -16,6 +17,7 @@ from engine_adapters import (
 )
 from engine_adapters.sugarcube_markup import placeholders, read_story
 from engine_adapters.sugarcube_resources import relative_resource_kinds
+from engine_adapters.writeback import render_writeback_plan
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "sugarcube_2373" / "story.html"
@@ -100,7 +102,6 @@ class SugarCubeTests(unittest.TestCase):
                 "Turn left",
                 "Go indoors",
                 "Continue",
-                "Hello there",
                 "Quiet Room",
                 "Wait here",
                 "The door closes.",
@@ -110,6 +111,7 @@ class SugarCubeTests(unittest.TestCase):
             any("never translate" in t or "player.name" in t or "status" in t for t in found)
         )
         self.assertNotIn("The signal tower", found)
+        self.assertIn("Hello there", found)
         self.assertTrue(
             any(
                 c.evidence.get("detail") == "sugarcube.markup.html_asset"
@@ -372,6 +374,210 @@ class SugarCubeTests(unittest.TestCase):
         self.assertFalse(visible.intersection(source_rows[:-1]))
         self.assertFalse(any("{{sc:" in text or text in {"Mixed", "First", "Runs of delimiters"} for text in visible))
 
+    def test_literal_wiki_labels_preserve_directions_destinations_and_setters(self):
+        marker = b"Salt &amp; wind.\r\n"
+        source_rows = (
+            b"[[  Keep going! -&gt;  Quiet&#32;Room  ][$route = &quot;left&quot;]]\r\n"
+            b"[[Quiet Room&lt;-  Ask them (carefully)  ]]\r\n"
+            b"[[ Order the &quot;Full course&quot; | Quiet Room ]]\r\n"
+            b'[[Buy a &quot;Puppy pal&quot; cybernetic companion (1000 credits)-&gt;Quiet Room]]\r\n'
+            b"[[Rest (50 credits)|Quiet Room]]\r\n"
+            b"[[Rest (recover health)|Quiet Room]]\r\n"
+            b"[[Mr. Smith-&gt;Quiet Room]]\r\n"
+            b"[[Wait...|Quiet Room]]\r\n"
+            b"[[Stop. Then wait.|Quiet Room]]\r\n"
+            b"[[Wait and listen|Quiet Room]]\r\n"
+            b"[[East - West|Quiet Room]]\r\n"
+            b"[[Escape!-&gt;Quiet Room]]\r\n"
+            b"[[Yes, please|Quiet Room]]\r\n"
+            b"[[High - Low|Quiet Room]]\r\n"
+            b"[[Go back (optional)|Quiet Room]]\r\n"
+            b"[[Talk to Isaac|Quiet Room]]\r\n"
+            b"[[&quot;&#39;Gentle&#39;&quot;|Quiet Room]]\r\n"
+            b"[['Name with a quoted label'|Quiet Room]]\r\n"
+            b"[[Ask about Sector-2|Quiet Room]]\r\n"
+            b"[[Retreat \xf0\x9f\x92\x80|Quiet Room]]\r\n"
+        )
+        self.path.write_bytes(self.original.replace(marker, marker + source_rows))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        translations = {
+            "Keep going!": "继续走！",
+            "Ask them (carefully)": "询问他们（小心地）",
+            'Order the "Full course"': '点 "全套菜"。',
+            'Buy a "Puppy pal" cybernetic companion (1000 credits)': "购买小狗伙伴（1000 信用点）",
+            "Rest (50 credits)": "休息（50 信用点）",
+            "Rest (recover health)": "休息（恢复体力）",
+            "Mr. Smith": "史密斯先生",
+            "Wait...": "等一下……",
+            "Stop. Then wait.": "停下。然后等一会儿。",
+            "Wait and listen": "等等，听一听",
+            "East - West": "东区－西区",
+            "Escape!": "快逃！",
+            "Yes, please": "好的，麻烦了",
+            "High - Low": "高档－低档",
+            "Go back (optional)": "返回（可选）",
+            "Talk to Isaac": "和艾萨克说话",
+            "'Gentle'": "‘温柔’",
+            "Name with a quoted label": "带引号的标签",
+            "Ask about Sector-2": "询问二号区",
+            "Retreat 💀": "撤退 💀",
+        }
+        selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
+        labels = self.adapter.extract_occurrences(project, inventory, selected)
+        self.assertEqual([row.unit.text for row in labels], list(translations))
+        live = self.adapter.read_live_documents(project)
+        results = [self.translated(row, translations[row.unit.text]) for row in labels]
+        preview = self.adapter.render_html(project, results, live)
+        replaced = (
+            '[[  &quot;继续走！&quot; -&gt;  Quiet&#32;Room  ][$route = &quot;left&quot;]]\r\n'
+            '[[Quiet Room&lt;-  &quot;询问他们（小心地）&quot;  ]]\r\n'
+            '[[ &quot;点 \\&quot;全套菜\\&quot;。&quot; | Quiet Room ]]\r\n'
+            '[[&quot;购买小狗伙伴（1000 信用点）&quot;-&gt;Quiet Room]]\r\n'
+            '[[&quot;休息（50 信用点）&quot;|Quiet Room]]\r\n'
+            '[[&quot;休息（恢复体力）&quot;|Quiet Room]]\r\n'
+            '[[&quot;史密斯先生&quot;-&gt;Quiet Room]]\r\n'
+            '[[&quot;等一下……&quot;|Quiet Room]]\r\n'
+            '[[&quot;停下。然后等一会儿。&quot;|Quiet Room]]\r\n'
+            '[[&quot;等等，听一听&quot;|Quiet Room]]\r\n'
+            '[[&quot;东区－西区&quot;|Quiet Room]]\r\n'
+            '[[&quot;快逃！&quot;-&gt;Quiet Room]]\r\n'
+            '[[&quot;好的，麻烦了&quot;|Quiet Room]]\r\n'
+            '[[&quot;高档－低档&quot;|Quiet Room]]\r\n'
+            '[[&quot;返回（可选）&quot;|Quiet Room]]\r\n'
+            '[[&quot;和艾萨克说话&quot;|Quiet Room]]\r\n'
+            '[[&quot;‘温柔’&quot;|Quiet Room]]\r\n'
+            '[[&quot;带引号的标签&quot;|Quiet Room]]\r\n'
+            '[[&quot;询问二号区&quot;|Quiet Room]]\r\n'
+            '[[&quot;撤退 💀&quot;|Quiet Room]]\r\n'
+        ).encode("utf-8")
+        self.assertEqual(preview, self.original.replace(marker, marker + replaced))
+        self.assertEqual(self.path.read_bytes(), self.original.replace(marker, marker + source_rows))
+        for injection in ("改->别处", "改<-别处", "改|别处", "改[[别处", "改]]"):
+            with self.subTest(injection=injection):
+                result = self.translated(labels[0], injection)
+                self.assertEqual(result.validation.status, "block")
+                with self.assertRaisesRegex(ValueError, "stale_or_blocked"):
+                    self.adapter.render_html(project, [result], live)
+
+    def test_macro_label_escapes_round_trip_inside_each_original_quote_style(self):
+        marker = b"Salt &amp; wind.\r\n"
+        source_rows = (
+            b"&lt;&lt;link &quot;Say \\&quot;yes\\&quot;!&quot;&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n"
+            b"&lt;&lt;link 'It\\'s okay'&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n"
+            b"&lt;&lt;link &quot;\\'Unstable Genome\\' mode&quot;&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n"
+        )
+        source = self.original.replace(marker, marker + source_rows)
+        self.path.write_bytes(source)
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        live = self.adapter.read_live_documents(project)
+        translations = {'Say "yes"!': '说 "好"！', "It's okay": "说 '没事'。", "'Unstable Genome' mode": "进入 '不稳定基因组' 模式"}
+        selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
+        labels = self.adapter.extract_occurrences(project, inventory, selected)
+        self.assertEqual([row.unit.text for row in labels], list(translations))
+        same = [self.translated(row, row.unit.text) for row in labels]
+        self.assertEqual(self.adapter.render_html(project, same, live), source)
+        results = [self.translated(row, translations[row.unit.text]) for row in labels]
+        replaced = (
+            '&lt;&lt;link &quot;说 \\"好\\"！&quot;&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n'
+            "&lt;&lt;link '说 \\'没事\\'。'&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n"
+            "&lt;&lt;link &quot;进入 '不稳定基因组' 模式&quot;&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n"
+        ).encode("utf-8")
+        self.assertEqual(self.adapter.render_html(project, results, live), self.original.replace(marker, marker + replaced))
+
+    def test_wiki_expressions_and_unverified_macro_labels_remain_untranslated(self):
+        marker = b"Salt &amp; wind.\r\n"
+        source_rows = (
+            b"[[getLabel()-&gt;Quiet Room]]\r\n"
+            b"[[getLabel (&quot;text&quot;)-&gt;Quiet Room]]\r\n"
+            b"[[Number (42)-&gt;Quiet Room]]\r\n"
+            b'[[either (&quot;Heads&quot;, &quot;Tails&quot;)-&gt;Quiet Room]]\r\n'
+            b"[[random (1, 6)-&gt;Quiet Room]]\r\n"
+            b"[[pick&#160;(foo - bar, score is ready)-&gt;Quiet Room]]\r\n"
+            b"[[choose ('Heads, restore health, Tails', 6)-&gt;Quiet Room]]\r\n"
+            b"[[State.label + &quot;!&quot;-&gt;Quiet Room]]\r\n"
+            b"[[Missing passage!-&gt;No such passage]]\r\n"
+            b"&lt;&lt;link $Label $Destination&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n"
+            b"&lt;&lt;link &quot;Check elsewhere&quot; &quot;No such passage&quot;&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n"
+        )
+        self.path.write_bytes(self.original.replace(marker, marker + source_rows))
+        inventory = self.adapter.inventory_candidates(self.discover(), InventoryPolicy())
+        visible = {row.unit.text for row in inventory.candidates if row.unit}
+        self.assertIn("Salt & wind.", visible)
+        for term in (
+            "getLabel", "Number (42)", "either (", "random (", "pick\u00a0(", "choose (",
+            "State.label", "Missing passage!", "$Label", "Check elsewhere",
+        ):
+            self.assertFalse(any(term in value for value in visible), term)
+
+    def test_wiki_expression_labels_preserve_neighbouring_prose_and_source(self):
+        marker = b"Salt &amp; wind.\r\n"
+        expressions = (
+            "String . fromCharCode (65)", "new Date ()", "new Date", "foo().bar()",
+            'obj [ "fn" ] ()', 'obj [ registry["a|b"] ] (foo(1), name) . label',
+            "a ?. b(1).c()", "foo ?. (1, $point, record.field).label", "foo (). result",
+            'obj?. ["fn"] (2)', 'obj [ "]][" ] ()', "state . title",
+            "format (true, other, lookup(1, 2), table[key])", "new Map (entries).size",
+            "lhs = rhs", "lhs to 1", "lhs is false", "points - 1", "left % right", "~ value",
+            "typeof value", "not $ready", "delete item . name", "`Score: ${score}`", "score ?? other", "score??0",
+            'format ("a, restore health, b", 1)', 'choose ("one", "two")',
+            "count += 1", "score --", "- value", "false", "null",
+            "prefix, getLabel (1)", "10-getCost (1)", '"Cost: " + getCost(1)',
+            'cond ? getLabel(1) : "x"', "(1 + getCost(1))", "a && getLabel()",
+            "lookup ([1, {value: getLabel (2)}])", "count = 0x10 + _offset", "/[a-z]+/i.test (label)",
+            "(label)", '("Heads")', "42", "1 + 2", '"A" + "B"', "a ? b : c",
+            "if (flag) passage()", "either (\"Heads\", \"Tails\")", "random (1, 6)",
+            "Rest (recover health, one use)", "Yes/No", "Rest (new Date)", "Rest (score is ready)",
+            "Rest ('optional note')", "window", "_title", "Rest (optional) now", "foo. Property", 'Keep "going',
+        )
+        for expression in expressions:
+            with self.subTest(expression=expression):
+                link = f"[[{escape(expression, quote=False)}-&gt;Quiet Room]]"
+                tail = f"{link}\r\nKeep the existing prose.\r\n".encode()
+                source = self.original.replace(marker, marker + tail)
+                self.path.write_bytes(source)
+                project = self.discover()
+                inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+                start = source.decode("utf-8-sig").index(link)
+                end = start + len(link)
+                (opaque,) = [
+                    row for row in inventory.candidates
+                    if row.locator.locator["kind"] == "dynamic"
+                    and row.locator.locator["start"] == start
+                    and row.locator.locator["end"] == end
+                ]
+                self.assertIsNone(opaque.unit)
+                (body,) = [row for row in inventory.candidates if row.unit and row.unit.text == "Keep the existing prose."]
+                (occurrence,) = self.adapter.extract_occurrences(project, inventory, [body.candidate_id])
+                result = self.translated(occurrence, "保留正文。")
+                preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
+                expected = self.original.replace(marker, marker + f"{link}\r\n保留正文。\r\n".encode())
+                self.assertEqual(preview, expected)
+
+    def test_rendered_wiki_labels_do_not_mask_unselected_quoted_labels(self):
+        marker = b"Salt &amp; wind.\r\n"
+        existing = "[[&quot;Heads&quot;|Quiet Room]]"
+        self.path.write_bytes(self.original.replace(marker, marker + existing.encode() + b"\r\n"))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        (choice,) = [row for row in inventory.candidates if row.unit and row.unit.text == "Turn left"]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [choice.candidate_id])
+        result = self.translated(occurrence, "向左转")
+        live = self.adapter.read_live_documents(project)
+        preview = self.adapter.render_html(project, [result], live)
+        self.assertIn(existing.encode(), preview)
+        self.assertIn(b"-&gt;Quiet Room]", preview)
+
+        def change_existing_quote(plan, sources):
+            rendered = render_writeback_plan(plan, sources)
+            return {path: [part.replace(existing, existing.replace("Heads", "Tails")) for part in parts]
+                    for path, parts in rendered.items()}
+
+        with patch("engine_adapters.sugarcube.render_writeback_plan", side_effect=change_existing_quote):
+            with self.assertRaisesRegex(ValueError, "structure_changed"):
+                self.adapter.render_html(project, [result], live)
+
     def test_translation_must_preserve_context_and_validation(self):
         (wiki,) = self.occurrences("Turn left")
         (macro,) = self.occurrences("Wait here")
@@ -379,7 +585,7 @@ class SugarCubeTests(unittest.TestCase):
         for occurrence, translation in (
             (wiki, "改变|Start"),
             (wiki, "改变]]"),
-            (macro, '换个"标签'),
+            (macro, '换个<<print $name>>标签'),
             (body, "<<print $name>>"),
             (body, "带有\u2028换行"),
             (body, "&lt;隐藏标记"),
