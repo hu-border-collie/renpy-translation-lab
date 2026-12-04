@@ -386,6 +386,10 @@ class SugarCubeTests(unittest.TestCase):
             b"[[Stop. Then wait.|Quiet Room]]\r\n"
             b"[[Wait and listen|Quiet Room]]\r\n"
             b"[[East - West|Quiet Room]]\r\n"
+            b"[[Escape!-&gt;Quiet Room]]\r\n"
+            b"[[Yes, please|Quiet Room]]\r\n"
+            b"[[High - Low|Quiet Room]]\r\n"
+            b"[[Go back (optional)|Quiet Room]]\r\n"
         )
         self.path.write_bytes(self.original.replace(marker, marker + source_rows))
         project = self.discover()
@@ -402,6 +406,10 @@ class SugarCubeTests(unittest.TestCase):
             "Stop. Then wait.": "停下。然后等一会儿。",
             "Wait and listen": "等等，听一听",
             "East - West": "东区－西区",
+            "Escape!": "快逃！",
+            "Yes, please": "好的，麻烦了",
+            "High - Low": "高档－低档",
+            "Go back (optional)": "返回（可选）",
         }
         selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
         labels = self.adapter.extract_occurrences(project, inventory, selected)
@@ -421,6 +429,10 @@ class SugarCubeTests(unittest.TestCase):
             '[[&quot;停下。然后等一会儿。&quot;|Quiet Room]]\r\n'
             '[[&quot;等等，听一听&quot;|Quiet Room]]\r\n'
             '[[&quot;东区－西区&quot;|Quiet Room]]\r\n'
+            '[[&quot;快逃！&quot;-&gt;Quiet Room]]\r\n'
+            '[[&quot;好的，麻烦了&quot;|Quiet Room]]\r\n'
+            '[[&quot;高档－低档&quot;|Quiet Room]]\r\n'
+            '[[&quot;返回（可选）&quot;|Quiet Room]]\r\n'
         ).encode("utf-8")
         self.assertEqual(preview, self.original.replace(marker, marker + replaced))
         self.assertEqual(self.path.read_bytes(), self.original.replace(marker, marker + source_rows))
@@ -494,6 +506,9 @@ class SugarCubeTests(unittest.TestCase):
             "typeof value", "not ready", "delete item . name", "`Score: ${score}`", "score ?? other", "score??0",
             'format ("a, restore health, b", 1)', 'choose ("one", "two")',
             "count += 1", "score --", "- value", "false", "null",
+            "prefix, getLabel (1)", "10-getCost (1)", '"Cost: " + getCost(1)',
+            'cond ? getLabel(1) : "x"', "(1 + getCost(1))", "a && getLabel()",
+            "lookup ([1, {value: getLabel (2)}])", "count = 0x10 + _offset", "/[a-z]+/i.test (label)",
         )
         for expression in expressions:
             with self.subTest(expression=expression):
