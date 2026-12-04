@@ -179,21 +179,37 @@ _QUOTED_ARGUMENT = re.compile(r"""(['"])([^'"\\\r\n]+)\1""")
 _STATIC_SELECTOR = re.compile(r"#[A-Za-z_][\w-]*")
 _HTML_ID = re.compile(r"""(?i)\s+id\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""")
 _TAG = re.compile(rf"</?(?P<name>[a-zA-Z][\w-]*)(?:\s+(?:{_DQ}|{_SQ}|[^'\"<>])*?)?\s*/?>")
-_WIKI_LINK = re.compile(
-    rf"\[\[(?P<body>[^\[\]\r\n]+)"
-    rf"(?P<setter>\]\[(?:{_DQ}|{_SQ}|[^'\"\[\]\r\n])*)?\]\]"
-)
+_WIKI_LINK_END = rf"(?:\]\[(?:{_DQ}|{_SQ}|[^'\"\[\]\r\n])*)?\]\]"
+_WIKI_LINK = re.compile(rf"\[\[(?P<body>[^\[\]\r\n]+){_WIKI_LINK_END}")
+_WIKI_CLOSE = re.compile(_WIKI_LINK_END)
+_WIKI_LINE_END = re.compile(r"[\r\n]")
 _LINK_SEPARATOR = re.compile(r"->|<-|\|")
-_WIKI_EXPRESSION = re.compile(
-    r"""["+=*/:;&\x60]|[A-Za-z_$]\w*\.[A-Za-z_$]"""
-    r"""|(?:^|\w)\(|(?:^|[ \t(])[!?]"""
+_WIKI_TEMPLATE = r"\x60(?:\\[^\r\n]|[^\x60\\\r\n])*\x60"
+_WIKI_GROUP_TOKEN = re.compile(rf"{_DQ}|(?<!\w){_SQ}|{_WIKI_TEMPLATE}|[()\[\]{{}}]")
+_WIKI_GROUP_END = {"(": ")", "[": "]", "{": "}"}
+_WIKI_IDENTIFIER = r"(?!\d)[\w$]+"
+_WIKI_PRIMARY = rf"(?:{_WIKI_IDENTIFIER}|\d+(?:\.\d+)?|\x00|\(\)|\[\]|\{{\}})"
+_WIKI_SUFFIX = rf"(?:(?:\?\.|\.)\s*{_WIKI_IDENTIFIER}|(?:\?\.\s*)?(?:\(\)|\[\]))"
+_WIKI_OPERAND = rf"{_WIKI_PRIMARY}(?:\s*{_WIKI_SUFFIX})*"
+_WIKI_CHAIN = re.compile(rf"(?:new\s+)?{_WIKI_PRIMARY}(?:\s*{_WIKI_SUFFIX})+")
+_WIKI_SCRIPT_SYNTAX = re.compile(
+    r"""["+=*/:;&<>\x60]|[A-Za-z_$]\w*\.[A-Za-z_$]"""
+    r"""|\?\?|(?:^|\w)\(|(?:^|[ \t(])[!?]"""
 )
-_WIKI_SPACED_CALL = re.compile(r"(?!\d)[\w$]+\s+\((?P<arguments>.*)\)")
+_WIKI_SPACED_CALL = re.compile(rf"{_WIKI_IDENTIFIER}\s+\(\)")
+_WIKI_PROSE_DOT = re.compile(r"[A-Za-z]+(?:\. +[A-Z][A-Za-z]*)+")
+_WIKI_TITLE_DASH = re.compile(r"[A-Z][a-z]+\s+-\s+[A-Z][a-z]+")
+_WIKI_WORD_OPERATOR = r"to|eq|neq|is|isnot|gt|gte|lt|lte|and|or|in|instanceof"
+_WIKI_UNARY_WORD = r"not|def|ndef|new|typeof|void|delete|await|yield"
+_WIKI_UNARY_EXPRESSION = re.compile(rf"(?:(?:{_WIKI_UNARY_WORD})\s+|[-~]\s*)+{_WIKI_OPERAND}")
+_WIKI_POSTFIX_UPDATE = re.compile(rf"{_WIKI_OPERAND}\s*--")
+_WIKI_SYMBOL_EXPRESSION = re.compile(rf"{_WIKI_OPERAND}(?:(?:\s+-\s*|-\s+|\s*[%^]\s*){_WIKI_OPERAND})+")
+_WIKI_WORD_EXPRESSION = re.compile(rf"{_WIKI_OPERAND}(?:\s+(?:{_WIKI_WORD_OPERATOR})\s+{_WIKI_OPERAND})+")
+_WIKI_CODE_OPERAND = re.compile(
+    r"[$_0-9.()\[\]{}\x00]|\b(?:eq|neq|isnot|gt|gte|lt|lte|instanceof|true|false|null|undefined|NaN|Infinity)\b"
+)
 _WIKI_PROSE_NOTE = re.compile(r"(?:[A-Za-z]+|[0-9]+(?:\.[0-9]+)?)(?:\s+[A-Za-z]+)+")
-_WIKI_EXPRESSION_WORD = re.compile(
-    r"\b(?:to|eq|neq|is|isnot|gt|gte|lt|lte|and|or|not|def|ndef"
-    r"|new|typeof|void|delete|await|yield|in|instanceof)\b"
-)
+_WIKI_EXPRESSION_WORD = re.compile(rf"\b(?:{_WIKI_WORD_OPERATOR}|{_WIKI_UNARY_WORD})\b")
 _WIKI_PARENTHETICAL = re.compile(r"\([^()]*\)")
 _PLAIN_TAGS = set(
     "a b blockquote br center div em h1 h2 h3 h4 h5 h6 hr i img li ol p s small span strong "
@@ -280,16 +296,60 @@ def _literal_issue(text: str) -> str:
     return ""
 
 
-def _wiki_spaced_label_is_call(label: str) -> bool:
-    if not (call := _WIKI_SPACED_CALL.fullmatch(label)):
-        return False
+def _wiki_call_has_prose(arguments: str) -> bool:
     # Mask quoted arguments before splitting so commas in strings do not
     # turn their contents into apparent prose. A note such as `50 credits`
     # has adjacent words with no operator and cannot be a call argument.
-    arguments = re.sub(rf"{_DQ}|{_SQ}", " ", call["arguments"])
-    return not any(
+    arguments = re.sub(rf"{_DQ}|(?<!\w){_SQ}|{_WIKI_TEMPLATE}", " ", arguments)
+    return any(
         _WIKI_PROSE_NOTE.fullmatch(part.strip()) and not _WIKI_EXPRESSION_WORD.search(part)
         for part in arguments.split(",")
+    )
+
+
+def _wiki_expression_shape(label: str) -> str | None:
+    """Keep expression delimiters while collapsing balanced arguments and quoted strings."""
+    stack, parts, cursor = [], [], 0
+    for token in _WIKI_GROUP_TOKEN.finditer(label):
+        value = token[0]
+        if not stack:
+            parts.append(label[cursor:token.start()])
+        if value in _WIKI_GROUP_END:
+            if not stack:
+                parts.append(value)
+            stack.append(_WIKI_GROUP_END[value])
+        elif value in (")", "]", "}"):
+            if not stack or stack.pop() != value:
+                return None
+            if not stack:
+                parts.append(value)
+        elif not stack:
+            parts.append("\0")
+        cursor = token.end()
+    if stack:
+        return None
+    return "".join((*parts, label[cursor:]))
+
+
+def _wiki_label_is_expression(label: str) -> bool:
+    unquoted = re.sub(_DQ, " ", label)
+    if _WIKI_SCRIPT_SYNTAX.search(unquoted):
+        return True
+    shape = _wiki_expression_shape(label)
+    if shape is None:
+        return True
+    if _WIKI_SPACED_CALL.fullmatch(shape):
+        return not _wiki_call_has_prose(label[label.index("(") + 1 : -1])
+    if _WIKI_CHAIN.fullmatch(shape) and not _WIKI_PROSE_DOT.fullmatch(label):
+        return True
+    return bool(
+        _WIKI_UNARY_EXPRESSION.fullmatch(shape)
+        or _WIKI_POSTFIX_UPDATE.fullmatch(shape)
+        or (_WIKI_SYMBOL_EXPRESSION.fullmatch(shape) and not _WIKI_TITLE_DASH.fullmatch(label))
+        # English labels like "Stop and listen" use operator words as prose.
+        or (_WIKI_WORD_EXPRESSION.fullmatch(shape) and _WIKI_CODE_OPERAND.search(shape))
+        or shape in {"true", "false", "null", "undefined", "NaN", "Infinity"}
+        or re.search(r"[()]", _WIKI_PARENTHETICAL.sub("", unquoted))
     )
 
 
@@ -498,22 +558,36 @@ class _MarkupScan:
         if kind == "wiki_label":
             if re.fullmatch(rf"{_DQ}|{_SQ}", value):
                 value = _ESCAPED_LABEL_QUOTE.sub(r"\1", value[1:-1])
-            else:
-                # Quoted phrases and prose parentheticals occur in literal UI labels.
-                # Leave expression-like labels to the story runtime.
-                unquoted = re.sub(_DQ, " ", value)
-                if (
-                    _WIKI_EXPRESSION.search(unquoted)
-                    or _wiki_spaced_label_is_call(value)
-                    or re.search(r"[()]", _WIKI_PARENTHETICAL.sub("", unquoted))
-                ):
-                    self.add(Region(*match.span(), "dynamic"))
-                    return
+            elif _wiki_label_is_expression(value):
+                self.add(Region(*match.span(), "dynamic"))
+                return
         issue = _literal_issue(value)
         if issue or any(c.isalpha() for c in value):
             self.add(
                 Region(label, stop, issue or kind, value, action=match.start(), destination=target)
             )
+
+    def indexed_wiki(self, start: int) -> int:
+        """Keep bracketed index expressions opaque without skipping the surrounding passage."""
+        if self.text.startswith("[[[", start):
+            raise ValueError("sugarcube.markup.unsupported_syntax")
+        line_end = _WIKI_LINE_END.search(self.text, start + 2)
+        stop = line_end.start() if line_end else len(self.text)
+        depth = 0
+        indexed = False
+        for token in _WIKI_GROUP_TOKEN.finditer(self.text, start + 2, stop):
+            if token[0] == "[":
+                depth += 1
+                indexed = True
+            elif token[0] == "]":
+                if depth:
+                    depth -= 1
+                else:
+                    if indexed and (closing := _WIKI_CLOSE.match(self.text, token.start(), stop)):
+                        self.add(Region(start, closing.end(), "dynamic"))
+                        return closing.end()
+                    break
+        raise ValueError("sugarcube.markup.unsupported_syntax")
 
     def macro(self, match: re.Match[str]) -> int:
         name, args = match["name"], match["args"]
@@ -595,11 +669,12 @@ class _MarkupScan:
                 cursor = self.opaque(start + 4, "-->", start, report=False)
             elif self.text.startswith("<<", start) and (match := _MACRO.match(self.text, start)):
                 cursor = self.macro(match)
-            elif self.text.startswith("[[", start) and (
-                match := _WIKI_LINK.match(self.text, start)
-            ):
-                self.wiki(match)
-                cursor = match.end()
+            elif self.text.startswith("[[", start):
+                if match := _WIKI_LINK.match(self.text, start):
+                    self.wiki(match)
+                    cursor = match.end()
+                else:
+                    cursor = self.indexed_wiki(start)
             elif (tag := _TAG.match(self.text, start)) and tag["name"].lower() in _PLAIN_TAGS:
                 if attr := _HTML_ID.search(tag[0]):
                     self.html_ids.add(next(value for value in attr.groups() if value is not None))

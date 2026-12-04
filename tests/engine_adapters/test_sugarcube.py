@@ -1,6 +1,6 @@
 from codecs import BOM_UTF8
 from dataclasses import replace
-from html import unescape
+from html import escape, unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -381,6 +381,11 @@ class SugarCubeTests(unittest.TestCase):
             b'[[Buy a &quot;Puppy pal&quot; cybernetic companion (1000 credits)-&gt;Quiet Room]]\r\n'
             b"[[Rest (50 credits)|Quiet Room]]\r\n"
             b"[[Rest (recover health, one use)|Quiet Room]]\r\n"
+            b"[[Mr. Smith-&gt;Quiet Room]]\r\n"
+            b"[[Wait...|Quiet Room]]\r\n"
+            b"[[Stop. Then wait.|Quiet Room]]\r\n"
+            b"[[Wait and listen|Quiet Room]]\r\n"
+            b"[[East - West|Quiet Room]]\r\n"
         )
         self.path.write_bytes(self.original.replace(marker, marker + source_rows))
         project = self.discover()
@@ -392,6 +397,11 @@ class SugarCubeTests(unittest.TestCase):
             'Buy a "Puppy pal" cybernetic companion (1000 credits)': "购买小狗伙伴（1000 信用点）",
             "Rest (50 credits)": "休息（50 信用点）",
             "Rest (recover health, one use)": "休息（恢复体力，限用一次）",
+            "Mr. Smith": "史密斯先生",
+            "Wait...": "等一下……",
+            "Stop. Then wait.": "停下。然后等一会儿。",
+            "Wait and listen": "等等，听一听",
+            "East - West": "东区－西区",
         }
         selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
         labels = self.adapter.extract_occurrences(project, inventory, selected)
@@ -406,6 +416,11 @@ class SugarCubeTests(unittest.TestCase):
             '[[&quot;购买小狗伙伴（1000 信用点）&quot;-&gt;Quiet Room]]\r\n'
             '[[&quot;休息（50 信用点）&quot;|Quiet Room]]\r\n'
             '[[&quot;休息（恢复体力，限用一次）&quot;|Quiet Room]]\r\n'
+            '[[&quot;史密斯先生&quot;-&gt;Quiet Room]]\r\n'
+            '[[&quot;等一下……&quot;|Quiet Room]]\r\n'
+            '[[&quot;停下。然后等一会儿。&quot;|Quiet Room]]\r\n'
+            '[[&quot;等等，听一听&quot;|Quiet Room]]\r\n'
+            '[[&quot;东区－西区&quot;|Quiet Room]]\r\n'
         ).encode("utf-8")
         self.assertEqual(preview, self.original.replace(marker, marker + replaced))
         self.assertEqual(self.path.read_bytes(), self.original.replace(marker, marker + source_rows))
@@ -466,6 +481,42 @@ class SugarCubeTests(unittest.TestCase):
             "State.label", "Missing passage!", "$Label", "Check elsewhere",
         ):
             self.assertFalse(any(term in value for value in visible), term)
+
+    def test_wiki_expression_labels_preserve_neighbouring_prose_and_source(self):
+        marker = b"Salt &amp; wind.\r\n"
+        expressions = (
+            "String . fromCharCode (65)", "new Date ()", "new Date", "foo().bar()",
+            'obj [ "fn" ] ()', 'obj [ registry["a|b"] ] (foo(1), name) . label',
+            "a ?. b(1).c()", "foo ?. (1, $point, record.field).label", "foo (). result",
+            'obj?. ["fn"] (2)', 'obj [ "]][" ] ()', "state . title",
+            "format (true, other, lookup(1, 2), table[key])", "new Map (entries).size",
+            "lhs = rhs", "lhs to 1", "lhs is false", "points - offset", "left % right", "~ value",
+            "typeof value", "not ready", "delete item . name", "`Score: ${score}`", "score ?? other", "score??0",
+            'format ("a, restore health, b", 1)', 'choose ("one", "two")',
+            "count += 1", "score --", "- value", "false", "null",
+        )
+        for expression in expressions:
+            with self.subTest(expression=expression):
+                link = f"[[{escape(expression, quote=False)}-&gt;Quiet Room]]"
+                tail = f"{link}\r\nKeep the existing prose.\r\n".encode()
+                source = self.original.replace(marker, marker + tail)
+                self.path.write_bytes(source)
+                project = self.discover()
+                inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+                start = source.decode("utf-8-sig").index(link)
+                (opaque,) = [
+                    row for row in inventory.candidates
+                    if row.locator.locator["kind"] == "dynamic"
+                    and row.locator.locator["start"] == start
+                    and row.locator.locator["end"] == start + len(link)
+                ]
+                self.assertIsNone(opaque.unit)
+                (body,) = [row for row in inventory.candidates if row.unit and row.unit.text == "Keep the existing prose."]
+                (occurrence,) = self.adapter.extract_occurrences(project, inventory, [body.candidate_id])
+                result = self.translated(occurrence, "保留正文。")
+                preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
+                expected = self.original.replace(marker, marker + f"{link}\r\n保留正文。\r\n".encode())
+                self.assertEqual(preview, expected)
 
     def test_translation_must_preserve_context_and_validation(self):
         (wiki,) = self.occurrences("Turn left")
