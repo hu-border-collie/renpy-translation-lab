@@ -40,6 +40,7 @@ from .sugarcube_markup import (
     passage_regions,
     placeholders,
     read_story,
+    render_protected_body,
     safe_translation,
     structure_signature,
 )
@@ -98,6 +99,7 @@ class SugarCubeAdapter:
                 "protocol_version": self.protocol_version,
                 "adapter_version": self.adapter_version,
                 "format_version": FORMAT_VERSION,
+                "inline_body_revision": 1,
             }
         )
 
@@ -171,6 +173,7 @@ class SugarCubeAdapter:
             text: str = "",
             quote: str = "",
             detail: str = "",
+            protected_raw: tuple[str, ...] = (),
         ) -> None:
             line = min(bisect_right(line_starts, start) - 1, len(line_starts) - 2)
             classification, scope, reason = _CANDIDATE_ROLES[kind]
@@ -187,6 +190,7 @@ class SugarCubeAdapter:
                     "start": start,
                     "end": end,
                     "quote": quote,
+                    **({"protected_raw": list(protected_raw)} if protected_raw else {}),
                 },
             )
             candidate_id = "sugarcube:" + digest_json([story.attributes["ifid"], owner, slot, kind])
@@ -240,6 +244,7 @@ class SugarCubeAdapter:
                     region.text,
                     region.quote,
                     region.detail,
+                    region.protected_raw,
                 )
         for asset, offset in story.assets:
             add("", asset, offset, "asset", offset, offset)
@@ -451,6 +456,8 @@ class SugarCubeAdapter:
                 replacement = escape(json.dumps(item.translated_text, ensure_ascii=False))
                 if kind == "wiki_bare":
                     replacement += "|" + raw
+            elif protected_raw := address.get("protected_raw"):
+                replacement = render_protected_body(item.translated_text, protected_raw)
             else:
                 replacement = escape(item.translated_text, quote=False)
             operation = WritebackOperation(
