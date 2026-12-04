@@ -16,8 +16,11 @@ _BINARY_LEVELS = (
     ("+", "-"), ("*", "/", "%"), ("**",),
 )
 _PRECEDENCE = {op: level for level, group in enumerate(_BINARY_LEVELS, 1) for op in group}
-_ASSIGNMENT = set("= += -= *= /= %= **= <<= >>= >>>= &= ^= |= &&= ||= ??= to".split())
-_PREFIX = set("! ~ + - typeof void delete await not def ndef".split())
+_ASSIGNMENT = set("= += -= *= /= %= **= <<= >>= >>>= &= ^= |= &&= ||= ??=".split())
+_PREFIX = set("! ~ + - typeof void delete await".split())
+_TWINE_PREFIX = {"not", "def", "ndef"}
+# Bare words alone cannot distinguish English prose from Twine's word operators.
+_TWINE_CONTEXT = re.compile(r"""[$"'`()\[\]{}=+*%!&|^~<>0-9]|(?<!\w)_\w|\b(?:true|false|null|undefined|NaN|Infinity)\b""")
 _UPDATE = {"++", "--"}
 _CONSTANTS = {"null", "true", "false", "undefined", "NaN", "Infinity", "this"}
 _RESERVED = set(
@@ -27,7 +30,7 @@ _RESERVED = set(
 _BACKTICK = "\x60"
 _OPERATORS = set("... ( ) [ ] { } . , : ? ! ~ ; \x60 =>".split()) | _UPDATE | _ASSIGNMENT | _PRECEDENCE.keys()
 _SYMBOLS = "|".join(
-    re.escape(op) for op in sorted(_OPERATORS - {"in", "instanceof", "to"}, key=lambda op: (-len(op), op))
+    re.escape(op) for op in sorted(_OPERATORS - {"in", "instanceof"}, key=lambda op: (-len(op), op))
 )
 _DIGITS = r"[0-9](?:_?[0-9])*"
 _DECIMAL = rf"(?:{_DIGITS}(?:\.(?:{_DIGITS})?)?|\.{_DIGITS})(?:[eE][+-]?{_DIGITS})?"
@@ -42,9 +45,13 @@ _TRIVIA = re.compile(r"(?:\s+|//[^\r\n]*|/\*[\s\S]*?\*/)*")
 _REGEXP = re.compile(r"/(?:\\[^\r\n]|\[(?:\\[^\r\n]|[^\]\\\r\n])*\]|[^/\\[\r\n])+/([A-Za-z]*)")
 _TEMPLATE_MARKER = re.compile(r"\\[\s\S]|\$\{|\x60")
 _HONORIFICS = set("Mr Mrs Ms Dr Prof St Fr Rev Capt Gen Lt Sgt".split())
-_DASH_TITLE = re.compile(r"[A-Z][a-z]+\s+-\s+[A-Z][a-z]+")
-_TITLE_WORD = r"(?:[A-Z]+|[A-Z][a-z]+)"
-_HYPHENATED_PRICE = re.compile(rf"{_TITLE_WORD}(?:-{_TITLE_WORD})+\s+\([0-9]{{2,}}\)")
+_GLOBAL_NAMES = set(
+    "window document self top parent name status globalThis frames opener location navigator history "
+    "screen localStorage sessionStorage console State setup Config Engine Dialog Story SugarCube "
+    "Wikifier Scripting Macro Setting settings UIBar UI Save LoadScreen L10n Math JSON Date Number "
+    "String Array Object RegExp Promise Boolean Map Set Symbol BigInt Function Error eval either "
+    "random passage visited tags variables temporary importScripts importStyles jQuery".split()
+) | {"$", "_"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,8 +81,9 @@ class _SyntaxError(ValueError):
 
 
 class _Parser:
-    def __init__(self, source: str):
+    def __init__(self, source: str, *, twine: bool):
         self.source = source
+        self.twine = twine
         self.position = 0
         self.lookahead: _Token | None = None
 
@@ -130,9 +138,10 @@ class _Parser:
             yes = self.assignment()
             self.expect(":")
             left = _Expression("conditional", children=(left, yes, self.assignment()))
-        if self.peek().value not in _ASSIGNMENT:
+        operator = self.peek().value
+        if operator not in _ASSIGNMENT and not (self.twine and operator == "to"):
             return left
-        operator = self.take().value
+        self.take()
         pattern = operator in {"=", "to"} and left.ungrouped().kind in {"array", "object"}
         if not pattern and not self.assignable(left):
             raise _SyntaxError()
@@ -142,7 +151,7 @@ class _Parser:
         left = self.unary()
         while True:
             token = self.peek()
-            operator = _WORD_BINARY.get(token.value, token.value)
+            operator = self.binary_operator(token.value)
             level = _PRECEDENCE.get(operator, 0)
             if level < minimum:
                 return left
@@ -150,16 +159,17 @@ class _Parser:
             if operator == "**" and left.kind == "unary":
                 raise _SyntaxError()
             right = self.binary(level + (operator != "**"))
-            other = {_WORD_BINARY.get(node.value, node.value) for node in (left, right) if node.kind == "binary"}
+            other = {self.binary_operator(node.value) for node in (left, right) if node.kind == "binary"}
             if (operator == "??" and other & {"&&", "||"}) or (operator in {"&&", "||"} and "??" in other):
                 raise _SyntaxError()
-            spaced = token.start > 0 and self.source[token.start - 1].isspace()
-            spaced |= token.end < len(self.source) and self.source[token.end].isspace()
-            left = _Expression("binary", token.value, (left, right), spaced)
+            left = _Expression("binary", token.value, (left, right))
+
+    def binary_operator(self, operator: str) -> str:
+        return _WORD_BINARY.get(operator, operator) if self.twine else operator
 
     def unary(self) -> _Expression:
         operator = self.peek().value
-        if operator in _PREFIX:
+        if operator in _PREFIX or (self.twine and operator in _TWINE_PREFIX):
             self.take()
             return _Expression("unary", operator, (self.unary(),))
         if operator in _UPDATE:
@@ -313,53 +323,44 @@ def _is_variable(name: str) -> bool:
     return len(name) > 1 and name[0] in "$_"
 
 
-def parse_expression(source: str) -> _Expression | None:
-    """Return an AST only for a complete expression in the Wiki expression grammar."""
+def parse_expression(source: str, *, twine: bool = False) -> _Expression | None:
+    """Return an AST only for a complete expression in the selected grammar."""
     try:
-        return _Parser(source).parse()
+        return _Parser(source, twine=twine).parse()
     except _SyntaxError:
         return None
 
 
-def _has_code_signal(root: _Expression) -> bool:
+def _ordinary_name(node: _Expression) -> bool:
+    return node.kind == "name" and node.value not in _GLOBAL_NAMES
+
+
+def _is_prose_expression(root: _Expression) -> bool:
+    if root.kind == "member" and root.spaced:
+        owner, key = root.children
+        return (
+            _ordinary_name(owner) and owner.value in _HONORIFICS
+            and key.value[0].isupper() and key.value not in _GLOBAL_NAMES
+        )
+
     pending = [root]
     while pending:
         node = pending.pop()
-        if node.kind == "member" and node.spaced:
-            owner, key = node.children
-            if owner.kind == "name" and owner.value in _HONORIFICS and key.value[0].isupper():
-                continue
-        if node.kind in {
-            "call", "new", "member", "index", "template", "assignment", "conditional",
-            "variable", "update", "unary", "array", "object", "regexp", "constant", "meta",
-        }:
-            # Twine's word assignment doubles as English prose (e.g. “Turn to page”).
-            if node.kind != "assignment" or node.value != "to" or any(
-                child.ungrouped().kind != "name" for child in node.children
-            ):
-                return True
-        if node.kind == "binary":
-            if node.value == "-":
-                if node.spaced or any(child.ungrouped().kind == "number" for child in node.children):
-                    return True
-            elif node.value in {"and", "or", "is", "in"}:
-                if any(child.ungrouped().kind != "name" for child in node.children):
-                    return True
-            else:
-                return True
+        if _ordinary_name(node):
+            continue
+        if node.kind != "sequence" and not (node.kind == "binary" and node.value in {"-", "/"}):
+            return False
         pending.extend(node.children)
-    return False
+    return True
 
 
-def is_script_label(source: str) -> bool:
-    """Recognize a complete expression containing a code signal anywhere in its AST."""
+def is_script_label(source: str, *, opaque_if_unparsed: bool = False) -> bool:
+    """Keep complete expressions opaque except for the supported prose shapes."""
     try:
         root = parse_expression(source)
+        if root is None and _TWINE_CONTEXT.search(source):
+            root = parse_expression(source, twine=True)
     except RecursionError:
         # An input too deeply nested to classify is kept opaque.
         return True
-    # Bare title pairs and hyphenated catalogue names with prices can also
-    # resemble subtraction or a call, so preserve these literal label forms.
-    if root is None or _DASH_TITLE.fullmatch(source) or _HYPHENATED_PRICE.fullmatch(source):
-        return False
-    return _has_code_signal(root)
+    return opaque_if_unparsed if root is None else not _is_prose_expression(root)

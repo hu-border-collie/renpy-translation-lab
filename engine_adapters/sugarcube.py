@@ -100,7 +100,7 @@ class SugarCubeAdapter:
                 "adapter_version": self.adapter_version,
                 "format_version": FORMAT_VERSION,
                 "inline_body_revision": 1,
-                "link_label_revision": 1,
+                "link_label_revision": 2,
             }
         )
 
@@ -516,6 +516,22 @@ class SugarCubeAdapter:
         html = "".join(rendered[doc.file_rel_path])
         after = read_story(html)
         names = {p.attributes["name"] for p in story.passages}
+        # The writer serializes Wiki translations as string expressions. Only
+        # those exact generated spans may be masked during the structural check.
+        wiki_labels = set()
+        shift = 0
+        for operation in operations:
+            address = canonical[operation.occurrence_id].locator.locator
+            source_length = address["end"] - address["start"]
+            output_length = len(operation.replacement_fragment)
+            if address["kind"] in {"wiki_label", "wiki_bare"}:
+                start = address["start"] + shift
+                label_length = output_length
+                if address["kind"] == "wiki_bare":
+                    label_length -= source_length + 1  # The original target and the inserted pipe.
+                wiki_labels.add((start, start + label_length))
+            shift += output_length - source_length
+        written_wiki_labels = frozenset(wiki_labels)
         if (
             story.attributes != after.attributes
             or len(story.passages) != len(after.passages)
@@ -523,7 +539,9 @@ class SugarCubeAdapter:
                 old.attributes != new.attributes
                 or (
                     old.raw != new.raw
-                    and structure_signature(old, names) != structure_signature(new, names)
+                    and structure_signature(old, names) != structure_signature(
+                        new, names, written_wiki_labels=written_wiki_labels,
+                    )
                 )
                 for old, new in zip(story.passages, after.passages)
             )

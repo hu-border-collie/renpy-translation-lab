@@ -18,8 +18,6 @@ class SugarCubeExpressionTests(unittest.TestCase):
             'table ?. ["name"] ?. (lookup (0b1010), fallback())',
             "prefix, /[a-z]+/iu.test (value)",
             "prefix, \x60outer ${format(\x60inner ${value}\x60)}\x60",
-            "$label to format (_name)",
-            "ready and ($value isnot false)",
             "key ||= (value ?? _fallback)",
             "left === right",
             "left >>>= 3",
@@ -30,6 +28,10 @@ class SugarCubeExpressionTests(unittest.TestCase):
             "new.target, getLabel (1)",
             "Price-GetCost (100)",
             "Mr. Smith (1)",
+            "api (not)",
+            "(label)", '("Heads")', '"Heads"', "'Heads'", "42", "1 + 2", '"A" + "B"', "a ? b : c",
+            "(Yes, please)", "Yes, 42", "yes / status", "Yes / getLabel()", "window, please",
+            "Hello, Mr. Smith", "Super-Potion (100)", "name", "status", "State", "window", "document",
         )
         for expression in expressions:
             with self.subTest(expression=expression):
@@ -37,6 +39,15 @@ class SugarCubeExpressionTests(unittest.TestCase):
                 self.assertTrue(is_script_label(expression))
         self.assertIsNotNone(parse_expression("prefix, label"))
         self.assertFalse(is_script_label("prefix, label"))
+        for expression in ("$label to format (_name)", "ready and ($value isnot false)"):
+            with self.subTest(expression=expression):
+                self.assertIsNotNone(parse_expression(expression, twine=True))
+                self.assertTrue(is_script_label(expression))
+
+    def test_twine_words_in_plain_labels_are_not_operators(self):
+        for label in ("Talk to Isaac", "Wait and listen", "Now or later", "not ready", "That is fine"):
+            with self.subTest(label=label):
+                self.assertFalse(is_script_label(label))
 
     def test_partial_parse_is_never_enough(self):
         for expression in (
@@ -52,8 +63,8 @@ class SugarCubeExpressionTests(unittest.TestCase):
         for label in (
             "Rest (50 credits)", 'Buy a "Puppy pal" cybernetic companion (1000 credits)',
             "Escape!", "Wait...", "Mr. Smith", "Yes, please", "High - Low",
-            "Go back (optional)", "Wait and listen", "Turn to page", "Super-Potion (100)",
-            "Hello, Mr. Smith",
+            "Go back (optional)", "Wait and listen", "Turn to page", "Yes/No", "High - Low, Wait / Continue",
+            "Dr. House", "Continue",
         ):
             with self.subTest(label=label):
                 self.assertFalse(is_script_label(label))

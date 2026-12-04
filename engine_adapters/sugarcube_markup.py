@@ -190,6 +190,7 @@ _WIKI_TEMPLATE = r"\x60(?:\\[^\r\n]|[^\x60\\\r\n])*\x60"
 _WIKI_BRACKET_TOKEN = re.compile(rf"{_DQ}|(?<!\w){_SQ}|{_WIKI_TEMPLATE}|[\[\]]")
 # Leave unrecognized script syntax opaque as well.
 _WIKI_RESERVED_SYNTAX = re.compile(r"""["+=*/:;&<>\x60]""")
+_WIKI_QUOTED_LABEL = "sugarcube.markup.wiki_quoted_label"
 _PLAIN_TAGS = set(
     "a b blockquote br center div em h1 h2 h3 h4 h5 h6 hr i img li ol p s small span strong "
     "sub sup table tbody td th thead tr u ul".split()
@@ -478,10 +479,12 @@ class _MarkupScan:
         label += len(raw) - len(raw.lstrip())
         stop = label + len(value)
         if kind == "wiki_label":
-            if re.fullmatch(rf"{_DQ}|{_SQ}", value):
-                value = _ESCAPED_LABEL_QUOTE.sub(r"\1", value[1:-1])
-            elif is_script_label(value) or _WIKI_RESERVED_SYNTAX.search(re.sub(_DQ, " ", value)):
-                self.add(Region(*match.span(), "dynamic"))
+            unparsed_script = bool(_WIKI_RESERVED_SYNTAX.search(re.sub(_DQ, " ", value)))
+            if is_script_label(value, opaque_if_unparsed=unparsed_script):
+                if re.fullmatch(_DQ, value):
+                    self.add(Region(label, stop, "dynamic", detail=_WIKI_QUOTED_LABEL))
+                else:
+                    self.add(Region(*match.span(), "dynamic"))
                 return
         issue = _literal_issue(value)
         if issue or any(c.isalpha() for c in value):
@@ -704,12 +707,17 @@ def passage_html_for_resource_scan(passage: Passage) -> str:
     return _MACRO.sub(" ", unescape(passage.raw))
 
 
-def structure_signature(passage: Passage, names: set[str]) -> str:
-    """Mask text but retain all structure, including the target of an implicit wiki link."""
+def structure_signature(
+    passage: Passage, names: set[str], *, written_wiki_labels: frozenset[tuple[int, int]] = frozenset(),
+) -> str:
+    """Mask translatable text and verified output labels while retaining link structure."""
     pieces = []
     cursor = 0
     for region in passage_regions(passage, names):
-        if not region.translatable:
+        written_label = region.detail == _WIKI_QUOTED_LABEL and (
+            passage.offset + region.start, passage.offset + region.end,
+        ) in written_wiki_labels
+        if not region.translatable and not written_label:
             continue
         start, end = region.standalone_format or (region.start, region.end)
         # Compare the same raw delimiters when they enclose part or all of the prose.

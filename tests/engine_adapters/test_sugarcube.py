@@ -4,6 +4,7 @@ from html import escape, unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from engine_adapters import (
     EngineAdapter,
@@ -16,6 +17,7 @@ from engine_adapters import (
 )
 from engine_adapters.sugarcube_markup import placeholders, read_story
 from engine_adapters.sugarcube_resources import relative_resource_kinds
+from engine_adapters.writeback import render_writeback_plan
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "sugarcube_2373" / "story.html"
@@ -100,7 +102,6 @@ class SugarCubeTests(unittest.TestCase):
                 "Turn left",
                 "Go indoors",
                 "Continue",
-                "Hello there",
                 "Quiet Room",
                 "Wait here",
                 "The door closes.",
@@ -110,6 +111,7 @@ class SugarCubeTests(unittest.TestCase):
             any("never translate" in t or "player.name" in t or "status" in t for t in found)
         )
         self.assertNotIn("The signal tower", found)
+        self.assertNotIn("Hello there", found)
         self.assertTrue(
             any(
                 c.evidence.get("detail") == "sugarcube.markup.html_asset"
@@ -390,6 +392,8 @@ class SugarCubeTests(unittest.TestCase):
             b"[[Yes, please|Quiet Room]]\r\n"
             b"[[High - Low|Quiet Room]]\r\n"
             b"[[Go back (optional)|Quiet Room]]\r\n"
+            b"[[Yes/No|Quiet Room]]\r\n"
+            b"[[Talk to Isaac|Quiet Room]]\r\n"
         )
         self.path.write_bytes(self.original.replace(marker, marker + source_rows))
         project = self.discover()
@@ -410,6 +414,8 @@ class SugarCubeTests(unittest.TestCase):
             "Yes, please": "好的，麻烦了",
             "High - Low": "高档－低档",
             "Go back (optional)": "返回（可选）",
+            "Yes/No": "是／否",
+            "Talk to Isaac": "和艾萨克说话",
         }
         selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
         labels = self.adapter.extract_occurrences(project, inventory, selected)
@@ -433,6 +439,8 @@ class SugarCubeTests(unittest.TestCase):
             '[[&quot;好的，麻烦了&quot;|Quiet Room]]\r\n'
             '[[&quot;高档－低档&quot;|Quiet Room]]\r\n'
             '[[&quot;返回（可选）&quot;|Quiet Room]]\r\n'
+            '[[&quot;是／否&quot;|Quiet Room]]\r\n'
+            '[[&quot;和艾萨克说话&quot;|Quiet Room]]\r\n'
         ).encode("utf-8")
         self.assertEqual(preview, self.original.replace(marker, marker + replaced))
         self.assertEqual(self.path.read_bytes(), self.original.replace(marker, marker + source_rows))
@@ -502,13 +510,14 @@ class SugarCubeTests(unittest.TestCase):
             "a ?. b(1).c()", "foo ?. (1, $point, record.field).label", "foo (). result",
             'obj?. ["fn"] (2)', 'obj [ "]][" ] ()', "state . title",
             "format (true, other, lookup(1, 2), table[key])", "new Map (entries).size",
-            "lhs = rhs", "lhs to 1", "lhs is false", "points - offset", "left % right", "~ value",
-            "typeof value", "not ready", "delete item . name", "`Score: ${score}`", "score ?? other", "score??0",
+            "lhs = rhs", "lhs to 1", "lhs is false", "points - 1", "left % right", "~ value",
+            "typeof value", "not $ready", "delete item . name", "`Score: ${score}`", "score ?? other", "score??0",
             'format ("a, restore health, b", 1)', 'choose ("one", "two")',
             "count += 1", "score --", "- value", "false", "null",
             "prefix, getLabel (1)", "10-getCost (1)", '"Cost: " + getCost(1)',
             'cond ? getLabel(1) : "x"', "(1 + getCost(1))", "a && getLabel()",
             "lookup ([1, {value: getLabel (2)}])", "count = 0x10 + _offset", "/[a-z]+/i.test (label)",
+            "(label)", '("Heads")', '"Heads"', "'Heads'", "42", "1 + 2", '"A" + "B"', "a ? b : c",
         )
         for expression in expressions:
             with self.subTest(expression=expression):
@@ -519,11 +528,15 @@ class SugarCubeTests(unittest.TestCase):
                 project = self.discover()
                 inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
                 start = source.decode("utf-8-sig").index(link)
+                end = start + len(link)
+                if expression == '"Heads"':
+                    start += 2
+                    end = start + len(expression)
                 (opaque,) = [
                     row for row in inventory.candidates
                     if row.locator.locator["kind"] == "dynamic"
                     and row.locator.locator["start"] == start
-                    and row.locator.locator["end"] == start + len(link)
+                    and row.locator.locator["end"] == end
                 ]
                 self.assertIsNone(opaque.unit)
                 (body,) = [row for row in inventory.candidates if row.unit and row.unit.text == "Keep the existing prose."]
@@ -532,6 +545,29 @@ class SugarCubeTests(unittest.TestCase):
                 preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
                 expected = self.original.replace(marker, marker + f"{link}\r\n保留正文。\r\n".encode())
                 self.assertEqual(preview, expected)
+
+    def test_rendered_wiki_labels_do_not_mask_existing_script_labels(self):
+        marker = b"Salt &amp; wind.\r\n"
+        existing = "[[&quot;Heads&quot;|Quiet Room]]"
+        self.path.write_bytes(self.original.replace(marker, marker + existing.encode() + b"\r\n"))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        (choice,) = [row for row in inventory.candidates if row.unit and row.unit.text == "Turn left"]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [choice.candidate_id])
+        result = self.translated(occurrence, "向左转")
+        live = self.adapter.read_live_documents(project)
+        preview = self.adapter.render_html(project, [result], live)
+        self.assertIn(existing.encode(), preview)
+        self.assertIn(b"-&gt;Quiet Room]", preview)
+
+        def change_existing_quote(plan, sources):
+            rendered = render_writeback_plan(plan, sources)
+            return {path: [part.replace(existing, existing.replace("Heads", "Tails")) for part in parts]
+                    for path, parts in rendered.items()}
+
+        with patch("engine_adapters.sugarcube.render_writeback_plan", side_effect=change_existing_quote):
+            with self.assertRaisesRegex(ValueError, "structure_changed"):
+                self.adapter.render_html(project, [result], live)
 
     def test_translation_must_preserve_context_and_validation(self):
         (wiki,) = self.occurrences("Turn left")
