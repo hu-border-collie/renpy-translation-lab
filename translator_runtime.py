@@ -4004,10 +4004,13 @@ def is_non_translatable(text):
     if not text:
         return True
     stripped = text.strip()
-    if is_preserve_term(stripped) or any(glossary_matching.matches_whole_term(stripped, entry) for entry in
-            glossary_matching.glossary_terms(non_translatable_exact=NON_TRANSLATABLE_EXACT,
-                                             case_sensitive=GLOSSARY_CASE_SENSITIVE)):
-        return True
+    terms = glossary_matching.glossary_terms(
+        NORMALIZE_TRANSLATION_MAP, PRESERVE_TERMS, NON_TRANSLATABLE_EXACT,
+        case_sensitive=GLOSSARY_CASE_SENSITIVE,
+    )
+    hit = glossary_matching.match_whole_text(stripped, terms)
+    if hit:
+        return hit.kind != 'normalize'
     if NON_TRANSLATABLE_TAG_ONLY.match(stripped):
         return True
     if NON_TRANSLATABLE_SYMBOLS.match(stripped):

@@ -130,6 +130,27 @@ def _saved_query_receipt(_request):
 
 
 class DurableSyncWorkflowTests(unittest.TestCase):
+    def test_preflight_keeps_exact_translation_override_in_pending_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            source.write_text('    "North Gate"\n    "north gate"\n', encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=['North Gate'], NORMALIZE_TRANSLATION_MAP={'north gate': '北门'},
+                    NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                ),
+            ):
+                self.assertTrue(runtime.is_non_translatable('North Gate'))
+                self.assertFalse(runtime.is_non_translatable('north gate'))
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            self.assertEqual(len(request.expected_ids), 1)
+            self.assertIn('north gate -> 北门', request.user_prompt)
+
     def _resume_fixture(self, root):
         tl_dir = root / 'game' / 'tl' / 'schinese'
         tl_dir.mkdir(parents=True)

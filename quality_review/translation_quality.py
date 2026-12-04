@@ -23,6 +23,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from engine_adapters import structure_rules
 from quality_review import glossary_matching
 
 QUALITY_FINDING_SCHEMA_VERSION = 1
@@ -632,8 +633,7 @@ def check_cjk_latin_spacing(
 ) -> list[dict[str, Any]]:
     """Check visible spacing, preserving offsets around adapter-supplied placeholders."""
     translation = _mask_markup(str(subject.get('translation') or ''))
-    for start, end in subject.get('translation_placeholder_spans', ()):
-        translation = translation[:start] + ' ' * (end - start) + translation[end:]
+    translation = _mask_placeholder_spans(translation, subject.get('translation_placeholder_spans', ()))
     allowed = scoped_latin_tokens(policy, 'typography')
     evidence: list[dict[str, Any]] = []
     for match in _LATIN_TOKEN_RE.finditer(translation):
@@ -783,29 +783,52 @@ def _load_glossary_map(manifest: Mapping[str, Any] | None) -> dict[str, str]:
     return load_glossary_map(glossary_path, base_dir=base_dir)
 
 
+def _mask_placeholder_spans(text, spans):
+    for start, end in spans:
+        text = text[:start] + ' ' * (end - start) + text[end:]
+    return text
+
+
+def _glossary_visible_text(subject, field):
+    text = str(subject.get(field) or '')
+    span_key = f'{field}_placeholder_spans'
+    if span_key in subject:
+        return _mask_placeholder_spans(text, subject[span_key])
+    file_path = str(subject.get('file_rel_path') or subject.get('file') or '')
+    if file_path and not file_path.lower().endswith('.rpy'):
+        return text
+    try:
+        spans = structure_rules.spans(text, 'renpy')
+    except ValueError:
+        return _mask_markup(text)
+    return _mask_placeholder_spans(text, ((start, end) for start, end, _ in spans))
+
+
 def check_glossary_term_not_applied(
     subject: Mapping[str, Any],
     glossary_map: Mapping[str, str],
 ) -> list[dict[str, Any]]:
-    source_text = str(subject.get('source') or '')
-    translation = str(subject.get('translation') or '')
-    if not source_text or not translation or not glossary_map:
+    if not glossary_map or not subject.get('source') or not subject.get('translation'):
         return []
-    evidence: list[dict[str, Any]] = []
+    source_text = _glossary_visible_text(subject, 'source')
+    translation = _glossary_visible_text(subject, 'translation')
     terms = getattr(glossary_map, 'terms', None)
     if terms is None:
         terms = glossary_matching.glossary_terms(dict(sorted(glossary_map.items())))
-    for term in glossary_matching.matched_terms(source_text, terms):
-        if term.kind != 'normalize':
-            continue
-        # A mechanical rule cannot prove a free but correct translation is
-        # missing the glossary target.  It can, however, flag the source term
-        # still visible verbatim in the translated output.
-        if glossary_matching.contains_term(translation, term) and not glossary_matching.contains_term(
-            translation, glossary_matching.GlossaryTerm(term.target, ''),
-        ):
-            evidence.append({'source': term.source, 'target': term.target})
-    return evidence
+    source_hits = [term for term in glossary_matching.matched_terms(source_text, terms)
+                   if term.kind == 'normalize']
+    if not source_hits:
+        return []
+    # Only winning translation spans can be residue. A keep rule covering a
+    # spelling such as US shields it from the case-insensitive translation of us.
+    residuals = {translation[start:end] for start, end, index, _ in
+                 glossary_matching.matched_spans(translation, terms)
+                 if terms[index].kind == 'normalize'}
+    return [
+        {'source': term.source, 'target': term.target}
+        for term in source_hits
+        if any(text != term.target and glossary_matching.matches_whole_term(text, term) for text in residuals)
+    ]
 
 
 def check_speaker_label_untranslated(

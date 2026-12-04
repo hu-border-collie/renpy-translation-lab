@@ -24,7 +24,9 @@ Analysis brief；两者默认关闭，draft/stale/missing brief 不会静默注�
 
 初译预检、翻译请求和译后术语检查共用词法规则。普通英文单词和短语按词边界匹配，默认忽略大小写。词内撇号、连字符和下划线属于边界判定的一部分，例如 `Tech` 不会拆出 `Tech-Priest`。相互重叠时优先使用长词，同一位置的大小写变体优先使用拼写完全相同的词条。同译名的大小写变体在一个请求内合并为一次提示，单独出现的短词仍可命中。
 
-全大写 ASCII 单词与 `non_translatable_exact` 默认区分大小写。需要覆盖某一条规则时，可在 `glossary.json` 中添加 `"case_sensitive": {"Badge": true, "NPC": false}`。键必须与词表里的原词拼写一致。此字段可省略，原有 `normalize_map`、`preserve_terms` 和 `non_translatable_exact` 格式继续可用。`check` 的机械术语规则报告原文术语残留，译名质量仍由审校判断。
+全大写 ASCII 单词与 `non_translatable_exact` 默认区分大小写。需要覆盖某一条规则时，可在 `glossary.json` 中添加 `"case_sensitive": {"Badge": true, "NPC": false}`。键必须与词表里的原词拼写一致。此字段可省略，原有 `normalize_map`、`preserve_terms` 和 `non_translatable_exact` 格式继续可用。合并候选时优先覆盖拼写完全相同的词条，同一术语的其他大小写词条保留。
+
+`check` 屏蔽引擎占位符后检查可见译文。保留词按相同匹配规则豁免，译文中已有正确译名时，仍会报告其他位置的原词残留。终审先按完整词表匹配当前单元，再限制注入条数。
 
 ## 如何选择上下文层
 

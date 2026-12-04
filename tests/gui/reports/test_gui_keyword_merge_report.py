@@ -164,6 +164,34 @@ class GuiKeywordMergeReportTests(unittest.TestCase):
             self.assertIn("Void Gate", data["normalize_map"])
             self.assertNotIn("Crystal Key", data["normalize_map"])
 
+    def test_overwrite_preview_and_disk_keep_the_other_case_variant(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidates_path = root / "candidates.jsonl"
+            glossary_path = root / "glossary.json"
+            before = {
+                "normalize_map": {"Credits": "鸣谢", "credits": "积分"},
+                "case_sensitive": {"Credits": True},
+            }
+            glossary_path.write_text(json.dumps(before), encoding="utf-8")
+            self._write_jsonl(candidates_path, [
+                {"source": "credits", "suggested_target": "点数", "decision": "translate"},
+            ])
+            rows, candidates, resolved_glossary, _ = load_keyword_merge_context(
+                candidates_path=str(candidates_path), config={}, game_root=tmp, tool_root=tmp,
+            )
+            row, = rows
+            self.assertEqual(row.action.existing_target, "积分")
+            self.assertIn("与现有 glossary 冲突：积分", row.warnings)
+            summary = merge_mod.merge_selected_candidates(
+                candidates, {0}, resolved_glossary, overwrite=True, backup=False,
+            )
+            self.assertEqual(summary.accepted, 1)
+            self.assertEqual(json.loads(glossary_path.read_text(encoding="utf-8")), {
+                **before, "preserve_terms": [], "non_translatable_exact": [],
+                "normalize_map": {"Credits": "鸣谢", "credits": "点数"},
+            })
+
     def test_summarize_keyword_merge_result_for_dry_run(self):
         summary = merge_mod.MergeSummary(
             candidates_read=2,

@@ -8,6 +8,34 @@ from quality_review import final_review_llm, translation_plan, translation_quali
 
 
 class GlossaryMatchingTests(unittest.TestCase):
+    def test_mechanical_check_ignores_placeholders_and_preserve_rules_but_reports_mixed_residue(self):
+        from engine_adapters.sugarcube_markup import quality_placeholder_spans
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'glossary.json'
+            path.write_text(json.dumps({
+                'normalize_map': {'Credits': '积分', 'us': '我们'}, 'preserve_terms': ['US'],
+            }), encoding='utf-8')
+            terms = translation_quality.load_glossary_map(path)
+            cases = (
+                ('Balance: [credits]', '余额：[credits]', False, []),
+                ('credits: {color=credits}[wallet[credits]]{/color} %(credits)d',
+                 '积分：{color=credits}[wallet[credits]]{/color} %(credits)d', False, []),
+                ('US helped us.', 'US 帮了忙。', False, []),
+                ('Credits: $credits <<print _card.credits>> {{sc:1:reference:$credits}}',
+                 '积分：$credits <<print _card.credits>> {{sc:1:reference:$credits}}', True, []),
+                ('Credits in [credits]', '积分，另有 [credits]。', True, ['Credits']),
+                ('credits, then credits', '积分，然后是 credits。', False, ['Credits']),
+            )
+            for source, translation, sugarcube, expected in cases:
+                with self.subTest(source=source):
+                    subject = {'source': source, 'translation': translation}
+                    if sugarcube:
+                        subject.update(source_placeholder_spans=quality_placeholder_spans(source),
+                                       translation_placeholder_spans=quality_placeholder_spans(translation))
+                    findings = translation_quality.check_glossary_term_not_applied(subject, terms)
+                    self.assertEqual([finding['source'] for finding in findings], expected)
+
     def test_boundaries_for_words_apostrophes_and_hyphens(self):
         mapping = {
             'Credits': '积分', "Captain's Quarters": '舰长室', 'Tech-Priest': '技术祭司',

@@ -34,6 +34,7 @@ class MergeAction:
     reason: str = ''
     existing_target: str = ''
     existing_section: str = ''
+    existing_source: str = ''
 
 
 @dataclass
@@ -339,40 +340,26 @@ def classify_candidate_entry(candidate: dict) -> tuple[str, str, str] | None:
     return None
 
 
-def _find_preserve_term(glossary: dict, source: str) -> str:
-    for term in glossary.get(GLOSSARY_SECTION_PRESERVE) or []:
-        if _match_key(term) == _match_key(source):
-            return _compact_text(term)
-    return ''
-
-
-def _find_non_translatable(glossary: dict, source: str) -> str:
-    for term in glossary.get(GLOSSARY_SECTION_NON_TRANSLATABLE) or []:
-        if _match_key(term) == _match_key(source):
-            return _compact_text(term)
-    return ''
-
-
-def _find_normalize_target(glossary: dict, source: str) -> tuple[str, str]:
-    normalize_map = glossary.get(GLOSSARY_SECTION_NORMALIZE) or {}
-    if not isinstance(normalize_map, dict):
-        return '', ''
-    for existing_source, existing_target in normalize_map.items():
-        if _match_key(existing_source) == _match_key(source):
-            return _compact_text(existing_source), _compact_text(existing_target)
-    return '', ''
-
-
 def _glossary_has_source(glossary: dict, source: str) -> tuple[str, str, str]:
-    preserve = _find_preserve_term(glossary, source)
-    if preserve:
-        return GLOSSARY_SECTION_PRESERVE, preserve, preserve
-    non_translatable = _find_non_translatable(glossary, source)
-    if non_translatable:
-        return GLOSSARY_SECTION_NON_TRANSLATABLE, non_translatable, non_translatable
-    existing_source, existing_target = _find_normalize_target(glossary, source)
-    if existing_source:
-        return GLOSSARY_SECTION_NORMALIZE, existing_source, existing_target
+    """Find the exact entry first, with the legacy fallback for one spelling."""
+    matches = {}
+    key = _match_key(source)
+    sections = (
+        (GLOSSARY_SECTION_PRESERVE, ((term, term) for term in glossary.get(GLOSSARY_SECTION_PRESERVE) or [])),
+        (GLOSSARY_SECTION_NON_TRANSLATABLE, ((term, term) for term in glossary.get(GLOSSARY_SECTION_NON_TRANSLATABLE) or [])),
+        (GLOSSARY_SECTION_NORMALIZE, (glossary.get(GLOSSARY_SECTION_NORMALIZE) or {}).items()),
+    )
+    for section, entries in sections:
+        for spelling, target in entries:
+            if spelling == source:
+                return section, spelling, target
+            if _match_key(spelling) == key:
+                matches.setdefault(spelling, (section, spelling, target))
+    if len(matches) == 1:
+        spelling, entry = next(iter(matches.items()))
+        overrides = glossary.get('case_sensitive')
+        if not isinstance(overrides, dict) or overrides.get(spelling) is not True:
+            return entry
     return '', '', ''
 
 
@@ -443,6 +430,7 @@ def plan_merge_action(
             reason=f'overwrite {existing_section} entry',
             existing_target=existing_target,
             existing_section=existing_section,
+            existing_source=existing_source,
         )
 
     return MergeAction(
@@ -556,16 +544,14 @@ def _preview_line_for_action(action: MergeAction) -> str:
 def _remove_from_section(glossary: dict, section: str, source: str) -> None:
     if section == GLOSSARY_SECTION_NORMALIZE:
         normalize_map = dict(glossary.get(GLOSSARY_SECTION_NORMALIZE) or {})
-        for existing_source in list(normalize_map.keys()):
-            if _match_key(existing_source) == _match_key(source):
-                normalize_map.pop(existing_source, None)
+        normalize_map.pop(source, None)
         glossary[GLOSSARY_SECTION_NORMALIZE] = normalize_map
         return
 
     if section in (GLOSSARY_SECTION_PRESERVE, GLOSSARY_SECTION_NON_TRANSLATABLE):
         glossary[section] = [
             term for term in glossary.get(section) or []
-            if _match_key(term) != _match_key(source)
+            if term != source
         ]
 
 
@@ -574,11 +560,19 @@ def apply_merge_action(glossary: dict, action: MergeAction) -> None:
         return
 
     if action.status == 'overwrite' and action.existing_section:
-        _remove_from_section(glossary, action.existing_section, action.source)
+        old_source = action.existing_source or action.source
+        _remove_from_section(glossary, action.existing_section, old_source)
+        overrides = glossary.get('case_sensitive')
+        if old_source != action.source and isinstance(overrides, dict) and old_source in overrides:
+            overrides.setdefault(action.source, overrides[old_source])
+            if not any(old_source in (glossary.get(section) or ()) for section in (
+                GLOSSARY_SECTION_NORMALIZE, GLOSSARY_SECTION_PRESERVE, GLOSSARY_SECTION_NON_TRANSLATABLE,
+            )):
+                del overrides[old_source]
 
     if action.section == GLOSSARY_SECTION_PRESERVE:
         terms = list(glossary.get(GLOSSARY_SECTION_PRESERVE) or [])
-        if not any(_match_key(term) == _match_key(action.source) for term in terms):
+        if action.source not in terms:
             terms.append(action.source)
         glossary[GLOSSARY_SECTION_PRESERVE] = terms
         return

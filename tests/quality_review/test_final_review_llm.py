@@ -70,6 +70,24 @@ def _unit(
 
 
 class PromptAndRequestTests(unittest.TestCase):
+    def test_glossary_matches_whole_vocabulary_before_capping_unit_hits(self):
+        import gemini_translate_batch as batch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            glossary = Path(tmp) / "glossary.json"
+            glossary.write_text(json.dumps({
+                "normalize_map": {"Gate": "门", **{f"Filler {i}": str(i) for i in range(205)}},
+                "preserve_terms": ["North Gate"],
+            }), encoding="utf-8")
+            terms = batch._load_final_review_glossary_terms(glossary)
+            unit = _unit(items=[{"id": "gate", "source": "North Gate", "current_translation": "North Gate"}])
+            prompt = frl.format_shared_review_context(unit, {"glossary_terms": terms})
+            self.assertIn("Keep unchanged: North Gate", prompt)
+            self.assertNotIn("Gate -> 门", prompt)
+            many_hits = {"items": [{"source": f"Filler {i}"} for i in range(45)]}
+            self.assertEqual(len(frl.glossary_hits_for_unit(many_hits, terms)),
+                             frl.PROMPT_CONTEXT_GLOSSARY_HITS_LIMIT)
+
     def test_batch_request_key_is_unit_id(self):
         unit = _unit("fr-abc")
         row = frl.build_batch_request(unit, model="gemini-test")

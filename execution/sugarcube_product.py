@@ -12,7 +12,7 @@ from engine_adapters.coverage import (
     load_review_record, validate_review_record,
 )
 from engine_adapters.project_config import SugarCubeProjectConfig, read_sugarcube_project_config
-from engine_adapters.sugarcube_markup import placeholder_spans
+from engine_adapters.sugarcube_markup import quality_placeholder_spans
 from engine_adapters.sugarcube_resources import relative_resource_kinds
 from execution.sugarcube_sync import SugarCubeSync
 from execution.sync_run_contracts import RunStatus, payload_sha256
@@ -130,7 +130,8 @@ def _evaluate(store, snapshot, *, quality_policy, glossary_file):
             "line": row.occurrence.unit.line,
             "source": row.occurrence.unit.text,
             "translation": row.translated_text,
-            "translation_placeholder_spans": placeholder_spans(row.translated_text),
+            "source_placeholder_spans": quality_placeholder_spans(row.occurrence.unit.text),
+            "translation_placeholder_spans": quality_placeholder_spans(row.translated_text),
         }
         for row in validated
     ]

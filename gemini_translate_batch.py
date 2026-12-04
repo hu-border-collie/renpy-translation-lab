@@ -7072,8 +7072,8 @@ def _pending_file_rows_for_final_review(file_jobs):
     return rows
 
 
-def _load_final_review_glossary_terms(glossary_path, limit=200):
-    """Lightweight glossary term list for final-review prompt injection."""
+def _load_final_review_glossary_terms(glossary_path, limit=None):
+    """Load glossary rules before the review prompt selects its per-unit hits."""
     path = str(glossary_path or '').strip()
     if not path or not os.path.isfile(path):
         return []
@@ -7098,7 +7098,7 @@ def _load_final_review_glossary_terms(glossary_path, limit=200):
                 continue
             pairs.append({'source': key, 'target': str(target or key).strip() or key, **case_fields(key)})
             seen.add(key)
-            if len(pairs) >= limit:
+            if limit is not None and len(pairs) >= limit:
                 return pairs
     for field, kind in (('preserve_terms', 'preserve'), ('non_translatable_exact', 'non_translatable')):
         for term in data.get(field) or []:
@@ -7107,7 +7107,7 @@ def _load_final_review_glossary_terms(glossary_path, limit=200):
                 continue
             pairs.append({'source': key, 'target': key, 'kind': kind, **case_fields(key)})
             seen.add(key)
-            if len(pairs) >= limit:
+            if limit is not None and len(pairs) >= limit:
                 return pairs
     return pairs
 

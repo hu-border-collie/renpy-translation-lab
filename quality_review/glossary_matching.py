@@ -75,6 +75,15 @@ def matches_whole_term(text, term):
     return bool(text and term.source and _pattern(term.source, term.exact_case).fullmatch(text))
 
 
+def match_whole_text(text, terms):
+    """Pick the winning rule for a whole line, using the same spelling priority."""
+    return min(
+        (term for term in terms if len(term.source) == len(text) and matches_whole_term(text, term)),
+        key=lambda term: (term.source != text, term.source),
+        default=None,
+    )
+
+
 def matched_spans(text, terms):
     """Return non-overlapping spans, preferring length, exact case, then key spelling."""
     candidates = []

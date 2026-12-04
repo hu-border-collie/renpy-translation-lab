@@ -24,6 +24,49 @@ FIXTURE = Path(__file__).resolve().parents[1] / 'fixtures' / 'sugarcube_2373' / 
 
 
 class SugarCubeProductTests(unittest.TestCase):
+    def test_cli_glossary_overwrite_previews_and_updates_only_the_exact_variant(self):
+        glossary_path = self.root / 'glossary.json'
+        candidates = self.root / 'candidates.jsonl'
+        rows = [
+            {'source': 'credits', 'suggested_target': '点数', 'decision': 'translate'},
+            {'source': 'New Term', 'suggested_target': '新词', 'decision': 'translate'},
+        ]
+        candidates.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        args = ('merge-keywords-to-glossary', str(candidates), '--yes', '--overwrite')
+        for overrides in ({}, {'Credits': True, 'credits': False}):
+            with self.subTest(overrides=overrides):
+                data = {'normalize_map': {'Credits': '鸣谢', 'credits': '积分'}}
+                if overrides:
+                    data['case_sensitive'] = overrides
+                before = json.dumps(data, ensure_ascii=False)
+                glossary_path.write_text(before, encoding='utf-8')
+                preview = StringIO()
+                with redirect_stdout(preview), redirect_stderr(StringIO()):
+                    self.assertEqual(batch.main([*args, '--dry-run']), 0)
+                self.assertIn('credits "积分" -> "点数"', preview.getvalue())
+                self.assertEqual(glossary_path.read_text(encoding='utf-8'), before)
+                _, merged = self.cli(*args)
+                self.assertTrue(merged['ok'], merged)
+                saved = json.loads(glossary_path.read_text(encoding='utf-8'))
+                self.assertEqual(saved['normalize_map'], {'Credits': '鸣谢', 'credits': '点数', 'New Term': '新词'})
+                self.assertEqual(saved.get('case_sensitive'), overrides or None)
+        self.model.assert_not_called()
+
+    def test_cli_merge_can_add_a_variant_of_an_explicit_case_sensitive_entry(self):
+        glossary_path = self.root / 'glossary.json'
+        glossary = {'normalize_map': {'Credits': '鸣谢'}, 'case_sensitive': {'Credits': True}}
+        glossary_path.write_text(json.dumps(glossary), encoding='utf-8')
+        candidates = self.root / 'candidates.jsonl'
+        candidates.write_text(json.dumps({
+            'source': 'credits', 'suggested_target': '积分', 'decision': 'translate',
+        }) + '\n', encoding='utf-8')
+        _, merged = self.cli('merge-keywords-to-glossary', str(candidates), '--yes', '--overwrite')
+        self.assertTrue(merged['ok'], merged)
+        saved = json.loads(glossary_path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['normalize_map'], {'Credits': '鸣谢', 'credits': '积分'})
+        self.assertEqual(saved['case_sensitive'], {'Credits': True})
+        self.model.assert_not_called()
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
