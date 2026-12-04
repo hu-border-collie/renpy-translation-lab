@@ -330,18 +330,54 @@ _MV_SUPPORTED_OPERATIONS = frozenset({
     'usage-report', 'usage-import',
 })
 
+SUGARCUBE_BATCH_MANIFEST_KIND = 'sugarcube_gemini_batch_offline'
+SUGARCUBE_BATCH_RECOVERY_OPERATIONS = frozenset({
+    'sugarcube-batch-collect', 'sugarcube-batch-retry', 'sugarcube-batch-sync',
+})
+_SUGARCUBE_BATCH_SHARED_OPERATIONS = frozenset({'submit', 'recover-submit', 'status', 'download'})
+_SUGARCUBE_ONLY_MANIFEST_OPERATIONS = SUGARCUBE_BATCH_RECOVERY_OPERATIONS | {'sugarcube-batch-verify'}
+_SUGARCUBE_ONLY_BATCH_OPERATIONS = _SUGARCUBE_ONLY_MANIFEST_OPERATIONS | {'sugarcube-batch-build'}
+_SUGARCUBE_BATCH_MANIFEST_REQUIRED = _SUGARCUBE_BATCH_SHARED_OPERATIONS | _SUGARCUBE_ONLY_MANIFEST_OPERATIONS
+SUGARCUBE_BATCH_MANIFEST_OPERATIONS = _SUGARCUBE_BATCH_MANIFEST_REQUIRED | {'check', 'apply'}
+
 _SUGARCUBE_SUPPORTED_OPERATIONS = frozenset({
     'doctor', 'translate-preflight', 'coverage-status', 'coverage-review-import',
     'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-derive',
     'check', 'apply', 'usage-report', 'usage-import',
-    'sugarcube-batch-build', 'sugarcube-batch-verify',
+    'sugarcube-batch-build', *_SUGARCUBE_BATCH_MANIFEST_REQUIRED,
     'sugarcube-keywords', 'merge-keywords-to-glossary',
     'sugarcube-macro-draft', 'sugarcube-macro-preview', 'sugarcube-macro-publish',
 })
 
 
-def engine_supports_operation(engine: str, operation: str) -> bool:
-    """Report route availability without checking project material or readiness."""
+def sugarcube_batch_manifest_path(target: str | Path) -> Path | None:
+    """Recognize an explicit Batch package by kind; verification belongs to the lifecycle commands."""
+    if not target:
+        return None
+    try:
+        path = Path(target).expanduser().resolve()
+        if path.is_dir():
+            path /= 'manifest.json'
+        manifest = _load_json(path)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return path if isinstance(manifest, dict) and manifest.get('kind') == SUGARCUBE_BATCH_MANIFEST_KIND else None
+
+
+def engine_supports_operation(engine: str, operation: str, *, manifest_kind: str | None = None) -> bool:
+    """List operations for an engine, or check a target when a kind is supplied.
+
+    An empty kind means no Batch manifest, which still permits a durable run target.
+    """
+    if manifest_kind == SUGARCUBE_BATCH_MANIFEST_KIND:
+        return engine == 'sugarcube' and operation in SUGARCUBE_BATCH_MANIFEST_OPERATIONS
+    if engine != 'sugarcube' and operation in _SUGARCUBE_ONLY_BATCH_OPERATIONS:
+        return False
+    if engine == 'sugarcube' and manifest_kind is not None:
+        if operation in _SUGARCUBE_BATCH_MANIFEST_REQUIRED:
+            return False
+        if manifest_kind and operation in SUGARCUBE_BATCH_MANIFEST_OPERATIONS:
+            return False
     return (
         engine == 'renpy'
         or (engine == 'rpgmaker_mv' and operation in _MV_SUPPORTED_OPERATIONS)
@@ -351,9 +387,9 @@ def engine_supports_operation(engine: str, operation: str) -> bool:
 
 def require_engine_operation(
     config: Mapping[str, Any], operation: str, *, config_file: str | Path | None = None,
-    game_root: str | Path | None = None,
+    game_root: str | Path | None = None, manifest_kind: str = '',
 ) -> None:
-    """Reject mismatched materials and unsupported MV routes before execution.
+    """Reject mismatched materials, artifact kinds and unsupported routes before execution.
 
     Only project-material routes need this check. Doctor, job queries and
     independent package/index operations remain available without interpreting
@@ -373,9 +409,16 @@ def require_engine_operation(
         if issue is not None:
             raise ProjectEngineMismatchError(issue)
     engine = project_engine(config)
-    if not engine_supports_operation(engine, operation):
+    if not engine_supports_operation(engine, operation, manifest_kind=manifest_kind):
+        if engine != 'sugarcube':
+            if manifest_kind == SUGARCUBE_BATCH_MANIFEST_KIND:
+                raise ValueError('Open the SugarCube project that owns this Batch manifest.')
+            if operation in _SUGARCUBE_ONLY_BATCH_OPERATIONS:
+                raise ValueError('Select a SugarCube project to use SugarCube Batch commands.')
         if engine == 'sugarcube':
-            raise ValueError(f"SugarCube does not support {operation}; use durable Sync (check -> apply).")
+            if operation in _SUGARCUBE_BATCH_MANIFEST_REQUIRED:
+                raise ValueError(f'{operation} requires an explicit SugarCube Batch manifest.')
+            raise ValueError(f'SugarCube does not support {operation}; use durable Sync or sugarcube-batch-build.')
         raise ValueError(f"RPG Maker MV narrative mode does not support {operation}; use translation Batch or durable Sync (check -> apply).")
     if engine == 'rpgmaker_mv' and config_file is not None and operation in {
         'build', 'submit', 'sync-start', 'sync-resume', 'sync-derive', 'sync-keywords', 'bootstrap-rag', 'bootstrap-source-index',

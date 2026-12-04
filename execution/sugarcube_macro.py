@@ -20,7 +20,7 @@ from foundation.config_store import read_json_object
 from quality_review import keyword_glossary_merge, translation_plan
 
 
-_DEFAULT_DRAFT = 'translation_context/sugarcube_macro_setting.draft.md'
+DEFAULT_MACRO_DRAFT_PATH = 'translation_context/sugarcube_macro_setting.draft.md'
 _PUBLISH_TRANSACTION = 'sugarcube_macro_publish'
 _PASSAGE_LIMIT = 3
 _SENTENCE = re.compile(r'(?<=[.!?。！？])\s+')
@@ -61,7 +61,7 @@ def macro_workspace(config, config_file, draft_path=None):
     if not isinstance(configured, str) or not configured.strip():
         configured = runtime.DEFAULT_SYNC_MACRO_SETTING_FILE
     target = Path(runtime.resolve_sync_macro_setting_path(root, configured))
-    draft = Path(runtime.resolve_sync_macro_setting_path(root, draft_path or _DEFAULT_DRAFT))
+    draft = Path(runtime.resolve_sync_macro_setting_path(root, draft_path or DEFAULT_MACRO_DRAFT_PATH))
     glossary = Path(keyword_glossary_merge.resolve_glossary_path_from_config(config, game_root=str(root))).resolve()
     reserved = {Path(config_file).resolve(), settings.source_html, settings.output_html,
                 Path(default_coverage_review_path(root)).resolve(), glossary, root}

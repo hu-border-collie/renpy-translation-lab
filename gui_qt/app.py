@@ -476,6 +476,7 @@ from .user_copy import (
     DURABLE_SYNC_RUN_COPY,
     DIAGNOSTICS_LOG_COPY,
     SUGARCUBE_BATCH_COPY,
+    SUGARCUBE_PROJECT_COPY,
     TRANSLATION_PREFLIGHT_COPY,
     TRANSLATION_TARGET_COPY,
     LITELLM_CACHE_COPY,
@@ -806,6 +807,7 @@ class MainWindow(QMainWindow):
         self._sugarcube_keyword_output_lines: list[str] = []
         self._sugarcube_batch_manifest = ""
         self._sugarcube_batch_identity: tuple | None = None
+        self._sugarcube_macro_draft_path = ''
         self._pending_translation_start: dict[str, object] | None = None
         self._readiness_doctor_summary = idle_summary()
         self._readiness_doctor_identity = None
@@ -3204,25 +3206,37 @@ class MainWindow(QMainWindow):
         if name == "project_analysis_generate":
             self._start_project_analysis_workflow(build=False, generate=True, offer_keywords=False)
 
-    def _open_sugarcube_macro_draft(self, *, generate=True) -> None:
+    def _open_sugarcube_macro_draft(self, *, generate=True, draft_path='') -> None:
         if self._active_project_engine() != 'sugarcube':
             return
         from engine_adapters.project_config import read_project_configuration
-        from execution.sugarcube_macro import macro_workspace
-        from gui_qt.dialogs.sugarcube_macro_dialog import SugarCubeMacroDialog
+        from execution.sugarcube_macro import DEFAULT_MACRO_DRAFT_PATH, macro_workspace
+        from gui_qt.dialogs.sugarcube_macro_dialog import SugarCubeMacroDialog, SugarCubeMacroOptionsDialog
 
         config_file = self.state.config_path
 
         def load_workspace():
-            return macro_workspace(read_project_configuration(config_file), config_file)
+            return macro_workspace(read_project_configuration(config_file), config_file, draft_path)
 
         try:
-            if generate and not load_workspace().draft.is_file():
-                self._run_project_analysis_command('sugarcube_macro_draft',
-                                                   ['sugarcube-macro-draft', '--non-interactive'],
-                                                   SUGARCUBE_MACRO_COPY['entry'])
-            else:
-                SugarCubeMacroDialog(load_workspace, parent=self).exec()
+            if generate:
+                options = SugarCubeMacroOptionsDialog(DEFAULT_MACRO_DRAFT_PATH, parent=self)
+                if options.exec() != QDialog.DialogCode.Accepted:
+                    return
+                draft_path, passages = options.selections()
+                workspace = load_workspace()
+                if not workspace.draft.is_file():
+                    args = ['sugarcube-macro-draft', '--non-interactive']
+                    if draft_path:
+                        args.extend(['--draft', str(workspace.draft)])
+                    for passage in passages:
+                        args.extend(['--passage', passage])
+                    self._sugarcube_macro_draft_path = str(workspace.draft)
+                    self._run_project_analysis_command('sugarcube_macro_draft', args, SUGARCUBE_MACRO_COPY['entry'])
+                    return
+                if passages:
+                    raise ValueError(SUGARCUBE_MACRO_COPY['existing_draft'])
+            SugarCubeMacroDialog(load_workspace, parent=self).exec()
         except (OSError, ValueError) as exc:
             message_box_warning(self, SUGARCUBE_MACRO_COPY['title'], str(exc))
 
@@ -8777,8 +8791,7 @@ class MainWindow(QMainWindow):
         """Whether 「继续」 can load a resumable task for the current mode (P3 / #166)."""
         spec = work_mode_spec(self._current_work_mode())
         if not self._engine_allows_work_mode(spec.mode):
-            from gui_qt.user_copy import MV_PROJECT_COPY
-            return False, MV_PROJECT_COPY['unsupported']
+            return False, self._engine_work_mode_hint(spec.mode)
         if not spec.implemented or not spec.supports_resume:
             return False, "当前模式不支持继续任务。"
         if self.kill_btn.isEnabled() or bool(getattr(self, "_task_running", False)):
@@ -8862,7 +8875,9 @@ class MainWindow(QMainWindow):
                     getattr(page, "set_project_ready", None)
                 ):
                     continue
-                if attr == "batch_translation_page" and not gate_ready:
+                if attr == "batch_translation_page" and self._active_project_engine() == 'sugarcube':
+                    page.set_project_ready(bool(self.state.get_game_root()))
+                elif attr == "batch_translation_page" and not gate_ready:
                     # Batch results live in the shared status card; keep the
                     # page visible when a real result exists (#298 review).
                     raw = self.workflow_status_label.property("status")
@@ -9007,7 +9022,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _engine_allows_work_mode(self, mode) -> bool:
-        """Mirror the CLI engine route boundary without implementing semantics."""
+        """Gate generic workflows; SugarCube Batch uses its manifest-based actions."""
         config = getattr(self, '_context_library_config_snapshot', None)
         config = config if isinstance(config, dict) else {}
         try:
@@ -9028,6 +9043,13 @@ class MainWindow(QMainWindow):
                 WorkMode.BOOTSTRAP_RAG, WorkMode.BOOTSTRAP_SOURCE_INDEX}
         except (OSError, ValueError, TypeError):
             return False
+
+    def _engine_work_mode_hint(self, mode) -> str:
+        if self._active_project_engine() == 'sugarcube':
+            return (SUGARCUBE_BATCH_COPY['work_mode'] if mode == WorkMode.BATCH_TRANSLATION
+                    else SUGARCUBE_PROJECT_COPY['unsupported_work_mode'])
+        from gui_qt.user_copy import MV_PROJECT_COPY
+        return MV_PROJECT_COPY['unsupported']
 
     def _mv_project_setup_available(self) -> bool:
         """Offer MV preparation for detected materials, including old explicit defaults."""
@@ -9123,6 +9145,13 @@ class MainWindow(QMainWindow):
             if running
             else (self.kill_btn.text() if hasattr(self, "kill_btn") else "停止")
         )
+        if self._active_project_engine() == 'sugarcube':
+            available = bool(self.state.get_game_root()) and not running
+            return BatchActionState(running=running, controls={
+                'start': (True, available, TRANSLATION_PREFLIGHT_COPY['sugarcube_batch_title']),
+                'resume': (True, available, SUGARCUBE_BATCH_COPY['title']),
+                'stop': (True, self.kill_btn.isEnabled(), stop_label),
+            })
         return BatchActionState(
             running=running,
             controls={
@@ -10045,8 +10074,7 @@ class MainWindow(QMainWindow):
             hint = spec.not_implemented_message
         self.work_mode_hint_label.setText(hint)
         if not self._engine_allows_work_mode(spec.mode):
-            from gui_qt.user_copy import MV_PROJECT_COPY
-            self.work_mode_hint_label.setText(MV_PROJECT_COPY['unsupported'])
+            self.work_mode_hint_label.setText(self._engine_work_mode_hint(spec.mode))
         self._refresh_active_workbench_page(spec)
 
         # Prefer session-bound writeback path when restoring a page.
@@ -12699,14 +12727,15 @@ class MainWindow(QMainWindow):
 
     def _on_start_translation(self):
         spec = work_mode_spec(self._current_work_mode())
-        if self._active_project_engine() == 'sugarcube' and spec.mode in {
-            WorkMode.KEYWORD_EXTRACTION, WorkMode.SYNC_KEYWORD_EXTRACTION,
-        }:
-            self._start_sugarcube_keyword_screen()
-            return
+        if self._active_project_engine() == 'sugarcube':
+            if spec.mode == WorkMode.BATCH_TRANSLATION:
+                self._start_sugarcube_batch_preflight()
+                return
+            if spec.mode in {WorkMode.KEYWORD_EXTRACTION, WorkMode.SYNC_KEYWORD_EXTRACTION}:
+                self._start_sugarcube_keyword_screen()
+                return
         if not self._engine_allows_work_mode(spec.mode):
-            from gui_qt.user_copy import MV_PROJECT_COPY
-            message_box_information(self, '执行方式不可用', MV_PROJECT_COPY['unsupported'])
+            message_box_information(self, '执行方式不可用', self._engine_work_mode_hint(spec.mode))
             return
         if not spec.implemented:
             message_box_information(self, "功能开发中", spec.not_implemented_message)
@@ -12869,22 +12898,57 @@ class MainWindow(QMainWindow):
             message = (envelope.get('error') or {}).get('message') or copy['sugarcube_failed']
         message_box_information(self, copy['sugarcube_start'], message)
 
+    def _select_sugarcube_batch_profile(self) -> str | None:
+        from providers.model_routing_reader import profile_strategy_choices
+
+        copy = SUGARCUBE_BATCH_COPY
+        try:
+            config = self.state.load_translator_config()
+            if 'model_routing' not in config:
+                return ''
+            entries = [row for row in profile_strategy_choices(config)['profiles']
+                       if 'gemini_batch' in row['strategies']]
+        except (OSError, ValueError, TypeError) as exc:
+            message_box_warning(self, copy['profile_title'], str(exc))
+            return None
+        if not entries:
+            message_box_information(self, copy['profile_title'], copy['profile_unavailable'])
+            return None
+        choices = {copy['profile_configured']: ''}
+        choices.update({f"{row['label']} · {row['model']} [{row['id']}]": row['id'] for row in entries})
+        preferred = self._selected_translation_profile_id()
+        current = next((index for index, profile in enumerate(choices.values()) if profile == preferred), 0)
+        label, chosen = QInputDialog.getItem(self, copy['profile_title'], copy['profile_label'],
+                                            list(choices), current, editable=False)
+        return choices[label] if chosen else None
+
     def _start_sugarcube_batch_preflight(self):
         """Show a read-only estimate without creating a translation workflow."""
         if self._active_project_engine() != "sugarcube" or self._task_running:
             return
+        profile = self._select_sugarcube_batch_profile()
+        if profile is None:
+            return
+        args = ["translate-preflight", "--strategy", "gemini_batch"]
+        if profile:
+            args.extend(['--profile', profile])
         self._pending_translation_start = {
             "offline_batch": True, "readiness_identity": self._readiness_task_identity(),
         }
         self._translate_preflight_output_lines = []
         if not self._start_cli_command(
             "translate_preflight", self.state.get_batch_script_path(),
-            ["translate-preflight", "--strategy", "gemini_batch", "--output", "json", "--non-interactive"],
+            [*args, "--output", "json", "--non-interactive"],
         ):
             self._pending_translation_start = None
 
     def _start_sugarcube_batch_operation(self):
-        if self._active_project_engine() != "sugarcube" or self._task_running:
+        from engine_adapters.project_config import (
+            SUGARCUBE_BATCH_MANIFEST_KIND, engine_supports_operation, sugarcube_batch_manifest_path,
+        )
+
+        engine = self._active_project_engine()
+        if engine != "sugarcube" or self._task_running:
             return
         copy = SUGARCUBE_BATCH_COPY
         choices = {label: (command, flags) for label, command, flags in copy["actions"]}
@@ -12900,22 +12964,24 @@ class MainWindow(QMainWindow):
             target, accepted = QInputDialog.getText(self, copy["title"], copy["create_directory"])
             if not accepted or not target.strip():
                 return
+            profile = self._select_sugarcube_batch_profile()
+            if profile is None:
+                return
             args = [command, "--output-dir", target.strip()]
+            if profile:
+                args.extend(['--profile', profile])
         else:
             target, _ = QFileDialog.getOpenFileName(
                 self, copy["manifest"], self._sugarcube_batch_manifest, "manifest.json (manifest.json)",
             )
             if not target:
                 return
-            try:
-                manifest = json.loads(Path(target).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                manifest = None
-            if not isinstance(manifest, dict) or manifest.get("kind") != "sugarcube_gemini_batch_offline":
+            path = sugarcube_batch_manifest_path(target)
+            if path is None or not engine_supports_operation(engine, command, manifest_kind=SUGARCUBE_BATCH_MANIFEST_KIND):
                 message_box_information(self, copy["title"], copy["invalid_manifest"])
                 return
-            self._sugarcube_batch_manifest = target
-            args = [command, target, *flags]
+            self._sugarcube_batch_manifest = str(path)
+            args = [command, str(path), *flags]
         part = 0
         if command in {"submit", "recover-submit", "download"} or (command == "status" and not flags):
             part, chosen = QInputDialog.getInt(self, copy["title"], copy["part"], 1, 1, 2147483647)
@@ -12986,8 +13052,28 @@ class MainWindow(QMainWindow):
             lines.append(copy["created"].format(**result))
         self._active_command = ""
         self._set_task_running(False)
-        message_box_information(self, copy["title"], "\n".join(lines) or
-                                (envelope.get("error") or {}).get("message") or copy["failure"])
+        message = "\n".join(lines) or (envelope.get("error") or {}).get("message") or copy["failure"]
+        preview = result.get('preview_html')
+        digest = (result.get('binding') or {}).get('preview_sha256')
+        if envelope.get('ok') and envelope.get('command') == 'check' and result.get('check') and preview and digest:
+            if message_box_question(self, copy['title'], message, yes_text=copy['open_preview'],
+                                    no_text='关闭', default='no') == 'yes':
+                self._open_sugarcube_batch_preview(preview, digest)
+        else:
+            message_box_information(self, copy['title'], message)
+
+    def _open_sugarcube_batch_preview(self, filename: str, digest: str) -> None:
+        from foundation.atomic_io import file_sha256
+
+        path = Path(filename)
+        try:
+            if (path.is_absolute() and path.suffix.casefold() == '.html' and path.is_file()
+                    and file_sha256(path) == digest):
+                if QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                    return
+        except OSError:
+            pass
+        message_box_warning(self, SUGARCUBE_BATCH_COPY['title'], SUGARCUBE_BATCH_COPY['preview_unavailable'])
 
     def _start_translation_workflow_now(self, *, expected_identity: tuple | None = None) -> None:
         """Create and run the pending translation workflow after preflight."""
@@ -13306,6 +13392,9 @@ class MainWindow(QMainWindow):
         if not self._confirm_unsaved_config_before_workflow():
             return
         spec = work_mode_spec(self._current_work_mode())
+        if spec.mode == WorkMode.BATCH_TRANSLATION and self._active_project_engine() == 'sugarcube':
+            self._start_sugarcube_batch_operation()
+            return
         if not spec.implemented or not spec.supports_resume:
             message_box_information(self, "功能开发中", spec.not_implemented_message)
             return
@@ -15480,7 +15569,9 @@ class MainWindow(QMainWindow):
         if completed:
             lines.append(overview.counts)
         lines.append(preflight_line(status, getattr(self, "_readiness_preflight_payload", None)))
-        if not self._engine_allows_work_mode(self._current_work_mode()):
+        if self._current_work_mode() == WorkMode.BATCH_TRANSLATION and self._active_project_engine() == 'sugarcube':
+            lines.append(SUGARCUBE_BATCH_COPY['work_mode'])
+        elif not self._engine_allows_work_mode(self._current_work_mode()):
             lines.append(READINESS_COPY["project_unavailable"])
         elif not self._translation_target_is_runnable():
             lines.append(READINESS_COPY["unsupported"])
@@ -15621,10 +15712,11 @@ class MainWindow(QMainWindow):
             self._finish_sugarcube_keyword_screen()
             return
         if self._active_command == 'sugarcube_macro_draft':
+            draft_path, self._sugarcube_macro_draft_path = self._sugarcube_macro_draft_path, ''
             self._active_command = ''
             self._set_task_running(False)
             if exit_code == 0:
-                self._open_sugarcube_macro_draft(generate=False)
+                self._open_sugarcube_macro_draft(generate=False, draft_path=draft_path)
             else:
                 message_box_warning(self, SUGARCUBE_MACRO_COPY['title'], SUGARCUBE_MACRO_COPY['generate_failed'])
             return

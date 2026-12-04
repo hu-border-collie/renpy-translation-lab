@@ -1,12 +1,42 @@
 """Editable draft, live budgeting and review-confirmed publication."""
 
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+    QPushButton, QTabWidget, QVBoxLayout,
+)
 
 from execution.sugarcube_macro import preview_macro_draft, publish_macro_draft, review_macro_text, save_macro_draft
 from foundation.atomic_io import AtomicWriteTransactionError
 from gui_qt.dialogs.project_analysis_review_dialog import UnifiedDiffHighlighter
 from gui_qt.user_copy import SUGARCUBE_MACRO_COPY as COPY
 from gui_qt.widgets.widget_helpers import message_box_information, message_box_question, message_box_warning
+
+
+class SugarCubeMacroOptionsDialog(QDialog):
+    """Choose an optional project-local draft and up to three passage identifiers."""
+
+    def __init__(self, default_draft, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(COPY['options_title'])
+        layout = QFormLayout(self)
+        self.draft = QLineEdit()
+        self.draft.setPlaceholderText(str(default_draft))
+        layout.addRow(COPY['draft_path'], self.draft)
+        self.passage_fields = [QLineEdit() for _ in range(3)]
+        for number, field in enumerate(self.passage_fields, 1):
+            layout.addRow(COPY['passage'].format(number=number), field)
+        hint = QLabel(COPY['sample_hint'])
+        hint.setWordWrap(True)
+        layout.addRow(hint)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(COPY['options_open'])
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def selections(self):
+        return self.draft.text().strip(), tuple(line for field in self.passage_fields if (line := field.text().strip()))
 
 
 class SugarCubeMacroDialog(QDialog):

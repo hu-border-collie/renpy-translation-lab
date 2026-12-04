@@ -319,6 +319,21 @@ python gemini_translate_batch.py schema status
 版本资产/复用命令以及 revision / keyword / final-review 工作流命令（完整清单以
 `capabilities` 的 `machine_output` 标记为准）；其他子命令以各自 `--help` 和落盘产物为准。
 
+## SugarCube 单文件 HTML
+
+在配置中选 `engine: "sugarcube"`，将 `game_root` 指向独立工作目录，并设置项目内的 `sugarcube.source_html` 和独立的 `sugarcube.output_html`。当前支持 Twine 2 导出的 SugarCube **2.37.3** 单文件 HTML，覆盖静态正文、受支持的选项和分支。会随搬移失效的相对资源会阻断写回。先运行 `doctor`，用 `coverage-status --export-dir <DIR>` 导出覆盖材料，审阅后用 `coverage-review-import --file <REVIEW_JSON>` 导入。
+
+耐久 Sync 使用 `translate-preflight --strategy sync`、`sync-start`、`check <RUN>` 和 `apply <RUN>`。Gemini Batch 使用显式的 SugarCube 清单和分包编号。
+
+```powershell
+python gemini_translate_batch.py translate-preflight --strategy gemini_batch --profile <GEMINI_PROFILE_ID> --output json
+python gemini_translate_batch.py sugarcube-batch-build --output-dir <NEW_DIR> --profile <GEMINI_PROFILE_ID>
+python gemini_translate_batch.py submit <MANIFEST> --part 1
+python gemini_translate_batch.py status <MANIFEST> --local
+```
+
+预检与封包在本地完成，省略 `--profile` 会使用项目的 Batch 路由。`submit` 会上传并创建远端任务。逐包回收并补齐父任务后，对同一父清单运行 `check`，打开返回的绑定 HTML 预览，再在门禁为 `allow` 时执行 `apply`。缺口补译、回执恢复及路径约束见 [SugarCube 工作流](sync_workflow.md#sugarcube-单文件-html)。术语预筛和宏草拟可分别从 `sugarcube-keywords` 和 `sugarcube-macro-draft` 离线开始。
+
 ## 1. 安装核心依赖
 
 ```powershell

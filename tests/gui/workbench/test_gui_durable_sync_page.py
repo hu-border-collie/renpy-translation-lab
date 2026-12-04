@@ -398,12 +398,79 @@ class DurableSyncAppWiringTests(unittest.TestCase):
     def test_sugarcube_batch_button_starts_only_offline_preflight(self) -> None:
         with (
             mock.patch.object(self.window, "_active_project_engine", return_value="sugarcube"),
+            mock.patch.object(self.window, "_select_sugarcube_batch_profile", return_value='gemini-batch'),
             mock.patch.object(self.window, "_start_cli_command", return_value=True) as start,
         ):
             self.window._start_sugarcube_batch_preflight()
         self.assertTrue(self.window._pending_translation_start["offline_batch"])
         self.assertEqual(start.call_args.args[0], "translate_preflight")
-        self.assertEqual(start.call_args.args[2][:3], ["translate-preflight", "--strategy", "gemini_batch"])
+        self.assertEqual(start.call_args.args[2], ['translate-preflight', '--strategy', 'gemini_batch',
+                                                  '--profile', 'gemini-batch', '--output', 'json', '--non-interactive'])
+
+    def test_sugarcube_batch_page_routes_to_its_preflight_and_manifest_actions(self) -> None:
+        with (
+            mock.patch.object(self.window, '_active_project_engine', return_value='sugarcube'),
+            mock.patch.object(self.window, '_confirm_unsaved_config_before_workflow', return_value=True),
+            mock.patch.object(self.window, '_start_sugarcube_batch_preflight') as preflight,
+            mock.patch.object(self.window, '_start_sugarcube_batch_operation') as operations,
+        ):
+            self.window._set_work_mode(WorkMode.BATCH_TRANSLATION, refresh_manifest_writeback=False)
+            state = self.window._batch_translation_action_state(running=False)
+            self.assertIn('离线预检', state.controls['start'][2])
+            self.assertIn('分包管理', state.controls['resume'][2])
+            self.assertNotIn('probe', state.controls)
+            self.assertIn('SugarCube Batch', self.window._engine_work_mode_hint(WorkMode.BATCH_TRANSLATION))
+            self.window._on_batch_translation_page_action('start')
+            self.window._on_batch_translation_page_action('resume')
+        preflight.assert_called_once_with()
+        operations.assert_called_once_with()
+
+    def test_sugarcube_batch_build_selects_only_batch_capable_profiles(self) -> None:
+        with (
+            mock.patch.object(self.window, '_active_project_engine', return_value='sugarcube'),
+            mock.patch.object(self.window.state, 'load_translator_config', return_value={'model_routing': {}}),
+            mock.patch('providers.model_routing_reader.profile_strategy_choices', return_value={'profiles': [
+                {'id': 'sync-only', 'label': 'Sync', 'model': 'other', 'strategies': ('sync',)},
+                {'id': 'sc-batch', 'label': 'Batch', 'model': 'gemini-flash', 'strategies': ('sync', 'gemini_batch')},
+            ]}),
+            mock.patch('gui_qt.app.QInputDialog.getText', return_value=('new-package', True)),
+            mock.patch('gui_qt.app.QInputDialog.getItem', side_effect=[
+                ('创建本地分包', True), ('Batch · gemini-flash [sc-batch]', True),
+            ]) as choose,
+            mock.patch.object(self.window, '_start_cli_command', return_value=True) as start,
+        ):
+            self.window._start_sugarcube_batch_operation()
+        self.assertEqual(choose.call_args.args[3], ['使用项目的 Batch 路由', 'Batch · gemini-flash [sc-batch]'])
+        self.assertEqual(start.call_args.args[2], ['sugarcube-batch-build', '--output-dir', 'new-package',
+                                                  '--profile', 'sc-batch', '--output', 'json', '--non-interactive'])
+
+    def test_sugarcube_batch_check_opens_only_the_bound_html(self) -> None:
+        from hashlib import sha256
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            preview = (Path(tmp) / 'preview.html').resolve()
+            html = b'<html><body>checked</body></html>'
+            preview.write_bytes(html)
+            envelope = cli_contract.success_envelope('check', status='safe', result={
+                'check': {'writeback_gate': {'decision': 'allow'}}, 'preview_html': str(preview),
+                'binding': {'preview_sha256': sha256(html).hexdigest()},
+            }, artifacts={'preview_html': str(preview)})
+            with (
+                mock.patch('gui_qt.app.message_box_question', return_value='yes') as confirm,
+                mock.patch('gui_qt.app.QDesktopServices.openUrl', return_value=True) as browser,
+                mock.patch('gui_qt.app.message_box_warning') as warning,
+            ):
+                for changed in (False, True):
+                    if changed:
+                        preview.write_bytes(b'Changed after check')
+                    self.window._active_command = 'sugarcube_batch'
+                    self.window._sugarcube_batch_output_lines = [json.dumps(envelope)]
+                    self.window._finish_sugarcube_batch_operation()
+            self.assertEqual(confirm.call_count, 2)
+            browser.assert_called_once()
+            self.assertEqual(Path(browser.call_args.args[0].toLocalFile()), preview)
+            warning.assert_called_once()
 
     def test_sugarcube_batch_operator_dispatches_explicit_part_and_shows_parent_progress(self) -> None:
         from tempfile import TemporaryDirectory
@@ -424,7 +491,7 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                 start.assert_not_called()
                 self.window._start_sugarcube_batch_operation()
                 self.assertEqual(start.call_args.args[0], "sugarcube_batch")
-                self.assertEqual(start.call_args.args[2], ["submit", str(manifest), "--part", "2", "--max-cost", "4.0",
+                self.assertEqual(start.call_args.args[2], ["submit", str(manifest.resolve()), "--part", "2", "--max-cost", "4.0",
                                                            "--output", "json", "--non-interactive"])
 
         self.window._active_command = "sugarcube_batch"
@@ -454,7 +521,7 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                 self.window._start_sugarcube_batch_operation()
                 start.assert_not_called()
                 self.window._start_sugarcube_batch_operation()
-                self.assertEqual(start.call_args.args[2], ["sugarcube-batch-sync", str(manifest),
+                self.assertEqual(start.call_args.args[2], ["sugarcube-batch-sync", str(manifest.resolve()),
                                                             "--output", "json", "--non-interactive"])
             retry_path = str(Path(tmp) / 'retry' / 'manifest.json')
         self.window._active_command = "sugarcube_batch"

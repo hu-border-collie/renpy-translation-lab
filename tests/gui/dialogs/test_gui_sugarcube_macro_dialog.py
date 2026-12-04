@@ -11,10 +11,10 @@ from execution.sugarcube_macro import macro_workspace, save_macro_draft
 from tests.support import gui_test_support
 
 try:
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QDialog
 
     from gui_qt.app import MainWindow
-    from gui_qt.dialogs.sugarcube_macro_dialog import SugarCubeMacroDialog
+    from gui_qt.dialogs.sugarcube_macro_dialog import SugarCubeMacroDialog, SugarCubeMacroOptionsDialog
     from gui_qt.workbench.context_library_page import ContextLibraryPage
     from gui_qt.workbench.page_contract import WorkbenchPageActions
 except ImportError as exc:
@@ -57,14 +57,28 @@ class SugarCubeMacroDialogTests(unittest.TestCase):
 
         window = SimpleNamespace(state=SimpleNamespace(config_path=self.config_file),
                                  _active_project_engine=lambda: 'sugarcube', _run_project_analysis_command=mock.Mock())
-        MainWindow._open_sugarcube_macro_draft(window)
+        options = SugarCubeMacroOptionsDialog(self.workspace.draft)
+        self.addCleanup(options.deleteLater)
+        options.draft.setText(' notes/route-style.draft.md ')
+        options.passage_fields[0].setText(' Canal Crossing ')
+        options.passage_fields[2].setText('12')
+        named_draft = self.workspace.draft.parents[1] / 'notes/route-style.draft.md'
+        with (
+            mock.patch('gui_qt.dialogs.sugarcube_macro_dialog.SugarCubeMacroOptionsDialog', return_value=options),
+            mock.patch.object(options, 'exec', return_value=QDialog.DialogCode.Accepted),
+        ):
+            MainWindow._open_sugarcube_macro_draft(window)
         self.assertEqual(window._run_project_analysis_command.call_args.args[:2], (
-            'sugarcube_macro_draft', ['sugarcube-macro-draft', '--non-interactive'],
+            'sugarcube_macro_draft', ['sugarcube-macro-draft', '--non-interactive', '--draft', str(named_draft),
+                                      '--passage', 'Canal Crossing', '--passage', '12'],
         ))
-        save_macro_draft(self.workspace, '# Macro Setting\nMira whispers.', None)
+        self.assertEqual(window._sugarcube_macro_draft_path, str(named_draft))
+        selected_workspace = macro_workspace(self.config, self.config_file, named_draft)
+        save_macro_draft(selected_workspace, '# Macro Setting\nMira whispers.', None)
         with mock.patch('gui_qt.dialogs.sugarcube_macro_dialog.SugarCubeMacroDialog') as dialog:
-            MainWindow._open_sugarcube_macro_draft(window, generate=False)
+            MainWindow._open_sugarcube_macro_draft(window, generate=False, draft_path=window._sugarcube_macro_draft_path)
             dialog.return_value.exec.assert_called_once_with()
+            self.assertEqual(dialog.call_args.args[0]().draft, named_draft)
         window._run_project_analysis_command.assert_called_once()
 
     def test_live_overflow_save_and_explicit_publish_backup(self):
