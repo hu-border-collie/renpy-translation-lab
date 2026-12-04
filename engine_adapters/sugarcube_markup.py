@@ -146,6 +146,7 @@ _TEMPLATE_START = re.compile(r"\?[A-Za-z]")
 # placeholder. Do not backtrack into a name to accept part of a complex form.
 _PROTECTED_LITERAL = r"\{\{sc:[1-9][0-9]*:(?:open|close|entity:[^{}\r\n])\}\}"
 _PROTECTED_TOKEN = re.compile(_PROTECTED_LITERAL)
+_FORMAT_TOKEN_SUFFIXES = (":open}}", ":close}}")
 _SOURCE_PLACEHOLDER = re.compile(
     r"(?<![A-Za-z0-9_$?])\$[A-Za-z][A-Za-z0-9_]*+(?![$\[]|\.[A-Za-z_$])"
     r"|(?<!\?)\?[A-Za-z][A-Za-z0-9_-]*+(?!\[|\.[A-Za-z_])"
@@ -276,7 +277,7 @@ def safe_translation(
         and not (quote and quote in text)
     ):
         return False
-    pair = [token for token in _PROTECTED_TOKEN.finditer(text) if token[0].endswith((":open}}", ":close}}"))]
+    pair = [token for token in _PROTECTED_TOKEN.finditer(text) if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)]
     if not pair:
         return True
     if len(pair) != 2:
@@ -647,11 +648,16 @@ def structure_signature(passage: Passage, names: set[str]) -> str:
         if not region.translatable:
             continue
         start, end = region.standalone_format or (region.start, region.end)
-        # The same pair can enclose part or all of the translated prose.
-        # Compare its raw delimiters and entities in order in either case.
+        # Compare the same raw delimiters when they enclose part or all of the prose.
+        # Rendering already preserves source entity bytes from their required tokens.
+        # Escaping new prose can add entities without changing the passage structure.
+        format_markers = (
+            raw for token, raw in zip(_PROTECTED_TOKEN.finditer(region.text), region.protected_raw, strict=True)
+            if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)
+        )
         pieces.extend((
             passage.raw[cursor:start], "\0", passage.raw[start:region.start],
-            *region.protected_raw, passage.raw[region.end:end],
+            *format_markers, passage.raw[region.end:end],
         ))
         if region.kind == "wiki_bare":
             pieces.extend(("|", passage.raw[region.start : region.end]))

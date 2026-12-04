@@ -250,6 +250,23 @@ class SugarCubeTests(unittest.TestCase):
         expected = "  &#47;&#47; \t寒冷 &amp; 多风\t //  \r\n".encode("utf-8")
         self.assertEqual(preview, self.original.replace(marker, marker + expected))
 
+    def test_escaped_translation_prose_does_not_change_inline_format_structure(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"Keep //both// doors closed &#38; locked.\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        original_text = "Keep {{sc:1:open}}both{{sc:2:close}} doors closed {{sc:3:entity:&}} locked."
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text == original_text]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        translation = "保持{{sc:1:open}}两扇{{sc:2:close}}门关闭 {{sc:3:entity:&}} 上锁 & 确保安全。"
+        result = self.translated(occurrence, translation)
+        self.assertEqual(result.validation.status, "pass")
+
+        preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
+        expected = "保持//两扇//门关闭 &#38; 上锁 &amp; 确保安全。\r\n".encode("utf-8")
+        self.assertEqual(preview, self.original.replace(marker, marker + expected))
+
     def test_complex_or_url_format_stays_outside_translation_scope(self):
         source_rows = (
             "Read https://example.test and http://other.test/about.",
