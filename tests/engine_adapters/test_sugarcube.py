@@ -111,7 +111,7 @@ class SugarCubeTests(unittest.TestCase):
             any("never translate" in t or "player.name" in t or "status" in t for t in found)
         )
         self.assertNotIn("The signal tower", found)
-        self.assertNotIn("Hello there", found)
+        self.assertIn("Hello there", found)
         self.assertTrue(
             any(
                 c.evidence.get("detail") == "sugarcube.markup.html_asset"
@@ -382,7 +382,7 @@ class SugarCubeTests(unittest.TestCase):
             b"[[ Order the &quot;Full course&quot; | Quiet Room ]]\r\n"
             b'[[Buy a &quot;Puppy pal&quot; cybernetic companion (1000 credits)-&gt;Quiet Room]]\r\n'
             b"[[Rest (50 credits)|Quiet Room]]\r\n"
-            b"[[Rest (recover health, one use)|Quiet Room]]\r\n"
+            b"[[Rest (recover health)|Quiet Room]]\r\n"
             b"[[Mr. Smith-&gt;Quiet Room]]\r\n"
             b"[[Wait...|Quiet Room]]\r\n"
             b"[[Stop. Then wait.|Quiet Room]]\r\n"
@@ -392,8 +392,11 @@ class SugarCubeTests(unittest.TestCase):
             b"[[Yes, please|Quiet Room]]\r\n"
             b"[[High - Low|Quiet Room]]\r\n"
             b"[[Go back (optional)|Quiet Room]]\r\n"
-            b"[[Yes/No|Quiet Room]]\r\n"
             b"[[Talk to Isaac|Quiet Room]]\r\n"
+            b"[[&quot;&#39;Gentle&#39;&quot;|Quiet Room]]\r\n"
+            b"[['Name with a quoted label'|Quiet Room]]\r\n"
+            b"[[Ask about Sector-2|Quiet Room]]\r\n"
+            b"[[Retreat \xf0\x9f\x92\x80|Quiet Room]]\r\n"
         )
         self.path.write_bytes(self.original.replace(marker, marker + source_rows))
         project = self.discover()
@@ -404,7 +407,7 @@ class SugarCubeTests(unittest.TestCase):
             'Order the "Full course"': '点 "全套菜"。',
             'Buy a "Puppy pal" cybernetic companion (1000 credits)': "购买小狗伙伴（1000 信用点）",
             "Rest (50 credits)": "休息（50 信用点）",
-            "Rest (recover health, one use)": "休息（恢复体力，限用一次）",
+            "Rest (recover health)": "休息（恢复体力）",
             "Mr. Smith": "史密斯先生",
             "Wait...": "等一下……",
             "Stop. Then wait.": "停下。然后等一会儿。",
@@ -414,8 +417,11 @@ class SugarCubeTests(unittest.TestCase):
             "Yes, please": "好的，麻烦了",
             "High - Low": "高档－低档",
             "Go back (optional)": "返回（可选）",
-            "Yes/No": "是／否",
             "Talk to Isaac": "和艾萨克说话",
+            "'Gentle'": "‘温柔’",
+            "Name with a quoted label": "带引号的标签",
+            "Ask about Sector-2": "询问二号区",
+            "Retreat 💀": "撤退 💀",
         }
         selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
         labels = self.adapter.extract_occurrences(project, inventory, selected)
@@ -429,7 +435,7 @@ class SugarCubeTests(unittest.TestCase):
             '[[ &quot;点 \\&quot;全套菜\\&quot;。&quot; | Quiet Room ]]\r\n'
             '[[&quot;购买小狗伙伴（1000 信用点）&quot;-&gt;Quiet Room]]\r\n'
             '[[&quot;休息（50 信用点）&quot;|Quiet Room]]\r\n'
-            '[[&quot;休息（恢复体力，限用一次）&quot;|Quiet Room]]\r\n'
+            '[[&quot;休息（恢复体力）&quot;|Quiet Room]]\r\n'
             '[[&quot;史密斯先生&quot;-&gt;Quiet Room]]\r\n'
             '[[&quot;等一下……&quot;|Quiet Room]]\r\n'
             '[[&quot;停下。然后等一会儿。&quot;|Quiet Room]]\r\n'
@@ -439,8 +445,11 @@ class SugarCubeTests(unittest.TestCase):
             '[[&quot;好的，麻烦了&quot;|Quiet Room]]\r\n'
             '[[&quot;高档－低档&quot;|Quiet Room]]\r\n'
             '[[&quot;返回（可选）&quot;|Quiet Room]]\r\n'
-            '[[&quot;是／否&quot;|Quiet Room]]\r\n'
             '[[&quot;和艾萨克说话&quot;|Quiet Room]]\r\n'
+            '[[&quot;‘温柔’&quot;|Quiet Room]]\r\n'
+            '[[&quot;带引号的标签&quot;|Quiet Room]]\r\n'
+            '[[&quot;询问二号区&quot;|Quiet Room]]\r\n'
+            '[[&quot;撤退 💀&quot;|Quiet Room]]\r\n'
         ).encode("utf-8")
         self.assertEqual(preview, self.original.replace(marker, marker + replaced))
         self.assertEqual(self.path.read_bytes(), self.original.replace(marker, marker + source_rows))
@@ -517,7 +526,10 @@ class SugarCubeTests(unittest.TestCase):
             "prefix, getLabel (1)", "10-getCost (1)", '"Cost: " + getCost(1)',
             'cond ? getLabel(1) : "x"', "(1 + getCost(1))", "a && getLabel()",
             "lookup ([1, {value: getLabel (2)}])", "count = 0x10 + _offset", "/[a-z]+/i.test (label)",
-            "(label)", '("Heads")', '"Heads"', "'Heads'", "42", "1 + 2", '"A" + "B"', "a ? b : c",
+            "(label)", '("Heads")', "42", "1 + 2", '"A" + "B"', "a ? b : c",
+            "if (flag) passage()", "either (\"Heads\", \"Tails\")", "random (1, 6)",
+            "Rest (recover health, one use)", "Yes/No", "Rest (new Date)", "Rest (score is ready)",
+            "Rest ('optional note')", "window", "_title", "Rest (optional) now", "foo. Property", 'Keep "going',
         )
         for expression in expressions:
             with self.subTest(expression=expression):
@@ -529,9 +541,6 @@ class SugarCubeTests(unittest.TestCase):
                 inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
                 start = source.decode("utf-8-sig").index(link)
                 end = start + len(link)
-                if expression == '"Heads"':
-                    start += 2
-                    end = start + len(expression)
                 (opaque,) = [
                     row for row in inventory.candidates
                     if row.locator.locator["kind"] == "dynamic"
@@ -546,7 +555,7 @@ class SugarCubeTests(unittest.TestCase):
                 expected = self.original.replace(marker, marker + f"{link}\r\n保留正文。\r\n".encode())
                 self.assertEqual(preview, expected)
 
-    def test_rendered_wiki_labels_do_not_mask_existing_script_labels(self):
+    def test_rendered_wiki_labels_do_not_mask_unselected_quoted_labels(self):
         marker = b"Salt &amp; wind.\r\n"
         existing = "[[&quot;Heads&quot;|Quiet Room]]"
         self.path.write_bytes(self.original.replace(marker, marker + existing.encode() + b"\r\n"))

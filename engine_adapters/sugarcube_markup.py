@@ -9,9 +9,6 @@ from html import escape, unescape
 from html.entities import html5
 from html.parser import HTMLParser
 
-from .sugarcube_expressions import is_script_label
-
-
 FORMAT_VERSION = "2.37.3"
 
 
@@ -188,9 +185,34 @@ _WIKI_LINE_END = re.compile(r"[\r\n]")
 _LINK_SEPARATOR = re.compile(r"->|<-|\|")
 _WIKI_TEMPLATE = r"\x60(?:\\[^\r\n]|[^\x60\\\r\n])*\x60"
 _WIKI_BRACKET_TOKEN = re.compile(rf"{_DQ}|(?<!\w){_SQ}|{_WIKI_TEMPLATE}|[\[\]]")
-# Leave unrecognized script syntax opaque as well.
-_WIKI_RESERVED_SYNTAX = re.compile(r"""["+=*/:;&<>\x60]""")
 _WIKI_QUOTED_LABEL = "sugarcube.markup.wiki_quoted_label"
+_WIKI_PROSE = re.compile(r"""(?:[^\W_]|[ \t!?,.…"'‘’“”–—\u2600-\u27BF\uFE0F\U0001F300-\U0001FAFF-])+""")
+_WIKI_CODE_PREFIX = re.compile(
+    r"^(?:if|for|while|switch|new|return|function|class|delete|typeof|void|await|yield|"
+    r"throw|let|const|var|import|export|else|do|try|catch|with|case)\b"
+)
+_WIKI_CODE_WORD = re.compile(
+    r"\b(?:if|for|while|switch|new|return|function|class|typeof|void|delete|await|yield|in|instanceof|"
+    r"and|or|not|to|is|isnot|eq|neq|lt|lte|gt|gte|def|ndef)\b"
+)
+_WIKI_OPERATOR_VALUE = re.compile(
+    r"\b(?:to|is|isnot|eq|neq|lt|lte|gt|gte|and|or)\s+(?:[0-9]|(?:true|false|null|undefined)\b)"
+)
+_WIKI_GLOBAL_NAMES = frozenset(
+    "window document self top parent name status globalThis frames opener location navigator history "
+    "screen localStorage sessionStorage console State setup Config Engine Dialog Story SugarCube "
+    "Wikifier Scripting Macro Setting settings UIBar UI Save LoadScreen L10n Math JSON Date Number "
+    "String Array Object RegExp Promise Boolean Map Set Symbol BigInt Function Error eval either "
+    "random passage visited tags variables temporary importScripts importStyles jQuery "
+    "true false null undefined NaN Infinity this".split()
+)
+_WIKI_HONORIFIC = re.compile(r"\b(Mr|Mrs|Ms|Dr|Prof|St|Fr|Rev|Capt|Gen|Lt|Sgt)\.(?=[ \t]+[A-Z])")
+_WIKI_PERIOD = re.compile(r"(?<!\.)\.(?!\.)")
+_WIKI_NEXT_SENTENCE = re.compile(r"[ \t]+[A-Z][^\W_]*[ \t]+[^\W\d_]")
+_WIKI_PAREN_NOTE = re.compile(r"([^()]+?)[ \t]+\(([^\W_]+(?:[ \t]+[^\W_]+)*)\)")
+_WIKI_PROSE_WORD = r"(?:[^\W_]+(?:['’\-][^\W_]+)*|" + _DQ + ")"
+_WIKI_MULTIWORD_PROSE = re.compile(rf"{_WIKI_PROSE_WORD}(?:[ \t]+{_WIKI_PROSE_WORD})+")
+_WIKI_NUMERIC_DASH = re.compile(r"^(?:[^\W_]+-)+\d+$|\s-\s*\d|-\s+\d")
 _PLAIN_TAGS = set(
     "a b blockquote br center div em h1 h2 h3 h4 h5 h6 hr i img li ol p s small span strong "
     "sub sup table tbody td th thead tr u ul".split()
@@ -274,6 +296,37 @@ def _literal_issue(text: str) -> str:
     ):
         return "unsupported"
     return ""
+
+
+def _wiki_plain_prose(value: str) -> bool:
+    leading = value.lstrip("\"'‘“")[:1]
+    if (
+        not leading.isalpha() or not _WIKI_PROSE.fullmatch(value)
+        or value in _WIKI_GLOBAL_NAMES or _WIKI_CODE_PREFIX.match(value)
+        or any(symbol in value for symbol in ("--", "??", "?."))
+        or _WIKI_OPERATOR_VALUE.search(value) or _WIKI_NUMERIC_DASH.search(value)
+        or '"' in re.sub(_DQ, "", value)
+    ):
+        return False
+    text = _WIKI_HONORIFIC.sub(r"\1", value)
+    for period in _WIKI_PERIOD.finditer(text):
+        tail = text[period.end():]
+        if tail.strip(" \t\"'’”!?") and (
+            text[period.start() - 1].isspace() or not _WIKI_NEXT_SENTENCE.match(tail)
+        ):
+            return False
+    return True
+
+
+def _wiki_literal_prose(value: str) -> bool:
+    if note := _WIKI_PAREN_NOTE.fullmatch(value):
+        label, explanation = note.groups()
+        # Adjacent prose words leave no valid callee or argument expression.
+        return _wiki_plain_prose(label) and (
+            (len(explanation.split()) > 1 and not _WIKI_CODE_WORD.search(explanation))
+            or (_WIKI_MULTIWORD_PROSE.fullmatch(label) is not None and not _WIKI_CODE_WORD.search(label))
+        )
+    return _wiki_plain_prose(value)
 
 
 def safe_translation(
@@ -478,18 +531,18 @@ class _MarkupScan:
         value = raw.strip()
         label += len(raw) - len(raw.lstrip())
         stop = label + len(value)
+        detail = ""
         if kind == "wiki_label":
-            unparsed_script = bool(_WIKI_RESERVED_SYNTAX.search(re.sub(_DQ, " ", value)))
-            if is_script_label(value, opaque_if_unparsed=unparsed_script):
-                if re.fullmatch(_DQ, value):
-                    self.add(Region(label, stop, "dynamic", detail=_WIKI_QUOTED_LABEL))
-                else:
-                    self.add(Region(*match.span(), "dynamic"))
+            if re.fullmatch(rf"{_DQ}|{_SQ}", value):
+                detail = _WIKI_QUOTED_LABEL
+                value = _ESCAPED_LABEL_QUOTE.sub(r"\1", value[1:-1])
+            elif not _wiki_literal_prose(value):
+                self.add(Region(*match.span(), "dynamic"))
                 return
         issue = _literal_issue(value)
         if issue or any(c.isalpha() for c in value):
             self.add(
-                Region(label, stop, issue or kind, value, action=match.start(), destination=target)
+                Region(label, stop, issue or kind, value, action=match.start(), destination=target, detail=detail)
             )
 
     def indexed_wiki(self, start: int) -> int:
@@ -708,17 +761,18 @@ def passage_html_for_resource_scan(passage: Passage) -> str:
 
 
 def structure_signature(
-    passage: Passage, names: set[str], *, written_wiki_labels: frozenset[tuple[int, int]] = frozenset(),
+    passage: Passage, names: set[str], *, changed_wiki_labels: frozenset[tuple[int, int]] = frozenset(),
 ) -> str:
-    """Mask translatable text and verified output labels while retaining link structure."""
+    """Mask prose and only the quoted Wiki labels involved in this writeback."""
     pieces = []
     cursor = 0
     for region in passage_regions(passage, names):
-        written_label = region.detail == _WIKI_QUOTED_LABEL and (
-            passage.offset + region.start, passage.offset + region.end,
-        ) in written_wiki_labels
-        if not region.translatable and not written_label:
+        if not region.translatable:
             continue
+        if region.detail == _WIKI_QUOTED_LABEL:
+            span = (passage.offset + region.start, passage.offset + region.end)
+            if span not in changed_wiki_labels:
+                continue
         start, end = region.standalone_format or (region.start, region.end)
         # Compare the same raw delimiters when they enclose part or all of the prose.
         # Rendering already preserves source entity bytes and padding. New prose
