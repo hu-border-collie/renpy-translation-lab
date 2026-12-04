@@ -267,6 +267,45 @@ class SugarCubeTests(unittest.TestCase):
         expected = "保持//两扇//门关闭 &#38; 上锁 &amp; 确保安全。\r\n".encode("utf-8")
         self.assertEqual(preview, self.original.replace(marker, marker + expected))
 
+    def test_inline_format_allows_translator_spacing_inside_delimiters(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"Keep //both// doors closed.\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        original_text = "Keep {{sc:1:open}}both{{sc:2:close}} doors closed."
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text == original_text]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        result = self.translated(occurrence, "关上{{sc:1:open}} 两扇 {{sc:2:close}}门。")
+
+        preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
+        self.assertEqual(preview, self.original.replace(marker, marker + "关上// 两扇 //门。\r\n".encode()))
+
+    def test_html_entities_in_formatted_references_protect_the_complete_identifier(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"Read //the// &#36;na&#109;e and ?ti&#116;le.\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text.startswith("Read ")]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        opened, closed, variable, template = (
+            "{{sc:1:open}}", "{{sc:2:close}}", "{{sc:3:reference:$name}}", "{{sc:4:reference:?title}}",
+        )
+        self.assertEqual(placeholders(occurrence.unit.text), (opened, closed, variable, template))
+        for unsafe in (
+            f"{opened}阅读{closed} {{sc:3:reference:$other}} 和 {template}。",
+            f"{opened}阅读{closed} {variable}suffix 和 {template}。",
+            f"{opened}阅读{closed} {variable}.property 和 {template}。",
+            f"{opened}阅读{closed} {variable} 和 prefix{template}-suffix。",
+        ):
+            with self.subTest(unsafe=unsafe):
+                self.assertEqual(self.translated(occurrence, unsafe).validation.status, "block")
+        result = self.translated(occurrence, f"{opened}阅读{closed} {variable} 和 {template}。")
+        preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
+        expected = "//阅读// &#36;na&#109;e 和 ?ti&#116;le。\r\n".encode()
+        self.assertEqual(preview, self.original.replace(marker, marker + expected))
+
     def test_complex_or_url_format_stays_outside_translation_scope(self):
         source_rows = (
             "Read https://example.test and http://other.test/about.",

@@ -144,7 +144,10 @@ _VARIABLE = re.compile(r"[$]|(?<![\w_])_[A-Za-z_]")
 _TEMPLATE_START = re.compile(r"\?[A-Za-z]")
 # SugarCube's identifiers use ASCII characters, so CJK prose can touch a
 # placeholder. Do not backtrack into a name to accept part of a complex form.
-_PROTECTED_LITERAL = r"\{\{sc:[1-9][0-9]*:(?:open|close|entity:[^{}\r\n])\}\}"
+_PROTECTED_LITERAL = (
+    r"\{\{sc:[1-9][0-9]*:(?:open|close|entity:(?P<entity>[^{}\r\n])"
+    r"|reference:(?P<reference>[$?][A-Za-z][A-Za-z0-9_-]*))\}\}"
+)
 _PROTECTED_TOKEN = re.compile(_PROTECTED_LITERAL)
 _FORMAT_TOKEN_SUFFIXES = (":open}}", ":close}}")
 _SOURCE_PLACEHOLDER = re.compile(
@@ -277,12 +280,22 @@ def safe_translation(
         and not (quote and quote in text)
     ):
         return False
-    pair = [token for token in _PROTECTED_TOKEN.finditer(text) if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)]
+    tokens = tuple(_PROTECTED_TOKEN.finditer(text))
+    if tokens:
+        expected_references = []
+        for placeholder in expected_placeholders:
+            token = _PROTECTED_TOKEN.fullmatch(placeholder)
+            if not token or token["reference"]:
+                expected_references.append(token["reference"] if token else placeholder)
+        expanded = _PROTECTED_TOKEN.sub(lambda token: token["entity"] or token["reference"] or " ", text)
+        if _SOURCE_PLACEHOLDER.findall(expanded) != expected_references:
+            return False
+    pair = [token for token in tokens if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)]
     if not pair:
         return True
     if len(pair) != 2:
         return False
-    inner = _PROTECTED_TOKEN.sub(lambda token: token[0][-3], text[pair[0].end():pair[1].start()])
+    inner = _PROTECTED_TOKEN.sub(lambda token: token["entity"] or " ", text[pair[0].end():pair[1].start()])
     return any(character.isalpha() for character in _PLACEHOLDER.sub(" ", inner))
 
 
@@ -589,10 +602,19 @@ def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
         if region.start not in scan.protected_body or region.kind != "body":
             return region.text, ()
         markers = scan.protected_body[region.start]
-        intervals = sorted((*markers, *(
+        entity_ends = ends[bisect_right(ends, region.start):bisect_right(ends, region.end)]
+        protected = list(markers)
+        cursor = region.start
+        for start, end, _ in (*markers, (region.end, region.end, "")):
+            for source_reference in _SOURCE_PLACEHOLDER.finditer(text[cursor:start]):
+                left, right = (cursor + offset for offset in source_reference.span())
+                if bisect_right(entity_ends, left) < bisect_right(entity_ends, right):
+                    protected.append((left, right, f"reference:{source_reference[0]}"))
+            cursor = end
+        intervals = sorted((*protected, *(
             (end - 1, end, f"entity:{text[end - 1]}")
-            for end in ends[bisect_right(ends, region.start):bisect_right(ends, region.end)]
-            if not any(start < end <= stop for start, stop, _ in markers)
+            for end in entity_ends
+            if not any(start < end <= stop for start, stop, _ in protected)
         )))
         pieces, protected, cursor = [], [], region.start
         for index, (start, end, role) in enumerate(intervals, 1):
@@ -649,15 +671,15 @@ def structure_signature(passage: Passage, names: set[str]) -> str:
             continue
         start, end = region.standalone_format or (region.start, region.end)
         # Compare the same raw delimiters when they enclose part or all of the prose.
-        # Rendering already preserves source entity bytes from their required tokens.
-        # Escaping new prose can add entities without changing the passage structure.
+        # Rendering already preserves source entity bytes and padding. New prose
+        # entities and spaces do not change which formatting delimiters are present.
         format_markers = (
-            raw for token, raw in zip(_PROTECTED_TOKEN.finditer(region.text), region.protected_raw, strict=True)
+            raw.strip() for token, raw in zip(_PROTECTED_TOKEN.finditer(region.text), region.protected_raw, strict=True)
             if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)
         )
         pieces.extend((
-            passage.raw[cursor:start], "\0", passage.raw[start:region.start],
-            *format_markers, passage.raw[region.end:end],
+            passage.raw[cursor:start], "\0", passage.raw[start:region.start].rstrip(),
+            *format_markers, passage.raw[region.end:end].lstrip(),
         ))
         if region.kind == "wiki_bare":
             pieces.extend(("|", passage.raw[region.start : region.end]))
