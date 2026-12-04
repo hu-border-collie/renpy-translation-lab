@@ -306,6 +306,21 @@ class SugarCubeTests(unittest.TestCase):
         expected = "//阅读// &#36;na&#109;e 和 ?ti&#116;le。\r\n".encode()
         self.assertEqual(preview, self.original.replace(marker, marker + expected))
 
+    def test_underline_delimiters_cannot_change_adjacent_variable_names(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"Read $name __the__ result.\r\nRead &#36;other __this__ result.\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        choices = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text.startswith("Read ")]
+        normal, encoded = self.adapter.extract_occurrences(project, inventory, choices)
+        for occurrence, reference in ((normal, "$name"), (encoded, "{{sc:1:reference:$other}}")):
+            opening, closing = placeholders(occurrence.unit.text)[-2:]
+            unsafe = self.translated(occurrence, f"读取 {reference}{opening}文字{closing}。")
+            self.assertEqual(unsafe.validation.status, "block")
+            safe = self.translated(occurrence, f"读取 {reference} {opening}文字{closing}。")
+            self.assertEqual(safe.validation.status, "pass")
+
     def test_complex_or_url_format_stays_outside_translation_scope(self):
         source_rows = (
             "Read https://example.test and http://other.test/about.",

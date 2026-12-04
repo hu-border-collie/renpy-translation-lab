@@ -385,7 +385,7 @@ class SugarCubeAdapter:
             reason = (
                 ""
                 if translated_text == occurrence.unit.text
-                or safe_translation(translated_text, kind, quote, expected)
+                or safe_translation(translated_text, kind, quote, expected, tuple(address.get("protected_raw", ())))
                 else "sugarcube.translation.syntax"
             )
         return ValidationResult(

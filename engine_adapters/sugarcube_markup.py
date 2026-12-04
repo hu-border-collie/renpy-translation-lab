@@ -267,7 +267,8 @@ def _literal_issue(text: str) -> str:
 
 
 def safe_translation(
-    text: str, kind: str, quote: str, expected_placeholders: tuple[str, ...] = ()
+    text: str, kind: str, quote: str, expected_placeholders: tuple[str, ...] = (),
+    protected_raw: tuple[str, ...] = (),
 ) -> bool:
     """Allow literal replacements only, with the delimiters of each context protected."""
     if not (
@@ -287,8 +288,9 @@ def safe_translation(
             token = _PROTECTED_TOKEN.fullmatch(placeholder)
             if not token or token["reference"]:
                 expected_references.append(token["reference"] if token else placeholder)
-        expanded = _PROTECTED_TOKEN.sub(lambda token: token["entity"] or token["reference"] or " ", text)
-        if _SOURCE_PLACEHOLDER.findall(expanded) != expected_references:
+        # Restored delimiters can join a reference, notably `$name` followed by `__`.
+        decoded = unescape(render_protected_body(text, protected_raw))
+        if _SOURCE_PLACEHOLDER.findall(decoded) != expected_references:
             return False
     pair = [token for token in tokens if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)]
     if not pair:
