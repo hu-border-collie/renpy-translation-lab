@@ -7,7 +7,7 @@ import json
 from bisect import bisect_right
 from codecs import BOM_UTF8
 from dataclasses import replace
-from html import escape
+from html import escape, unescape
 from itertools import accumulate
 from pathlib import Path
 from typing import Sequence
@@ -174,6 +174,7 @@ class SugarCubeAdapter:
             quote: str = "",
             detail: str = "",
             protected_raw: tuple[str, ...] = (),
+            format_wrapper: tuple[str, ...] = (),
         ) -> None:
             line = min(bisect_right(line_starts, start) - 1, len(line_starts) - 2)
             classification, scope, reason = _CANDIDATE_ROLES[kind]
@@ -191,6 +192,7 @@ class SugarCubeAdapter:
                     "end": end,
                     "quote": quote,
                     **({"protected_raw": list(protected_raw)} if protected_raw else {}),
+                    **({"format_wrapper": list(format_wrapper)} if format_wrapper else {}),
                 },
             )
             candidate_id = "sugarcube:" + digest_json([story.attributes["ifid"], owner, slot, kind])
@@ -234,6 +236,12 @@ class SugarCubeAdapter:
             if not regions:
                 add(pid, name, 0, "excluded", passage.offset, passage.offset + len(passage.raw))
             for slot, region in enumerate(regions):
+                format_wrapper = ()
+                if region.standalone_format and placeholders(region.text):
+                    before, after = region.standalone_format
+                    opening = passage.raw[before:region.start]
+                    if unescape(opening).startswith("__"):
+                        format_wrapper = (opening, passage.raw[region.end:after])
                 add(
                     pid,
                     name,
@@ -245,6 +253,7 @@ class SugarCubeAdapter:
                     region.quote,
                     region.detail,
                     region.protected_raw,
+                    format_wrapper,
                 )
         for asset, offset in story.assets:
             add("", asset, offset, "asset", offset, offset)
@@ -385,7 +394,10 @@ class SugarCubeAdapter:
             reason = (
                 ""
                 if translated_text == occurrence.unit.text
-                or safe_translation(translated_text, kind, quote, expected, tuple(address.get("protected_raw", ())))
+                or safe_translation(
+                    translated_text, kind, quote, expected,
+                    tuple(address.get("protected_raw", ())), tuple(address.get("format_wrapper", ())),
+                )
                 else "sugarcube.translation.syntax"
             )
         return ValidationResult(

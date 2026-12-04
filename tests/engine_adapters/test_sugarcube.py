@@ -321,6 +321,26 @@ class SugarCubeTests(unittest.TestCase):
             safe = self.translated(occurrence, f"读取 {reference} {opening}文字{closing}。")
             self.assertEqual(safe.validation.status, "pass")
 
+    def test_standalone_underlines_preserve_reference_boundaries(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"&#95;&#95;Read $name please__\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text == "Read $name please"]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        live = self.adapter.read_live_documents(project)
+        for bad in ("读取 $name", "$name 请读取"):
+            result = self.translated(occurrence, bad)
+            self.assertEqual(result.validation.status, "block")
+            with self.assertRaisesRegex(ValueError, "stale_or_blocked"):
+                self.adapter.render_html(project, [result], live)
+
+        result = self.translated(occurrence, "请读取 $name 的内容")
+        preview = self.adapter.render_html(project, [result], live)
+        expected = "&#95;&#95;请读取 $name 的内容__\r\n".encode()
+        self.assertEqual(preview, self.original.replace(marker, marker + expected))
+
     def test_complex_or_url_format_stays_outside_translation_scope(self):
         source_rows = (
             "Read https://example.test and http://other.test/about.",
