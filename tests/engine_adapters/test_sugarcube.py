@@ -234,6 +234,22 @@ class SugarCubeTests(unittest.TestCase):
             with self.subTest(corrupt=corrupt):
                 self.assertEqual(self.translated(whole_sentence, corrupt).validation.status, "block")
 
+    def test_inline_format_can_cover_all_translated_prose(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"  It is &#47;&#47; \tcold &amp; windy\t //  \r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        original_text = "It is {{sc:1:open}}cold {{sc:2:entity:&}} windy{{sc:3:close}}"
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text == original_text]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        translated = self.translated(occurrence, "{{sc:1:open}}寒冷 {{sc:2:entity:&}} 多风{{sc:3:close}}")
+        self.assertEqual(translated.validation.status, "pass")
+
+        preview = self.adapter.render_html(project, [translated], self.adapter.read_live_documents(project))
+        expected = "  &#47;&#47; \t寒冷 &amp; 多风\t //  \r\n".encode("utf-8")
+        self.assertEqual(preview, self.original.replace(marker, marker + expected))
+
     def test_complex_or_url_format_stays_outside_translation_scope(self):
         source_rows = (
             "Read https://example.test and http://other.test/about.",

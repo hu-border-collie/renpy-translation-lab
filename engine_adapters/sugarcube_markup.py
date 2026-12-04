@@ -221,6 +221,7 @@ class Region:
     destination: str = ""
     trigger: int | None = None
     protected_raw: tuple[str, ...] = ()
+    standalone_format: tuple[int, int] | None = None
 
     @property
     def translatable(self) -> bool:
@@ -377,6 +378,7 @@ class _MarkupScan:
         if not marks and not prefix:
             return False
         protected = ()
+        standalone_format = None
         plain = value
         if marks:
             if len(marks) != 2 or marks[0][0] != marks[1][0] or _URL_SLASHES.search(value):
@@ -394,6 +396,7 @@ class _MarkupScan:
             inner_left = opening.end() + len(inner) - len(inner.lstrip())
             inner_right = opening.end() + len(inner.rstrip())
             if opening.start() == 0 and closing.end() == len(value):
+                standalone_format = (start, start + len(value))
                 start += inner_left
                 value = visible
             else:
@@ -405,7 +408,7 @@ class _MarkupScan:
         if _literal_issue(prose) or not any(character.isalpha() for character in prose):
             return False
         self.protected_body[start] = protected
-        self.add(Region(start, start + len(value), "body", value))
+        self.add(Region(start, start + len(value), "body", value, standalone_format=standalone_format))
         return True
 
     def body(self, start: int, end: int) -> None:
@@ -608,6 +611,7 @@ def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
                 branches=branch_offsets(region.branches),
                 text=protected_text,
                 protected_raw=protected_raw,
+                standalone_format=tuple(map(position, region.standalone_format)) if region.standalone_format else None,
             )
             for region in scan.regions
             for protected_text, protected_raw in (protected_body_text(region),)
@@ -642,9 +646,15 @@ def structure_signature(passage: Passage, names: set[str]) -> str:
     for region in passage_regions(passage, names):
         if not region.translatable:
             continue
-        pieces.extend((passage.raw[cursor : region.start], "\0", *region.protected_raw))
+        start, end = region.standalone_format or (region.start, region.end)
+        # The same pair can enclose part or all of the translated prose.
+        # Compare its raw delimiters and entities in order in either case.
+        pieces.extend((
+            passage.raw[cursor:start], "\0", passage.raw[start:region.start],
+            *region.protected_raw, passage.raw[region.end:end],
+        ))
         if region.kind == "wiki_bare":
             pieces.extend(("|", passage.raw[region.start : region.end]))
-        cursor = region.end
+        cursor = end
     pieces.append(passage.raw[cursor:])
     return "".join(pieces)
