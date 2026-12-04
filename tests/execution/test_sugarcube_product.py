@@ -699,6 +699,31 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(started['status'], 'completed', started)
         return started['result']['run_id']
 
+    def test_inline_prose_survives_frozen_request_and_gated_writeback(self):
+        old_line = b'The ferry is ready to leave.'
+        source_rows = b"Keep //both// gates closed.\n  \\&gt; \tExamine the chart.\n''Background''"
+        source = self.original.replace(old_line, source_rows)
+        self.assertNotEqual(source, self.original)
+        self.source.write_bytes(source)
+
+        run = self.completed()
+        payload = json.loads(self.model.call_args.args[0]['contents'])
+        targets = [row for row in payload['texts'] if row['occurrence_id'] in payload['expected_ids']]
+        (sentence,) = [row for row in targets if row['text'].startswith('Keep ')]
+        self.assertEqual(sentence['text'], 'Keep {{sc:1:open}}both{{sc:2:close}} gates closed.')
+        self.assertEqual(sentence['placeholders'], ['{{sc:1:open}}', '{{sc:2:close}}'])
+        self.assertIn('Examine the chart.', {row['text'] for row in targets})
+        self.assertIn('Background', {row['text'] for row in targets})
+
+        preview = self.check(run)
+        _, applied = self.cli('apply', run)
+        self.assertEqual(applied['status'], 'applied', applied)
+        output = self.output.read_bytes()
+        self.assertEqual(output, preview.read_bytes())
+        self.assertEqual(self.source.read_bytes(), source)
+        self.assertIn("译文 Keep //both// gates closed.\n  \\&gt; \t译文 Examine the chart.\n''译文 Background''".encode(), output)
+        self.assertNotIn(b'{{sc:', output)
+
     def test_preflight_and_direct_start_block_over_budget_without_dispatch(self):
         self.approve()
         _, default = self.cli('translate-preflight', '--strategy', 'sync')

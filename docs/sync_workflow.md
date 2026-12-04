@@ -190,6 +190,8 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 在 `translator_config.json` 选择 `engine: "sugarcube"`，设置项目的 `game_root`，并填写 `sugarcube.source_html` 和 `sugarcube.output_html`。两条路径都在项目目录内，相对路径以 `game_root` 为基准。输出路径应指向新的独立 HTML。可选的 `sugarcube.candidate_ids` 使用覆盖清单中的候选 ID 限定试译范围，留空时使用经覆盖审阅的可译候选。
 
+正文支持单行内一组 `//`、`''`、`__`、`==`、`^^` 或 `~~`。整段包裹时译内部文字，句中使用时整句作为一个条目，格式标记及原有实体由占位符保护。行首 `\>` 提示只提取后面的文字，原前缀和空白随源 HTML 保留。复杂或跨行格式仍需人工复核。升级到此提取规则后，应重新导出并审阅覆盖清单，再创建新运行。
+
 新建运行默认按原始 HTML 的文件顺序切块（`sugarcube.request_grouping` 为 `file_order`），一个请求可以包含多个 passage。将该设置改为 `scene` 可使用场景分组。两种方式都会保留原文的条件分支、选项触发关系和有预算上限的只读参考。已有运行在续跑时使用它保存的请求。
 
 请使用资源已内嵌的单文件导出。检查会拦截搬移后会失效的静态 HTML 和 CSS 相对资源路径，例如 `href="theme.css"`。运行前可以用 `doctor` 查看拦截原因。模型配置的 `context_budget_tokens` 限制每个请求的输入估算，请求还要在模型总窗口内留出输出空间。单条文本仍超限时，启动会在调用模型前报错。

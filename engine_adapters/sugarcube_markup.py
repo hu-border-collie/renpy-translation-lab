@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from dataclasses import dataclass, replace
-from html import unescape
+from html import escape, unescape
 from html.entities import html5
 from html.parser import HTMLParser
 
@@ -144,11 +144,21 @@ _VARIABLE = re.compile(r"[$]|(?<![\w_])_[A-Za-z_]")
 _TEMPLATE_START = re.compile(r"\?[A-Za-z]")
 # SugarCube's identifiers use ASCII characters, so CJK prose can touch a
 # placeholder. Do not backtrack into a name to accept part of a complex form.
-_PLACEHOLDER = re.compile(
+_PROTECTED_LITERAL = (
+    r"\{\{sc:[1-9][0-9]*:(?:open|close|entity:(?P<entity>[^{}\r\n])"
+    r"|reference:(?P<reference>[$?][A-Za-z][A-Za-z0-9_-]*))\}\}"
+)
+_PROTECTED_TOKEN = re.compile(_PROTECTED_LITERAL)
+_FORMAT_TOKEN_SUFFIXES = (":open}}", ":close}}")
+_SOURCE_PLACEHOLDER = re.compile(
     r"(?<![A-Za-z0-9_$?])\$[A-Za-z][A-Za-z0-9_]*+(?![$\[]|\.[A-Za-z_$])"
     r"|(?<!\?)\?[A-Za-z][A-Za-z0-9_-]*+(?!\[|\.[A-Za-z_])"
 )
+_PLACEHOLDER = re.compile(f"{_SOURCE_PLACEHOLDER.pattern}|{_PROTECTED_LITERAL}")
 _INLINE_MARKUP = re.compile(r"''|//|__|@@|==|\^\^|~~|%%%|&(?:#|[A-Za-z])")
+_PAIRED_FORMAT = re.compile(r"''|//|__|==|\^\^|~~")
+_TERMINAL_PREFIX = re.compile(r"\\>[ \t]*")
+_URL_SLASHES = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|//(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b|//[^/\s]+/(?!/)")
 _SYNTAX = re.compile(
     r"<<|<|\[\[|\[(?:[<>]?img)\[|/\*|/%|\"\"\"|\{\{\{|"
     r"(?m:^[ \t]*(?:[!#*|;:]|----|<<<|>))",
@@ -214,6 +224,8 @@ class Region:
     selector: str = ""
     destination: str = ""
     trigger: int | None = None
+    protected_raw: tuple[str, ...] = ()
+    standalone_format: tuple[int, int] | None = None
 
     @property
     def translatable(self) -> bool:
@@ -255,10 +267,12 @@ def _literal_issue(text: str) -> str:
 
 
 def safe_translation(
-    text: str, kind: str, quote: str, expected_placeholders: tuple[str, ...] = ()
+    text: str, kind: str, quote: str, expected_placeholders: tuple[str, ...] = (),
+    protected_raw: tuple[str, ...] = (),
+    format_wrapper: tuple[str, ...] = (),
 ) -> bool:
     """Allow literal replacements only, with the delimiters of each context protected."""
-    return (
+    if not (
         bool(text)
         and text == text.strip()
         and any(c.isalpha() for c in text)
@@ -266,7 +280,39 @@ def safe_translation(
         and not _literal_issue(_PLACEHOLDER.sub(" ", text) if expected_placeholders else text)
         and not (kind.startswith("wiki_") and ('"' in text or "|" in text))
         and not (quote and quote in text)
-    )
+    ):
+        return False
+    tokens = tuple(_PROTECTED_TOKEN.finditer(text))
+    if tokens or format_wrapper:
+        expected_references = []
+        for placeholder in expected_placeholders:
+            token = _PROTECTED_TOKEN.fullmatch(placeholder)
+            if not token or token["reference"]:
+                expected_references.append(token["reference"] if token else placeholder)
+        # Restored delimiters can join a reference, notably `$name` followed by `__`.
+        rendered = render_protected_body(text, protected_raw)
+        if format_wrapper:
+            opening, closing = format_wrapper
+            rendered = opening + rendered + closing
+        decoded = unescape(rendered)
+        if _SOURCE_PLACEHOLDER.findall(decoded) != expected_references:
+            return False
+    pair = [token for token in tokens if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)]
+    if not pair:
+        return True
+    if len(pair) != 2:
+        return False
+    inner = _PROTECTED_TOKEN.sub(lambda token: token["entity"] or " ", text[pair[0].end():pair[1].start()])
+    return any(character.isalpha() for character in _PLACEHOLDER.sub(" ", inner))
+
+
+def render_protected_body(text: str, protected_raw: tuple[str, ...]) -> str:
+    """Escape model prose and restore only the canonical raw bytes behind each token."""
+    pieces, cursor = [], 0
+    for token, raw in zip(_PROTECTED_TOKEN.finditer(text), protected_raw, strict=True):
+        pieces.extend((escape(text[cursor:token.start()], quote=False), raw))
+        cursor = token.end()
+    return "".join((*pieces, escape(text[cursor:], quote=False)))
 
 
 def _decode_with_offsets(raw: str) -> tuple[str, list[int], list[int]]:
@@ -296,6 +342,7 @@ class _MarkupScan:
         self.stack: list[_Frame] = []
         self.html_ids: set[str] = set()
         self.replacements: set[str] = set()
+        self.protected_body: dict[int, tuple[tuple[int, int, str], ...]] = {}
 
     def context(self) -> tuple[tuple[BranchArm, ...], int | None, str, int | None]:
         branches = tuple(frame.branch for frame in self.stack if frame.branch is not None)
@@ -324,8 +371,10 @@ class _MarkupScan:
         value = raw[left:right]
         # Action result prose may contain a statically delimited variable or
         # template field. Character properties, expressions and labels stay opaque.
-        prose = _PLACEHOLDER.sub(" ", value) if kind == "body" else value
+        prose = _SOURCE_PLACEHOLDER.sub(" ", value) if kind == "body" else value
         issue = _literal_issue(prose)
+        if issue and kind == "body" and self.formatted_body(start + left, value):
+            return
         if issue or any(c.isalpha() for c in prose):
             self.add(
                 Region(
@@ -337,6 +386,53 @@ class _MarkupScan:
                     destination=destination,
                 )
             )
+
+    def formatted_body(self, start: int, value: str) -> bool:
+        """Recover one literal span without moving its slot or absorbing its wrappers."""
+        if prefix := _TERMINAL_PREFIX.match(value):
+            line_start = max(self.text.rfind("\n", 0, start), self.text.rfind("\r", 0, start)) + 1
+            if self.text[line_start:start].strip():
+                return False
+            start += prefix.end()
+            value = value[prefix.end():]
+        marks = list(_PAIRED_FORMAT.finditer(value))
+        if not marks and not prefix:
+            return False
+        protected = ()
+        standalone_format = None
+        plain = value
+        if marks:
+            if len(marks) != 2 or marks[0][0] != marks[1][0] or _URL_SLASHES.search(value):
+                return False
+            opening, closing = marks
+            delimiter = opening[0][0]
+            if any(value[mark.start() - 1:mark.start()] == delimiter
+                   or value[mark.end():mark.end() + 1] == delimiter for mark in marks):
+                return False
+            inner = value[opening.end():closing.start()]
+            visible = inner.strip()
+            if not any(character.isalpha() for character in _SOURCE_PLACEHOLDER.sub(" ", visible)):
+                return False
+            plain = " ".join((value[:opening.start()], visible, value[closing.end():])).strip()
+            if _SOURCE_PLACEHOLDER.findall(value) != _SOURCE_PLACEHOLDER.findall(plain):
+                return False
+            inner_left = opening.end() + len(inner) - len(inner.lstrip())
+            inner_right = opening.end() + len(inner.rstrip())
+            if opening.start() == 0 and closing.end() == len(value):
+                standalone_format = (start, start + len(value))
+                start += inner_left
+                value = visible
+            else:
+                protected = (
+                    (start + opening.start(), start + inner_left, "open"),
+                    (start + inner_right, start + closing.end(), "close"),
+                )
+        prose = _SOURCE_PLACEHOLDER.sub(" ", plain)
+        if _literal_issue(prose) or not any(character.isalpha() for character in prose):
+            return False
+        self.protected_body[start] = protected
+        self.add(Region(start, start + len(value), "body", value, standalone_format=standalone_format))
+        return True
 
     def body(self, start: int, end: int) -> None:
         for line in re.finditer(r"[^\r\n]+", self.text[start:end]):
@@ -511,6 +607,31 @@ def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
     def branch_offsets(branches: tuple[BranchArm, ...]) -> tuple[BranchArm, ...]:
         return tuple(replace(arm, group=position(arm.group)) for arm in branches)
 
+    def protected_body_text(region: Region) -> tuple[str, tuple[str, ...]]:
+        if region.start not in scan.protected_body or region.kind != "body":
+            return region.text, ()
+        markers = scan.protected_body[region.start]
+        entity_ends = ends[bisect_right(ends, region.start):bisect_right(ends, region.end)]
+        protected = list(markers)
+        cursor = region.start
+        for start, end, _ in (*markers, (region.end, region.end, "")):
+            for source_reference in _SOURCE_PLACEHOLDER.finditer(text[cursor:start]):
+                left, right = (cursor + offset for offset in source_reference.span())
+                if bisect_right(entity_ends, left) < bisect_right(entity_ends, right):
+                    protected.append((left, right, f"reference:{source_reference[0]}"))
+            cursor = end
+        intervals = sorted((*protected, *(
+            (end - 1, end, f"entity:{text[end - 1]}")
+            for end in entity_ends
+            if not any(start < end <= stop for start, stop, _ in protected)
+        )))
+        pieces, protected, cursor = [], [], region.start
+        for index, (start, end, role) in enumerate(intervals, 1):
+            pieces.extend((text[cursor:start], "{{sc:" + str(index) + ":" + role + "}}"))
+            protected.append(raw[position(start):position(end)])
+            cursor = end
+        return "".join((*pieces, text[cursor:region.end])), tuple(protected)
+
     return PassageScan(
         tuple(
             replace(
@@ -520,8 +641,12 @@ def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
                 action=position(region.action) if region.action is not None else None,
                 trigger=position(region.trigger) if region.trigger is not None else None,
                 branches=branch_offsets(region.branches),
+                text=protected_text,
+                protected_raw=protected_raw,
+                standalone_format=tuple(map(position, region.standalone_format)) if region.standalone_format else None,
             )
             for region in scan.regions
+            for protected_text, protected_raw in (protected_body_text(region),)
         ),
         tuple(
             replace(
@@ -553,9 +678,20 @@ def structure_signature(passage: Passage, names: set[str]) -> str:
     for region in passage_regions(passage, names):
         if not region.translatable:
             continue
-        pieces.extend((passage.raw[cursor : region.start], "\0"))
+        start, end = region.standalone_format or (region.start, region.end)
+        # Compare the same raw delimiters when they enclose part or all of the prose.
+        # Rendering already preserves source entity bytes and padding. New prose
+        # entities and spaces do not change which formatting delimiters are present.
+        format_markers = (
+            raw.strip() for token, raw in zip(_PROTECTED_TOKEN.finditer(region.text), region.protected_raw, strict=True)
+            if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)
+        )
+        pieces.extend((
+            passage.raw[cursor:start], "\0", passage.raw[start:region.start].rstrip(),
+            *format_markers, passage.raw[region.end:end].lstrip(),
+        ))
         if region.kind == "wiki_bare":
             pieces.extend(("|", passage.raw[region.start : region.end]))
-        cursor = region.end
+        cursor = end
     pieces.append(passage.raw[cursor:])
     return "".join(pieces)

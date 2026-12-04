@@ -14,7 +14,7 @@ from engine_adapters import (
     build_coverage_report,
     validate_coverage_report_freshness,
 )
-from engine_adapters.sugarcube_markup import read_story
+from engine_adapters.sugarcube_markup import placeholders, read_story
 from engine_adapters.sugarcube_resources import relative_resource_kinds
 
 
@@ -181,6 +181,196 @@ class SugarCubeTests(unittest.TestCase):
             self.assertEqual(
                 self.adapter.render_html(self.project, results, self.live), self.original
             )
+
+    def test_single_inline_pair_and_terminal_prefix_round_trip(self):
+        source_rows = (
+            b"  &#47;&#47; \tSnip &#38; clip. \t//  \r\n",
+            b"The light is //  very  // bright &amp; steady, $name.\r\n",
+            b"''Background''\r\n",
+            b"==Upstairs==\r\n",
+            b"  \\&gt; \tLook at the map.  \r\n",
+        )
+        expected_rows = tuple(row.encode("utf-8") for row in (
+            "  &#47;&#47; \t修剪 &#38; 剪切。 \t//  \r\n",
+            "灯光//  非常  //明亮 &amp; 稳定，$name。\r\n",
+            "''背景''\r\n",
+            "==楼上==\r\n",
+            "  \\&gt; \t查看地图。  \r\n",
+        ))
+        marker = b"Salt &amp; wind.\r\n"
+        source = self.original.replace(marker, marker + b"".join(source_rows))
+        self.path.write_bytes(source)
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        live = self.adapter.read_live_documents(project)
+        edits = {
+            "Snip {{sc:1:entity:&}} clip.": "修剪 {{sc:1:entity:&}} 剪切。",
+            "The light is {{sc:1:open}}very{{sc:2:close}} bright {{sc:3:entity:&}} steady, $name.":
+                "灯光{{sc:1:open}}非常{{sc:2:close}}明亮 {{sc:3:entity:&}} 稳定，$name。",
+            "Background": "背景", "Upstairs": "楼上", "Look at the map.": "查看地图。",
+        }
+        ids = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in edits]
+        occurrences = self.adapter.extract_occurrences(project, inventory, ids)
+        self.assertEqual([row.unit.text for row in occurrences], list(edits))
+        (whole_sentence,) = [row for row in occurrences if row.unit.text.startswith("The light")]
+        self.assertEqual(placeholders(whole_sentence.unit.text), (
+            "{{sc:1:open}}", "{{sc:2:close}}", "{{sc:3:entity:&}}", "$name",
+        ))
+        frozen = [self.translated(row, row.unit.text) for row in occurrences]
+        self.assertEqual(self.adapter.render_html(project, frozen, live), source)
+        translated = [self.translated(row, edits[row.unit.text]) for row in occurrences]
+        self.assertTrue(all(row.validation.status == "pass" for row in translated))
+        actual = self.adapter.render_html(project, translated, live)
+        self.assertEqual(actual, self.original.replace(marker, marker + b"".join(expected_rows)))
+        self.assertEqual(self.path.read_bytes(), source)
+
+        for corrupt in (
+            "灯光非常亮。", "灯光{{sc:2:close}}亮{{sc:1:open}}{{sc:3:entity:&}}$name。",
+            "灯光{{sc:1:open}}亮{{sc:2:close}}{{sc:2:close}}{{sc:3:entity:&}}$name。",
+            "灯光{{sc:1:open}}{{sc:2:close}}亮{{sc:3:entity:&}}$name。",
+            "灯光{{sc:1:open}}亮{{sc:2:close}}{{sc:3:entity:!}}$name。",
+            "灯光{{sc:1:open}}//亮//{{sc:2:close}}{{sc:3:entity:&}}$name。",
+        ):
+            with self.subTest(corrupt=corrupt):
+                self.assertEqual(self.translated(whole_sentence, corrupt).validation.status, "block")
+
+    def test_inline_format_can_cover_all_translated_prose(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"  It is &#47;&#47; \tcold &amp; windy\t //  \r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        original_text = "It is {{sc:1:open}}cold {{sc:2:entity:&}} windy{{sc:3:close}}"
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text == original_text]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        translated = self.translated(occurrence, "{{sc:1:open}}寒冷 {{sc:2:entity:&}} 多风{{sc:3:close}}")
+        self.assertEqual(translated.validation.status, "pass")
+
+        preview = self.adapter.render_html(project, [translated], self.adapter.read_live_documents(project))
+        expected = "  &#47;&#47; \t寒冷 &amp; 多风\t //  \r\n".encode("utf-8")
+        self.assertEqual(preview, self.original.replace(marker, marker + expected))
+
+    def test_escaped_translation_prose_does_not_change_inline_format_structure(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"Keep //both// doors closed &#38; locked.\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        original_text = "Keep {{sc:1:open}}both{{sc:2:close}} doors closed {{sc:3:entity:&}} locked."
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text == original_text]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        translation = "保持{{sc:1:open}}两扇{{sc:2:close}}门关闭 {{sc:3:entity:&}} 上锁 & 确保安全。"
+        result = self.translated(occurrence, translation)
+        self.assertEqual(result.validation.status, "pass")
+
+        preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
+        expected = "保持//两扇//门关闭 &#38; 上锁 &amp; 确保安全。\r\n".encode("utf-8")
+        self.assertEqual(preview, self.original.replace(marker, marker + expected))
+
+    def test_inline_format_allows_translator_spacing_inside_delimiters(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"Keep //both// doors closed.\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        original_text = "Keep {{sc:1:open}}both{{sc:2:close}} doors closed."
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text == original_text]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        result = self.translated(occurrence, "关上{{sc:1:open}} 两扇 {{sc:2:close}}门。")
+
+        preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
+        self.assertEqual(preview, self.original.replace(marker, marker + "关上// 两扇 //门。\r\n".encode()))
+
+    def test_html_entities_in_formatted_references_protect_the_complete_identifier(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"Read //the// &#36;na&#109;e and ?ti&#116;le.\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text.startswith("Read ")]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        opened, closed, variable, template = (
+            "{{sc:1:open}}", "{{sc:2:close}}", "{{sc:3:reference:$name}}", "{{sc:4:reference:?title}}",
+        )
+        self.assertEqual(placeholders(occurrence.unit.text), (opened, closed, variable, template))
+        for unsafe in (
+            f"{opened}阅读{closed} {{sc:3:reference:$other}} 和 {template}。",
+            f"{opened}阅读{closed} {variable}suffix 和 {template}。",
+            f"{opened}阅读{closed} {variable}.property 和 {template}。",
+            f"{opened}阅读{closed} {variable} 和 prefix{template}-suffix。",
+        ):
+            with self.subTest(unsafe=unsafe):
+                self.assertEqual(self.translated(occurrence, unsafe).validation.status, "block")
+        result = self.translated(occurrence, f"{opened}阅读{closed} {variable} 和 {template}。")
+        preview = self.adapter.render_html(project, [result], self.adapter.read_live_documents(project))
+        expected = "//阅读// &#36;na&#109;e 和 ?ti&#116;le。\r\n".encode()
+        self.assertEqual(preview, self.original.replace(marker, marker + expected))
+
+    def test_underline_delimiters_cannot_change_adjacent_variable_names(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"Read $name __the__ result.\r\nRead &#36;other __this__ result.\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        choices = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text.startswith("Read ")]
+        normal, encoded = self.adapter.extract_occurrences(project, inventory, choices)
+        for occurrence, reference in ((normal, "$name"), (encoded, "{{sc:1:reference:$other}}")):
+            opening, closing = placeholders(occurrence.unit.text)[-2:]
+            unsafe = self.translated(occurrence, f"读取 {reference}{opening}文字{closing}。")
+            self.assertEqual(unsafe.validation.status, "block")
+            safe = self.translated(occurrence, f"读取 {reference} {opening}文字{closing}。")
+            self.assertEqual(safe.validation.status, "pass")
+
+    def test_standalone_underlines_preserve_reference_boundaries(self):
+        marker = b"Salt &amp; wind.\r\n"
+        original_row = b"&#95;&#95;Read $name please__\r\n"
+        self.path.write_bytes(self.original.replace(marker, marker + original_row))
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        (candidate,) = [row for row in inventory.candidates if row.unit and row.unit.text == "Read $name please"]
+        (occurrence,) = self.adapter.extract_occurrences(project, inventory, [candidate.candidate_id])
+        live = self.adapter.read_live_documents(project)
+        for bad in ("读取 $name", "$name 请读取"):
+            result = self.translated(occurrence, bad)
+            self.assertEqual(result.validation.status, "block")
+            with self.assertRaisesRegex(ValueError, "stale_or_blocked"):
+                self.adapter.render_html(project, [result], live)
+
+        result = self.translated(occurrence, "请读取 $name 的内容")
+        preview = self.adapter.render_html(project, [result], live)
+        expected = "&#95;&#95;请读取 $name 的内容__\r\n".encode()
+        self.assertEqual(preview, self.original.replace(marker, marker + expected))
+
+    def test_source_delimiters_cannot_hide_reference_boundaries(self):
+        marker = b"Salt &amp; wind.\r\n"
+        rows = (
+            "Read __the $name__ result.",
+            "Read __$name here__.",
+            "__Show ?title__",
+            "Read //the $name// result.",
+        )
+        self.path.write_bytes(self.original.replace(marker, marker + ("\r\n".join(rows) + "\r\n").encode()))
+        inventory = self.adapter.inventory_candidates(self.discover(), InventoryPolicy())
+        literal_rows = [row.unit.text for row in inventory.candidates if row.unit and row.unit.text.startswith(("Read ", "Show "))]
+        self.assertEqual(literal_rows, ["Read {{sc:1:open}}the $name{{sc:2:close}} result."])
+
+    def test_complex_or_url_format_stays_outside_translation_scope(self):
+        source_rows = (
+            "Read https://example.test and http://other.test/about.",
+            "Use //server/share// carefully.",
+            "///Runs of delimiters///", "//Mixed ''nested'' format//",
+            "//First// but //second//.", "//Open a cross-line region", "Its closing mark is here//",
+            "//   //", "//123//", "\\>   ",
+            "Ordinary text stays available.",
+        )
+        marker = b"Salt &amp; wind.\r\n"
+        insertion = ("\r\n".join(source_rows) + "\r\n").encode("utf-8")
+        self.path.write_bytes(self.original.replace(marker, marker + insertion))
+        inventory = self.adapter.inventory_candidates(self.discover(), InventoryPolicy())
+        visible = {row.unit.text for row in inventory.candidates if row.unit is not None}
+        self.assertIn("Ordinary text stays available.", visible)
+        self.assertFalse(visible.intersection(source_rows[:-1]))
+        self.assertFalse(any("{{sc:" in text or text in {"Mixed", "First", "Runs of delimiters"} for text in visible))
 
     def test_translation_must_preserve_context_and_validation(self):
         (wiki,) = self.occurrences("Turn left")
