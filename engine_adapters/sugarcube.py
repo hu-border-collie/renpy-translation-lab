@@ -100,6 +100,7 @@ class SugarCubeAdapter:
                 "adapter_version": self.adapter_version,
                 "format_version": FORMAT_VERSION,
                 "inline_body_revision": 1,
+                "link_label_revision": 1,
             }
         )
 
@@ -384,7 +385,7 @@ class SugarCubeAdapter:
         if occurrence.engine != self.engine or occurrence.locator.engine != self.engine:
             raise ValueError("sugarcube.validation.engine")
         digest = _sha(translated_text.encode("utf-8", errors="surrogatepass"))
-        kind, quote = address["kind"], address["quote"]
+        kind = address["kind"]
         try:
             translated_text.encode("utf-8")
         except UnicodeEncodeError:
@@ -395,7 +396,7 @@ class SugarCubeAdapter:
                 ""
                 if translated_text == occurrence.unit.text
                 or safe_translation(
-                    translated_text, kind, quote, expected,
+                    translated_text, kind, expected,
                     tuple(address.get("protected_raw", ())), tuple(address.get("format_wrapper", ())),
                 )
                 else "sugarcube.translation.syntax"
@@ -468,6 +469,9 @@ class SugarCubeAdapter:
                 replacement = escape(json.dumps(item.translated_text, ensure_ascii=False))
                 if kind == "wiki_bare":
                     replacement += "|" + raw
+            elif kind == "macro_label":
+                quote = address["quote"]
+                replacement = escape(item.translated_text.replace(quote, "\\" + quote), quote=False)
             elif protected_raw := address.get("protected_raw"):
                 replacement = render_protected_body(item.translated_text, protected_raw)
             else:

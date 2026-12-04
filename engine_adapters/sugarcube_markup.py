@@ -170,7 +170,11 @@ _MACRO = re.compile(
     rf"<<(?P<closing>/)?(?P<name>[a-zA-Z][\w-]*|[=-])"
     rf"(?P<args>(?:{_DQ}|{_SQ}|[^'\"<>\x60]|>(?!>)|<(?!<))*)>>"
 )
-_STATIC_MACRO_ARGS = re.compile(rf"\s+(?P<label>{_DQ}|{_SQ})(?:\s+(?P<target>{_DQ}|{_SQ}))?\s*")
+_LINK_TARGET_REFERENCE = r"[$_][A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
+_LINK_MACRO_ARGS = re.compile(
+    rf"\s*(?P<label>{_DQ}|{_SQ})(?:\s+(?P<target>{_DQ}|{_SQ}|{_LINK_TARGET_REFERENCE}))?\s*"
+)
+_ESCAPED_LABEL_QUOTE = re.compile(r"""\\(['"])""")
 _QUOTED_ARGUMENT = re.compile(r"""(['"])([^'"\\\r\n]+)\1""")
 _STATIC_SELECTOR = re.compile(r"#[A-Za-z_][\w-]*")
 _HTML_ID = re.compile(r"""(?i)\s+id\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""")
@@ -180,7 +184,12 @@ _WIKI_LINK = re.compile(
     rf"(?P<setter>\]\[(?:{_DQ}|{_SQ}|[^'\"\[\]\r\n])*)?\]\]"
 )
 _LINK_SEPARATOR = re.compile(r"->|<-|\|")
-_WIKI_EXPRESSION = re.compile(r"""["()+*/=:;&?!\x60]|(?:\w\.\w)""")
+_WIKI_EXPRESSION = re.compile(
+    r"""["+=*/:;&\x60]|[A-Za-z_$]\w*\.[A-Za-z_$]"""
+    r"""|(?:^|\w)\(|(?:^|[ \t(])[!?]"""
+)
+_WIKI_FUNCTION_CALL = re.compile(r"[A-Za-z_$][\w$]*[ \t]+\(\s*[\w$.-]*\s*\)")
+_WIKI_PARENTHETICAL = re.compile(r"\([^()]*\)")
 _PLAIN_TAGS = set(
     "a b blockquote br center div em h1 h2 h3 h4 h5 h6 hr i img li ol p s small span strong "
     "sub sup table tbody td th thead tr u ul".split()
@@ -267,7 +276,7 @@ def _literal_issue(text: str) -> str:
 
 
 def safe_translation(
-    text: str, kind: str, quote: str, expected_placeholders: tuple[str, ...] = (),
+    text: str, kind: str, expected_placeholders: tuple[str, ...] = (),
     protected_raw: tuple[str, ...] = (),
     format_wrapper: tuple[str, ...] = (),
 ) -> bool:
@@ -278,8 +287,7 @@ def safe_translation(
         and any(c.isalpha() for c in text)
         and placeholders(text) == expected_placeholders
         and not _literal_issue(_PLACEHOLDER.sub(" ", text) if expected_placeholders else text)
-        and not (kind.startswith("wiki_") and ('"' in text or "|" in text))
-        and not (quote and quote in text)
+        and not (kind.startswith("wiki_") and "|" in text)
     ):
         return False
     tokens = tuple(_PROTECTED_TOKEN.finditer(text))
@@ -369,6 +377,8 @@ class _MarkupScan:
         left = len(raw) - len(raw.lstrip())
         right = len(raw.rstrip())
         value = raw[left:right]
+        if kind == "macro_label":
+            value = _ESCAPED_LABEL_QUOTE.sub(r"\1", value)
         # Action result prose may contain a statically delimited variable or
         # template field. Character properties, expressions and labels stay opaque.
         prose = _SOURCE_PLACEHOLDER.sub(" ", value) if kind == "body" else value
@@ -467,11 +477,20 @@ class _MarkupScan:
         value = raw.strip()
         label += len(raw) - len(raw.lstrip())
         stop = label + len(value)
-        if kind == "wiki_label" and re.fullmatch(rf"{_DQ}|{_SQ}", value) and "\\" not in value:
-            value = value[1:-1]
-        elif kind == "wiki_label" and _WIKI_EXPRESSION.search(value):
-            self.add(Region(*match.span(), "dynamic"))
-            return
+        if kind == "wiki_label":
+            if re.fullmatch(rf"{_DQ}|{_SQ}", value):
+                value = _ESCAPED_LABEL_QUOTE.sub(r"\1", value[1:-1])
+            else:
+                # Quoted phrases and prose parentheticals occur in literal UI labels.
+                # Leave expression-like labels to the story runtime.
+                unquoted = re.sub(_DQ, " ", value)
+                if (
+                    _WIKI_EXPRESSION.search(unquoted)
+                    or _WIKI_FUNCTION_CALL.fullmatch(unquoted)
+                    or re.search(r"[()]", _WIKI_PARENTHETICAL.sub("", unquoted))
+                ):
+                    self.add(Region(*match.span(), "dynamic"))
+                    return
         issue = _literal_issue(value)
         if issue or any(c.isalpha() for c in value):
             self.add(
@@ -512,23 +531,7 @@ class _MarkupScan:
                 self.replacements.add(arg[2][1:])
             self.stack.append(frame)
             if name == "link":
-                label_args = _STATIC_MACRO_ARGS.fullmatch(args)
-                if (
-                    not label_args
-                    or (label_args["target"] and label_args["target"][1:-1] not in self.names)
-                    or "\\" in label_args["label"]
-                ):
-                    self.add(Region(*match.span(), "dynamic"))
-                else:
-                    start, end = label_args.span("label")
-                    offset = match.start("args")
-                    self.literal(
-                        offset + start + 1,
-                        offset + end - 1,
-                        "macro_label",
-                        label_args["label"][0],
-                        label_args["target"][1:-1] if label_args["target"] else "",
-                    )
+                self.link_label(match, args)
         elif name in {"script", "widget"}:
             self.events.append(MarkupEvent(match.start(), "opaque", "", *self.context()))
             return self.opaque(match.end(), f"<</{name}>>", match.start())
@@ -540,6 +543,21 @@ class _MarkupScan:
         else:
             self.events.append(MarkupEvent(match.start(), name, args.strip(), *self.context()))
         return match.end()
+
+    def link_label(self, match: re.Match[str], args: str) -> None:
+        if not (label_args := _LINK_MACRO_ARGS.fullmatch(args)):
+            self.add(Region(*match.span(), "dynamic"))
+            return
+        destination = ""
+        target = label_args["target"]
+        if target and target[0] in "\"'":
+            destination = _ESCAPED_LABEL_QUOTE.sub(r"\1", target[1:-1])
+            if destination not in self.names:
+                self.add(Region(*match.span(), "dynamic"))
+                return
+        start, end = label_args.span("label")
+        offset = match.start("args")
+        self.literal(offset + start + 1, offset + end - 1, "macro_label", label_args["label"][0], destination)
 
     def opaque(self, start: int, closing: str, origin: int, *, report: bool = True) -> int:
         end = self.text.find(closing, start)
