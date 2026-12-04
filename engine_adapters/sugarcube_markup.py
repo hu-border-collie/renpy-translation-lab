@@ -414,6 +414,8 @@ class _MarkupScan:
             if not any(character.isalpha() for character in _SOURCE_PLACEHOLDER.sub(" ", visible)):
                 return False
             plain = " ".join((value[:opening.start()], visible, value[closing.end():])).strip()
+            if _SOURCE_PLACEHOLDER.findall(value) != _SOURCE_PLACEHOLDER.findall(plain):
+                return False
             inner_left = opening.end() + len(inner) - len(inner.lstrip())
             inner_right = opening.end() + len(inner.rstrip())
             if opening.start() == 0 and closing.end() == len(value):

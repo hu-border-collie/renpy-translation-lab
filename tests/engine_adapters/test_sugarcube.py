@@ -341,6 +341,19 @@ class SugarCubeTests(unittest.TestCase):
         expected = "&#95;&#95;请读取 $name 的内容__\r\n".encode()
         self.assertEqual(preview, self.original.replace(marker, marker + expected))
 
+    def test_source_delimiters_cannot_hide_reference_boundaries(self):
+        marker = b"Salt &amp; wind.\r\n"
+        rows = (
+            "Read __the $name__ result.",
+            "Read __$name here__.",
+            "__Show ?title__",
+            "Read //the $name// result.",
+        )
+        self.path.write_bytes(self.original.replace(marker, marker + ("\r\n".join(rows) + "\r\n").encode()))
+        inventory = self.adapter.inventory_candidates(self.discover(), InventoryPolicy())
+        literal_rows = [row.unit.text for row in inventory.candidates if row.unit and row.unit.text.startswith(("Read ", "Show "))]
+        self.assertEqual(literal_rows, ["Read {{sc:1:open}}the $name{{sc:2:close}} result."])
+
     def test_complex_or_url_format_stays_outside_translation_scope(self):
         source_rows = (
             "Read https://example.test and http://other.test/about.",
