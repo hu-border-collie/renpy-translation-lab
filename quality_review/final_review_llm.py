@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from foundation.atomic_io import atomic_write_json, atomic_write_jsonl, atomic_write_text
 
-from quality_review import translation_quality
+from quality_review import glossary_matching, translation_quality
 from providers.gemini_model_catalog import filter_gemini_generation_config, is_gemini_3_model
 from quality_review.final_review import (
     FINAL_REVIEW_QUALITY_MAPPING_VERSION,
@@ -114,20 +114,21 @@ def glossary_hits_for_unit(
     combined = "\n".join(sources)
     if not combined:
         return []
-    hits: list[dict[str, str]] = []
-    seen: set[str] = set()
+    terms = {}
     for term in glossary_terms:
         if not isinstance(term, Mapping):
             continue
         source = str(term.get("source") or "").strip()
-        if not source or source in seen or source not in combined:
+        if not source:
             continue
         target = str(term.get("target") or source).strip() or source
-        hits.append({"source": source, "target": target})
-        seen.add(source)
-        if len(hits) >= max(1, int(limit)):
-            break
-    return hits
+        kind = str(term.get('kind') or 'normalize')
+        override = term.get('case_sensitive')
+        terms.setdefault(source, glossary_matching.GlossaryTerm(
+            source, target, kind, override if isinstance(override, bool) else None,
+        ))
+    hits = glossary_matching.matched_terms(combined, list(terms.values()))
+    return [{'source': term.source, 'target': term.target} for term in hits[:max(1, int(limit))]]
 
 
 def format_shared_review_context(

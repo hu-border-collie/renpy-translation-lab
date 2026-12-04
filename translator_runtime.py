@@ -44,6 +44,7 @@ from foundation.runtime_config_values import (
     parse_config_bool,
 )
 from quality_review import generation_target
+from quality_review import glossary_matching
 from engine_adapters.contracts import ProjectDiscoveryRequest, ValidatedTranslation
 from engine_adapters.coverage import digest_json, export_coverage_package
 from engine_adapters.renpy import RenPyAdapter, build_translation_snapshot
@@ -273,6 +274,7 @@ INCLUDE_FILES = set()
 INCLUDE_PREFIXES = set()
 
 NORMALIZE_TRANSLATION_MAP = {}
+GLOSSARY_CASE_SENSITIVE = {}
 PRESERVE_TERM_ALIASES = {}
 
 SPECIAL_ESCAPES = [
@@ -898,7 +900,9 @@ def refresh_derived_terms():
 
 def load_glossary():
     """Loads glossary terms from glossary.json (separate from API keys)."""
-    global PRESERVE_TERMS, NON_TRANSLATABLE_EXACT, NORMALIZE_TRANSLATION_MAP
+    global PRESERVE_TERMS, NON_TRANSLATABLE_EXACT, NORMALIZE_TRANSLATION_MAP, GLOSSARY_CASE_SENSITIVE
+
+    GLOSSARY_CASE_SENSITIVE = {}
 
     if not os.path.exists(GLOSSARY_FILE):
         print(f"Glossary file not found: {GLOSSARY_FILE} (using defaults).")
@@ -913,6 +917,7 @@ def load_glossary():
         refresh_derived_terms()
         return
 
+    GLOSSARY_CASE_SENSITIVE = glossary_matching.case_overrides(data.get('case_sensitive'))
     preserve_terms = _coerce_str_list(data.get("preserve_terms"))
     if preserve_terms:
         PRESERVE_TERMS = _dedupe_keep_order(preserve_terms)
@@ -3647,6 +3652,7 @@ def retrieve_sync_glossary_hits(target_items):
         normalize_map=NORMALIZE_TRANSLATION_MAP,
         preserve_terms=PRESERVE_TERMS,
         non_translatable_exact=NON_TRANSLATABLE_EXACT,
+        case_sensitive=GLOSSARY_CASE_SENSITIVE,
     )
 
 
@@ -3934,13 +3940,12 @@ def contains_chinese(text):
     return any("\u4e00" <= ch <= "\u9fff" for ch in text)
 
 def _translated_has_renpy_field_for_term(translated, term):
-    if not translated or not term or not term.isalpha():
+    if not translated or not term.source.isalpha():
         return False
-    expected = term.lower()
     for match in RENPY_FIELD_TOKEN_RE.finditer(translated):
         field_name = match.group("name") or ""
-        field_tokens = [token.lower() for token in WORD_TOKEN_RE.findall(field_name)]
-        if field_tokens and field_tokens[0] == expected:
+        field_tokens = WORD_TOKEN_RE.findall(field_name)
+        if field_tokens and glossary_matching.matches_whole_term(field_tokens[0], term):
             return True
     return False
 
@@ -3963,9 +3968,14 @@ def missing_preserved_terms(original, translated):
     if not original or not translated:
         return []
     missing = []
-    for term in PRESERVE_TERMS:
-        if not term or term not in original:
+    terms = glossary_matching.glossary_terms(
+        dict(sorted(NORMALIZE_TRANSLATION_MAP.items())), PRESERVE_TERMS, NON_TRANSLATABLE_EXACT,
+        case_sensitive=GLOSSARY_CASE_SENSITIVE,
+    )
+    for entry in glossary_matching.matched_terms(original, terms):
+        if entry.kind != 'preserve':
             continue
+        term = entry.source
         if _source_usage_excluded_for_preserve_term(original, term):
             continue
         if _translated_contains_preserve_alias(translated, term):
@@ -3977,26 +3987,26 @@ def missing_preserved_terms(original, translated):
                 field_pattern = re.compile(rf"\[{re.escape(field_name)}(?:![^\]]*)?\]")
                 if field_pattern.search(translated):
                     continue
-        # Avoid false positives for short alphabetic fragments (e.g., "Mo" in "Moon").
-        if term.isalpha() and len(term) <= 3:
-            pattern = rf"(?<![A-Za-z0-9_']){re.escape(term)}(?![A-Za-z0-9_'])"
-            if not re.search(pattern, original):
-                continue
-            if not re.search(pattern, translated) and not _translated_has_renpy_field_for_term(translated, term):
-                missing.append(term)
+        if _translated_has_renpy_field_for_term(translated, entry):
             continue
-        if term not in translated:
+        if not glossary_matching.contains_term(translated, entry):
             missing.append(term)
     return missing
+
+
+def is_preserve_term(text):
+    """Recognize a complete configured keep-as-written token or phrase."""
+    return any(glossary_matching.matches_whole_term(text, entry) for entry in
+               glossary_matching.glossary_terms(preserve_terms=PRESERVE_TERMS, case_sensitive=GLOSSARY_CASE_SENSITIVE))
 
 
 def is_non_translatable(text):
     if not text:
         return True
     stripped = text.strip()
-    if text in PRESERVE_TERMS or text in NON_TRANSLATABLE_EXACT:
-        return True
-    if stripped in PRESERVE_TERMS or stripped in NON_TRANSLATABLE_EXACT:
+    if is_preserve_term(stripped) or any(glossary_matching.matches_whole_term(stripped, entry) for entry in
+            glossary_matching.glossary_terms(non_translatable_exact=NON_TRANSLATABLE_EXACT,
+                                             case_sensitive=GLOSSARY_CASE_SENSITIVE)):
         return True
     if NON_TRANSLATABLE_TAG_ONLY.match(stripped):
         return True
@@ -4053,8 +4063,7 @@ def is_name_hint(text):
         return False
 
     if len(tokens) <= 3:
-        lower_tokens = [token.lower() for token in tokens]
-        if all(token in PRESERVE_TERMS_LOWER for token in lower_tokens):
+        if all(is_preserve_term(token) for token in tokens):
             return True
 
     return False
@@ -4071,12 +4080,11 @@ def is_sound_name_hint(text):
     if not tokens or len(tokens) > 3:
         return False
 
-    lower_tokens = [token.lower() for token in tokens]
-    if not any(token in PRESERVE_TERMS_LOWER for token in lower_tokens):
+    if not any(is_preserve_term(token) for token in tokens):
         return False
 
-    for token in lower_tokens:
-        if token in PRESERVE_TERMS_LOWER:
+    for token in tokens:
+        if is_preserve_term(token):
             continue
         if len(token) <= 4:
             continue
@@ -4100,8 +4108,7 @@ def is_name_like(text):
     tokens = WORD_TOKEN_RE.findall(cleaned)
     if not tokens:
         return False
-    lower_tokens = [token.lower() for token in tokens]
-    return all(token in PRESERVE_TERMS_LOWER for token in lower_tokens)
+    return all(is_preserve_term(token) for token in tokens)
 
 
 def is_short_effect(text):
@@ -4127,7 +4134,7 @@ def is_short_effect(text):
         token = tokens[0]
         if SHORT_EFFECT_TOKEN_RE.fullmatch(token):
             return True
-        if token.lower() in PRESERVE_TERMS_LOWER:
+        if is_preserve_term(token):
             return True
         if REPEATED_CHAR_RE.search(token):
             return True
@@ -4137,17 +4144,31 @@ def is_short_effect(text):
     return False
 
 def apply_normalization(text):
-    if not text:
+    """Apply glossary replacements without cascading or modifying Ren'Py controls."""
+    if not text or not NORMALIZE_TRANSLATION_MAP:
         return text
-    for old, new in NORMALIZE_TRANSLATION_MAP.items():
-        text = text.replace(old, new)
-    return text
+    terms = glossary_matching.glossary_terms(
+        NORMALIZE_TRANSLATION_MAP, PRESERVE_TERMS, NON_TRANSLATABLE_EXACT,
+        case_sensitive=GLOSSARY_CASE_SENSITIVE,
+    )
+    protected = sorted(match.span() for pattern in (RENPY_TAG_RE, RENPY_FIELD_RE, PERCENT_FORMAT_TOKEN_RE)
+                       for match in pattern.finditer(text))
+    parts = []
+    start = 0
+    for left, right, index, _ in glossary_matching.matched_spans(text, terms):
+        if terms[index].kind != 'normalize' or any(begin < right and left < end for begin, end in protected):
+            continue
+        parts.extend((text[start:left], terms[index].target))
+        start = right
+    parts.append(text[start:])
+    return ''.join(parts)
 
 
-def _extract_word_tokens(text):
+def _extract_word_tokens(text, *, preserve_case=False):
     cleaned = RENPY_TAG_RE.sub("", text or "")
     cleaned = RENPY_FIELD_RE.sub("", cleaned)
-    return [token.lower() for token in WORD_TOKEN_RE.findall(cleaned)]
+    tokens = WORD_TOKEN_RE.findall(cleaned)
+    return tokens if preserve_case else [token.lower() for token in tokens]
 
 
 def _term_token_sequence_matches(tokens, terms):
@@ -4157,14 +4178,15 @@ def _term_token_sequence_matches(tokens, terms):
     for term in terms:
         if not isinstance(term, str) or not term.strip():
             continue
-        term_tokens = tuple(_extract_word_tokens(term))
+        term_tokens = tuple(_extract_word_tokens(term, preserve_case=True))
         if not term_tokens:
             continue
-        if token_tuple == term_tokens:
-            return True
         if len(token_tuple) % len(term_tokens) == 0:
-            repeated = term_tokens * (len(token_tuple) // len(term_tokens))
-            if token_tuple == repeated:
+            phrase = glossary_matching.GlossaryTerm(' '.join(term_tokens), term, 'preserve',
+                                                     GLOSSARY_CASE_SENSITIVE.get(term))
+            width = len(term_tokens)
+            if all(glossary_matching.matches_whole_term(' '.join(token_tuple[i:i + width]), phrase)
+                   for i in range(0, len(token_tuple), width)):
                 return True
     return False
 
@@ -4177,14 +4199,13 @@ def allow_non_chinese_term_translation(original, translated, known_terms=None):
     if is_non_translatable(original):
         return True
 
-    original_tokens = _extract_word_tokens(original)
-    translated_tokens = _extract_word_tokens(translated)
+    original_tokens = _extract_word_tokens(original, preserve_case=True)
+    translated_tokens = _extract_word_tokens(translated, preserve_case=True)
     if not original_tokens or not translated_tokens:
         return False
-    if original_tokens != translated_tokens:
+    if [token.casefold() for token in original_tokens] != [token.casefold() for token in translated_tokens]:
         return False
 
-    allowed_terms = set(PRESERVE_TERMS_LOWER)
     known_term_strings = list(PRESERVE_TERMS)
     if known_terms:
         known_term_strings.extend(
@@ -4192,16 +4213,11 @@ def allow_non_chinese_term_translation(original, translated, known_terms=None):
             for term in known_terms
             if isinstance(term, str) and str(term).strip()
         )
-        allowed_terms.update(
-            str(term).strip().lower()
-            for term in known_terms
-            if isinstance(term, str) and str(term).strip()
-        )
-    if not allowed_terms and not known_term_strings:
+    if not known_term_strings:
         return False
     if _term_token_sequence_matches(original_tokens, known_term_strings):
         return True
-    return all(token in allowed_terms for token in original_tokens)
+    return all(_term_token_sequence_matches([token], known_term_strings) for token in original_tokens)
 
 
 def validate_translation(original, translated):
@@ -5500,6 +5516,7 @@ def build_sync_translation_plan(
     preserve_terms = list(PRESERVE_TERMS)
     normalize_map = dict(NORMALIZE_TRANSLATION_MAP)
     non_translatable_exact = set(NON_TRANSLATABLE_EXACT)
+    glossary_case_sensitive = dict(GLOSSARY_CASE_SENSITIVE)
     macro_setting = str(SYNC_MACRO_SETTING or '')
     retrieval_enabled = (
         SYNC_RAG_ENABLED
@@ -5544,6 +5561,7 @@ def build_sync_translation_plan(
             preserve_terms=preserve_terms,
             normalize_map=normalize_map,
             non_translatable_exact=non_translatable_exact,
+            glossary_case_sensitive=glossary_case_sensitive,
             macro_setting=macro_setting,
             retrieval_blocks_provider=retrieval_blocks_provider,
             analysis_blocks_provider=analysis_blocks_provider,
@@ -5644,6 +5662,7 @@ def build_sync_translation_plan(
                 'preserve_terms': preserve_terms,
                 'normalize_map': normalize_map,
                 'non_translatable_exact': non_translatable_exact,
+                'glossary_case_sensitive': glossary_case_sensitive,
                 'macro_setting': macro_setting,
             })
             return {'text': '', 'diagnostics': {'reason': 'preflight_skipped'}}
@@ -5728,6 +5747,7 @@ def build_sync_translation_plan(
             'preserve_terms': preserve_terms,
             'normalize_map': normalize_map,
             'non_translatable_exact': non_translatable_exact,
+            'glossary_case_sensitive': glossary_case_sensitive,
             'macro_setting': macro_setting,
         })
         return {
@@ -5830,11 +5850,13 @@ def _restore_sync_request_capture(capture, live_request, request):
     """Check local prompt inputs and recover the saved reference layers."""
     from quality_review import structure_protection
 
+    legacy_matching = not request.transport_metadata.get(translation_plan.GLOSSARY_MATCHING_VERSION_KEY)
     lexical_text = translation_plan.render_lexical_glossary_text(
         translation_plan.retrieve_lexical_glossary_hits(
             capture['target_items'], preserve_terms=capture['preserve_terms'],
             normalize_map=capture['normalize_map'],
             non_translatable_exact=capture['non_translatable_exact'],
+            case_sensitive=capture.get('glossary_case_sensitive'), legacy_matching=legacy_matching,
         ),
     )
     references = translation_plan.frozen_reference_blocks(request, lexical_text)
@@ -5866,6 +5888,7 @@ def _restore_sync_request_capture(capture, live_request, request):
         raise ValueError('frozen root request differs from current local inputs')
     return {
         **capture,
+        'legacy_glossary_matching': legacy_matching,
         'retrieval_blocks_text': references.get(translation_plan.CONTEXT_LAYER_RETRIEVAL, ''),
         'analysis_blocks_text': references.get(translation_plan.CONTEXT_LAYER_ANALYSIS, ''),
     }
@@ -5994,6 +6017,8 @@ class SyncTranslationExecutionContext:
             'context_policy': capture.get('context_policy'),
             'preserve_terms': list(capture.get('preserve_terms') or []),
             'normalize_map': dict(capture.get('normalize_map') or {}),
+            'glossary_case_sensitive': dict(capture.get('glossary_case_sensitive') or {}),
+            'legacy_glossary_matching': bool(capture.get('legacy_glossary_matching')),
             'non_translatable_exact': list(
                 capture.get('non_translatable_exact') or []
             ),
@@ -6833,6 +6858,8 @@ def derive_sync_retry_request(parent_request, batch, request_context, suffix, ki
         context_policy=context.get('context_policy') or _sync_plan_context_policy(),
         preserve_terms=context.get('preserve_terms', PRESERVE_TERMS),
         normalize_map=context.get('normalize_map', NORMALIZE_TRANSLATION_MAP),
+        glossary_case_sensitive=context.get('glossary_case_sensitive', GLOSSARY_CASE_SENSITIVE),
+        legacy_glossary_matching=context.get('legacy_glossary_matching', False),
         non_translatable_exact=context.get(
             'non_translatable_exact', NON_TRANSLATABLE_EXACT
         ),

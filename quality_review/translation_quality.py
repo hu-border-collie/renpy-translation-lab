@@ -23,6 +23,8 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from quality_review import glossary_matching
+
 QUALITY_FINDING_SCHEMA_VERSION = 1
 QUALITY_RULE_SCHEMA_VERSION = 1
 
@@ -390,7 +392,7 @@ def policy_digest(policy: Mapping[str, Any] | None) -> str:
 
 
 def glossary_digest(glossary_map: Mapping[str, str] | None) -> str:
-    """Stable digest of the glossary pairs actually consumed by quality rules."""
+    """Stable digest of the glossary inputs actually consumed by quality rules."""
 
     entries = [
         [str(source), str(target)]
@@ -398,8 +400,9 @@ def glossary_digest(glossary_map: Mapping[str, str] | None) -> str:
         if str(source).strip() or str(target).strip()
     ]
     entries.sort(key=lambda pair: (pair[0], pair[1]))
+    context = getattr(glossary_map, 'matching_context', {})
     serialized = json.dumps(
-        entries,
+        {'entries': entries, 'matching_version': glossary_matching.VERSION, **context} if entries or context else [],
         ensure_ascii=False,
         sort_keys=True,
         separators=(',', ':'),
@@ -709,6 +712,21 @@ def check_suspicious_english_residue(
     return evidence
 
 
+class _QualityGlossary(dict):
+    def __init__(self, mapping, data):
+        super().__init__(mapping)
+        self.matching_context = {}
+        for field in ('preserve_terms', 'non_translatable_exact'):
+            terms = data.get(field)
+            if isinstance(terms, list):
+                cleaned = sorted({term.strip() for term in terms if isinstance(term, str) and term.strip()})
+                if cleaned:
+                    self.matching_context[field] = cleaned
+        if overrides := glossary_matching.case_overrides(data.get('case_sensitive')):
+            self.matching_context['case_sensitive'] = overrides
+        self.terms = glossary_matching.glossary_terms(dict(sorted(self.items())), **self.matching_context)
+
+
 def load_glossary_map(
     glossary_path: str | os.PathLike[str],
     *,
@@ -746,7 +764,7 @@ def load_glossary_map(
         target = str(raw_target).strip()
         if source and target:
             result[source] = target
-    return result
+    return _QualityGlossary(result, data)
 
 
 def _load_glossary_map(manifest: Mapping[str, Any] | None) -> dict[str, str]:
@@ -765,25 +783,6 @@ def _load_glossary_map(manifest: Mapping[str, Any] | None) -> dict[str, str]:
     return load_glossary_map(glossary_path, base_dir=base_dir)
 
 
-def _contains_glossary_term(text: str, term: str) -> bool:
-    """Return whether *term* occurs as a word, not as a substring.
-
-    Short Latin glossary entries such as ``art`` must not match inside
-    ``heart`` or ``start``.
-    """
-
-    if not text or not term:
-        return False
-    if re.fullmatch(r"[A-Za-z0-9_'\-\s]+", term) and any(ch.isalpha() for ch in term):
-        return bool(
-            re.search(
-                rf"(?<![A-Za-z0-9_'\-]){re.escape(term)}(?![A-Za-z0-9_'\-])",
-                text,
-            )
-        )
-    return term in text
-
-
 def check_glossary_term_not_applied(
     subject: Mapping[str, Any],
     glossary_map: Mapping[str, str],
@@ -793,17 +792,19 @@ def check_glossary_term_not_applied(
     if not source_text or not translation or not glossary_map:
         return []
     evidence: list[dict[str, Any]] = []
-    for source, target in glossary_map.items():
-        if not _contains_glossary_term(source_text, source):
+    terms = getattr(glossary_map, 'terms', None)
+    if terms is None:
+        terms = glossary_matching.glossary_terms(dict(sorted(glossary_map.items())))
+    for term in glossary_matching.matched_terms(source_text, terms):
+        if term.kind != 'normalize':
             continue
         # A mechanical rule cannot prove a free but correct translation is
         # missing the glossary target.  It can, however, flag the source term
         # still visible verbatim in the translated output.
-        if _contains_glossary_term(translation, source) and not _contains_glossary_term(
-            translation,
-            target,
+        if glossary_matching.contains_term(translation, term) and not glossary_matching.contains_term(
+            translation, glossary_matching.GlossaryTerm(term.target, ''),
         ):
-            evidence.append({'source': source, 'target': target})
+            evidence.append({'source': term.source, 'target': term.target})
     return evidence
 
 
@@ -942,7 +943,7 @@ def check_subject(
     """Run every enabled mechanical rule against one translated item."""
 
     effective = normalize_policy(policy)
-    glossary = dict(glossary_map or {})
+    glossary = glossary_map or {}
     findings: list[dict[str, Any]] = []
     if not _as_bool(effective.get('enabled'), True):
         return findings
@@ -981,7 +982,7 @@ def check_quality(
     """Run all rules over a collection of translated items."""
 
     effective = policy if isinstance(policy, Mapping) else effective_policy(manifest)
-    glossary = dict(glossary_map or {})
+    glossary = glossary_map or {}
     if glossary_map is None and isinstance(manifest, Mapping):
         glossary = _load_glossary_map(manifest)
     findings: list[dict[str, Any]] = []

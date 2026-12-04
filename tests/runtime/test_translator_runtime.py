@@ -711,6 +711,15 @@ class TranslatorRuntimeRegressionTests(unittest.TestCase):
             self.assertEqual(runtime.missing_preserved_terms('Moon rises.', '月亮升起。'), [])
             self.assertEqual(runtime.missing_preserved_terms('Lou laughs.', 'CloudLou笑了。'), ['Lou'])
 
+    def test_normalization_respects_keep_phrases_boundaries_and_renpy_fields(self):
+        with (
+            mock.patch.object(runtime, 'PRESERVE_TERMS', ['North Gate']),
+            mock.patch.object(runtime, 'NORMALIZE_TRANSLATION_MAP', {'Gate': '门', 'Credits': '积分', 'ID': '编号'}),
+            mock.patch.object(runtime, 'GLOSSARY_CASE_SENSITIVE', {}),
+        ):
+            self.assertEqual(runtime.apply_normalization('north gate, gatekeeper, gate: [credits] credits id ID'),
+                             'north gate, gatekeeper, 门: [credits] 积分 id 编号')
+
     def test_short_preserve_terms_do_not_match_contractions(self):
         with (
             mock.patch.object(runtime, 'PRESERVE_TERMS', ['Don']),
@@ -986,7 +995,11 @@ class TranslatorRuntimeRegressionTests(unittest.TestCase):
         )
 
     def test_batch_non_chinese_allowance_accepts_preserved_names_and_acronyms(self):
-        with mock.patch.object(runtime, 'PRESERVE_TERMS_LOWER', {'sampleactor', 'examplecreator'}):
+        with (
+            mock.patch.object(runtime, 'PRESERVE_TERMS', ['SampleActor', 'ExampleCreator', 'US']),
+            mock.patch.object(runtime, 'PRESERVE_TERMS_LOWER', {'sampleactor', 'examplecreator', 'us'}),
+        ):
+            self.assertFalse(batch_mod.looks_like_preserved_or_acronym_text('us'))
             self.assertTrue(batch_mod.allow_non_chinese_batch_translation(
                 {},
                 {'glossary_hits': [], 'history_hits': []},

@@ -971,6 +971,31 @@ class SugarCubeProductTests(unittest.TestCase):
         _, rechecked = self.cli('check', run)
         self.assertEqual(rechecked['status'], 'already_applied', rechecked)
 
+    def test_preflight_sync_and_check_share_case_and_boundary_rules(self):
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.', b'The ferry costs credits. Show us the painting.', 1,
+        ))
+        self.glossary(Credits='积分', US='美国', art='艺术')
+        self.approve()
+        _, preflight = self.cli('translate-preflight', '--strategy', 'sync')
+        self.assertEqual(preflight['status'], 'ready', preflight)
+        self.assertEqual(preflight['result']['glossary']['matched'], 1)
+        self.model.assert_not_called()
+
+        _, started = self.cli('sync-start')
+        self.assertEqual(started['status'], 'completed', started)
+        sent = json.loads(self.model.call_args.args[0]['contents'])
+        self.assertEqual(sent['project_context']['glossary'], [
+            {'kind': 'normalize', 'source': 'Credits', 'target': '积分'},
+        ])
+        run = started['result']['run_id']
+        preview = self.check(run)
+        findings = [json.loads(line) for line in preview.with_name('sugarcube_quality.jsonl')
+                    .read_text(encoding='utf-8').splitlines()]
+        evidence = [json.loads(finding['evidence']) for finding in findings
+                    if finding['reason_code'] == 'quality.glossary.term_not_applied']
+        self.assertEqual(evidence, [{'source': 'Credits', 'target': '积分'}])
+
     def test_changed_preview_source_or_output_blocks_writeback(self):
         run = self.completed()
         preview = self.check(run)

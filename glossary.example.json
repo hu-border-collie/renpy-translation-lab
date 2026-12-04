@@ -13,5 +13,8 @@
   ],
   "normalize_map": {
     "...": "……"
+  },
+  "case_sensitive": {
+    "CharacterName": true
   }
 }

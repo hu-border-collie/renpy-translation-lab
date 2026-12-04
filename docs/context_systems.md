@@ -20,6 +20,12 @@ Embedding。关闭 RAG/Embedding 只关闭检索层，不会移除这些项目�
 匹配调用 embedding Provider。普通 Sync 可按项目开关消费 Source Index 与已发布的 Project
 Analysis brief；两者默认关闭，draft/stale/missing brief 不会静默注入。
 
+## 术语的大小写与词边界
+
+初译预检、翻译请求和译后术语检查共用词法规则。普通英文单词和短语按词边界匹配，默认忽略大小写。词内撇号、连字符和下划线属于边界判定的一部分，例如 `Tech` 不会拆出 `Tech-Priest`。相互重叠时优先使用长词，同一位置的大小写变体优先使用拼写完全相同的词条。同译名的大小写变体在一个请求内合并为一次提示，单独出现的短词仍可命中。
+
+全大写 ASCII 单词与 `non_translatable_exact` 默认区分大小写。需要覆盖某一条规则时，可在 `glossary.json` 中添加 `"case_sensitive": {"Badge": true, "NPC": false}`。键必须与词表里的原词拼写一致。此字段可省略，原有 `normalize_map`、`preserve_terms` 和 `non_translatable_exact` 格式继续可用。`check` 的机械术语规则报告原文术语残留，译名质量仍由审校判断。
+
 ## 如何选择上下文层
 
 MV 的限定路线见 [MV 预处理](rpgmaker_mv_sync.md#同步关键词原文索引与已审阅历史)。

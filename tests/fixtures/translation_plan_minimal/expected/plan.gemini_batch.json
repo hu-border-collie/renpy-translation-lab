@@ -150,7 +150,7 @@
     },
     "provider": "openai_compatible"
   },
-  "plan_fingerprint": "7d3c65d64baed605",
+  "plan_fingerprint": "5c1054eb8fadf23d",
   "plan_id": "6e210e07ff44ed7c",
   "request_summaries": [
     {
@@ -247,7 +247,7 @@
         "total_char_used": 972
       },
       "prompt_fingerprint": "24f4de29a3b4344f",
-      "request_fingerprint": "aad35d3221736c09",
+      "request_fingerprint": "82f2ebdb2d657173",
       "request_id": "8eca9ba1bb3780c6"
     },
     {
@@ -345,7 +345,7 @@
         "total_char_used": 1086
       },
       "prompt_fingerprint": "33c3ce20e25caa4c",
-      "request_fingerprint": "b604e7e27083c8d1",
+      "request_fingerprint": "5e810718c8a55cdb",
       "request_id": "dcd6932ee0a09722"
     },
     {
@@ -439,7 +439,7 @@
         "total_char_used": 548
       },
       "prompt_fingerprint": "13de6315f5190850",
-      "request_fingerprint": "12288f0526d2a085",
+      "request_fingerprint": "a5431627ac4730dc",
       "request_id": "1190f0edad638ad0"
     }
   ],
