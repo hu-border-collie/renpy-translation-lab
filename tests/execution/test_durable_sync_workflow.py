@@ -201,15 +201,19 @@ class DurableSyncWorkflowTests(unittest.TestCase):
             root = Path(tmp).resolve()
             source = self._resume_fixture(root)
             protected = (
-                'Credits.png', 'credits.ogg', 'images/Credits.png', 'https://example.org/credits',
-                'images/End Credits.png', 'audio/menu/End Credits.ogg', 'End Credits.png',
-                'Art Assets/End Credits.PNG', '{i}images/End Credits.png{/i}',
+                'Credits.png', 'credits.ogg', 'images/Credits.png', 'audio/menu/credits.ogg',
+                'https://example.org/credits', 'images/End Credits.png', 'audio/menu/End Credits.ogg',
+                r'images\End Credits.png', r'C:\Credits.png', '{i}images/End Credits.png{/i}',
             )
             translatable = (
                 'credits.', 'credits)', '(credits)', 'We still have credits.',
-                'Please open images/End Credits.png.', 'Use End Credits.png rather than the old copy',
+                'Please open End Credits.png', 'Stop. Open images/End Credits.png',
+                'Open images/End Credits.png', 'Open End Credits.png first.', 'Check images/End Credits.png.',
+                'End Credits.png', 'Art Assets/End Credits.PNG', 'images/Stop. Open End Credits.png',
+                'images/End Credits, please.png', 'images/End Credits.unknown',
             )
-            source.write_text(''.join(f'    "{line}"\n' for line in (*protected, *translatable)), encoding='utf-8')
+            source.write_text(''.join(f'    {json.dumps(line)}\n' for line in (*protected, *translatable)),
+                              encoding='utf-8')
             with (
                 _runtime_fixture(root),
                 mock.patch.multiple(

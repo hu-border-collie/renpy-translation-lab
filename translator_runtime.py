@@ -396,14 +396,15 @@ FILE_EXTENSIONS = (
     "webm", "mp4", "avi", "json", "rpy", "ttf", "otf",
 )
 FILE_EXTENSION_PATTERN = "|".join(FILE_EXTENSIONS)
-_ASSET_PATH_PREFIX = r"(?:[A-Za-z]:[/\\]|[/\\]{1,2})?"
-_SPACED_ASSET_SEGMENT = r"[\w.-]+(?: +[\w.-]+)*"
+_ASSET_PATH_ROOT = r"(?:[A-Za-z]:[/\\]|[/\\]{1,2})"
+_ASSET_DIRECTORY = r"[A-Za-z0-9_-]+[/\\]"
+_ASSET_FILE_STEM = r"[\w-]+(?:(?: +|\.)[\w-]+)*"
 _RESOURCE_FILE_RE = re.compile(
-    rf"{_ASSET_PATH_PREFIX}(?:{_SPACED_ASSET_SEGMENT}[/\\])*"
-    rf"{_SPACED_ASSET_SEGMENT}\.(?:{FILE_EXTENSION_PATTERN})",
-    re.IGNORECASE,
+    rf"(?:{_ASSET_PATH_ROOT}[\w.-]+|"
+    rf"(?:{_ASSET_PATH_ROOT}|{_ASSET_DIRECTORY})(?:{_ASSET_DIRECTORY})*{_ASSET_FILE_STEM})"
+    rf"\.(?i:{FILE_EXTENSION_PATTERN})",
 )
-_COMPACT_PATH_RE = re.compile(rf"{_ASSET_PATH_PREFIX}[\w.-]+(?:[/\\][\w.-]+)+")
+_COMPACT_PATH_RE = re.compile(rf"{_ASSET_PATH_ROOT}?[\w.-]+(?:[/\\][\w.-]+)+")
 EFFECT_MAX_LENGTH = 12
 
 
@@ -4023,7 +4024,7 @@ def _strip_glossary_line_punctuation(text):
 
 
 def is_renpy_asset_literal(text):
-    """Recognize a whole resource reference, with known extensions for paths containing spaces."""
+    """Recognize a resource literal, allowing spaces only in a qualified filename."""
     return bool(
         FILE_NAME_SIMPLE_RE.fullmatch(text)
         or _COMPACT_PATH_RE.fullmatch(text)
