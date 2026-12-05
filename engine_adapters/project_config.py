@@ -334,11 +334,12 @@ SUGARCUBE_BATCH_MANIFEST_KIND = 'sugarcube_gemini_batch_offline'
 SUGARCUBE_BATCH_RECOVERY_OPERATIONS = frozenset({
     'sugarcube-batch-collect', 'sugarcube-batch-retry', 'sugarcube-batch-sync',
 })
+SUGARCUBE_REVISION_OPERATIONS = frozenset({'sugarcube-query', 'sugarcube-revise'})
 _SUGARCUBE_BATCH_SHARED_OPERATIONS = frozenset({'submit', 'recover-submit', 'status', 'download'})
 _SUGARCUBE_ONLY_MANIFEST_OPERATIONS = SUGARCUBE_BATCH_RECOVERY_OPERATIONS | {'sugarcube-batch-verify'}
 _SUGARCUBE_ONLY_BATCH_OPERATIONS = _SUGARCUBE_ONLY_MANIFEST_OPERATIONS | {'sugarcube-batch-build'}
 _SUGARCUBE_BATCH_MANIFEST_REQUIRED = _SUGARCUBE_BATCH_SHARED_OPERATIONS | _SUGARCUBE_ONLY_MANIFEST_OPERATIONS
-SUGARCUBE_BATCH_MANIFEST_OPERATIONS = _SUGARCUBE_BATCH_MANIFEST_REQUIRED | {'check', 'apply'}
+SUGARCUBE_BATCH_MANIFEST_OPERATIONS = _SUGARCUBE_BATCH_MANIFEST_REQUIRED | SUGARCUBE_REVISION_OPERATIONS | {'check', 'apply'}
 
 _SUGARCUBE_SUPPORTED_OPERATIONS = frozenset({
     'doctor', 'translate-preflight', 'coverage-status', 'coverage-review-import',
@@ -347,6 +348,7 @@ _SUGARCUBE_SUPPORTED_OPERATIONS = frozenset({
     'sugarcube-batch-build', *_SUGARCUBE_BATCH_MANIFEST_REQUIRED,
     'sugarcube-keywords', 'merge-keywords-to-glossary',
     'sugarcube-macro-draft', 'sugarcube-macro-preview', 'sugarcube-macro-publish',
+    *SUGARCUBE_REVISION_OPERATIONS,
 })
 
 
@@ -371,7 +373,7 @@ def engine_supports_operation(engine: str, operation: str, *, manifest_kind: str
     """
     if manifest_kind == SUGARCUBE_BATCH_MANIFEST_KIND:
         return engine == 'sugarcube' and operation in SUGARCUBE_BATCH_MANIFEST_OPERATIONS
-    if engine != 'sugarcube' and operation in _SUGARCUBE_ONLY_BATCH_OPERATIONS:
+    if engine != 'sugarcube' and operation in (_SUGARCUBE_ONLY_BATCH_OPERATIONS | SUGARCUBE_REVISION_OPERATIONS):
         return False
     if engine == 'sugarcube' and manifest_kind is not None:
         if operation in _SUGARCUBE_BATCH_MANIFEST_REQUIRED:
@@ -415,6 +417,8 @@ def require_engine_operation(
                 raise ValueError('Open the SugarCube project that owns this Batch manifest.')
             if operation in _SUGARCUBE_ONLY_BATCH_OPERATIONS:
                 raise ValueError('Select a SugarCube project to use SugarCube Batch commands.')
+            if operation in SUGARCUBE_REVISION_OPERATIONS:
+                raise ValueError('Select a SugarCube project to query or revise stored translations.')
         if engine == 'sugarcube':
             if operation in _SUGARCUBE_BATCH_MANIFEST_REQUIRED:
                 raise ValueError(f'{operation} requires an explicit SugarCube Batch manifest.')

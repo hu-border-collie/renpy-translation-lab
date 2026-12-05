@@ -282,6 +282,23 @@ python gemini_translate_batch.py apply <RUN>
 
 完成覆盖审阅后再导入相应 JSON。运行与检查产物保存在项目的 `logs/sync_runs/`。检查通过后，打开返回的 HTML 预览，核对正文、选项和状态差分，再执行 `apply`。检查清单绑定结果、源快照、译版预览和输出路径。结构阻断、配置为阻断的质量问题或绑定对象发生变化时，写回停止。输出经过原子落盘，重复应用会复核已写出的 HTML。
 
+#### 定点订正已入库译文
+
+这组离线命令可使用耐久 Sync 运行 ID、运行目录或 SugarCube Batch 父清单。查询可以组合精确的 passage 名称或 ID、`candidate_id`、原文子串和当前译文子串。结果按源 HTML 中的位置排列，JSON 还返回每条译文的修订历史。
+
+```powershell
+python gemini_translate_batch.py sugarcube-query <RUN_OR_PARENT> --passage "Canal Crossing" --source-contains "ferry" --output json
+python gemini_translate_batch.py sugarcube-query <RUN_OR_PARENT> --translation-contains "渡船"
+python gemini_translate_batch.py sugarcube-revise <RUN_OR_PARENT> --candidate-id <ID> --translated-text "渡船即将启航。" --reason "统一用语" --dry-run
+python gemini_translate_batch.py sugarcube-revise <RUN_OR_PARENT> --patch corrections.json
+python gemini_translate_batch.py check <RUN_OR_PARENT> --output json
+python gemini_translate_batch.py apply <RUN_OR_PARENT>
+```
+
+同一条单项命令去掉 `--dry-run` 即可保存。补丁使用 UTF-8 JSON 数组或每行一个对象的 JSONL。每条填写 `candidate_id` 和 `translated_text`，也可附上 `reason`。补丁可先加 `--dry-run` 预览，`--output-file` 必须指向与补丁不同的文件。同一对象出现重复字段，或任一 ID 无效、重复、未译或在范围外时，整批拒绝。修订历史记录修改前后的译文、人工来源、原因与时间。要恢复旧译文，把历史中的旧文本作为一次新修订提交。
+
+保存实际变更后，旧检查和它绑定的 HTML 预览立即失效，`apply --force` 也会被拦下。重新运行 `check` 进行完整的结构和机械质量校验，确认 `writeback_gate.decision` 为 `allow` 后，打开新预览核对改动，再执行 `apply`。已有正式译版时，先将 `sugarcube.output_html` 改为项目内尚未使用的文件名，再执行检查和导出。原始 HTML、已存在的译版和提供商入库记录均受保留。定点订正入口目前仅提供 Core 和 CLI。
+
 如果进程中断且运行仍可恢复，使用 `sync-resume <RUN>`。次数或时限耗尽后，通过 `sync-status <RUN>` 确认运行已结束，调整预算，再用 `sync-derive <RUN>` 派生。保持源 HTML、覆盖审阅范围、请求分组和模型配置一致。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标。最终对收齐全量结果的派生运行执行 `check`、审阅绑定预览、再 `apply`。单条结构失败也可使用这一流程补译。 [适配方案](plans/twine-sugarcube-adapter.md)
 
 ### 1. 生成预览

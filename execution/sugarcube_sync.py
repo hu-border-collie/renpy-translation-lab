@@ -561,7 +561,15 @@ class SugarCubeSync:
             raise ValueError("SugarCube supplement target identity changed.")
         return subset
 
-    def _check_plan_scope(self, store):
+    def matches_source_identity(self, frozen, *, allow_output_change=False):
+        """Allow a different release path only for local review and export."""
+        if allow_output_change:
+            frozen = {**frozen, "material_identity": {
+                **frozen["material_identity"], "output_html": self.source_identity["material_identity"]["output_html"],
+            }}
+        return frozen == self.source_identity
+
+    def _check_plan_scope(self, store, *, allow_output_change=False):
         plan = store.get_plan(verify_hash=True)["plan"]
         plans.validate_plan_fingerprint(plan)
         if (
@@ -569,7 +577,7 @@ class SugarCubeSync:
             or plan["context_policy"].get("prompt_version") != _PROMPT_VERSION
         ):
             raise ValueError("sugarcube.sync.incompatible_plan")
-        if plan["source_identity"] != self.source_identity:
+        if not self.matches_source_identity(plan["source_identity"], allow_output_change=allow_output_change):
             raise ValueError("sugarcube.sync.stale_source")
         targets = [item for chunk in plan["chunks"] for item in chunk["unit_ids"]]
         if len(targets) != len(self.occurrences) or set(targets) != self.occurrences.keys():
@@ -670,7 +678,11 @@ class SugarCubeSync:
 
     def validated_winners(self, store, *, require_complete=False):
         """Read only integrity-checked winners, including those in a partial run."""
-        self._check_plan_scope(store)
+        return self.validate_stored_translations(self.stored_translations(store, require_complete=require_complete))
+
+    def stored_translations(self, store, *, require_complete=False, allow_output_change=False):
+        """Read provider winners without changing their provenance or applying manual edits."""
+        self._check_plan_scope(store, allow_output_change=allow_output_change)
         self._live_documents()
         if store.verify_integrity():
             raise ValueError("sugarcube.sync.run_integrity")
@@ -679,20 +691,28 @@ class SugarCubeSync:
             require_complete and results.keys() != self.occurrences.keys()
         ):
             raise ValueError("sugarcube.sync.result_scope_changed")
-        validated = []
-        for item, occurrence in self.occurrences.items():
-            if item not in results:
-                continue
-            row = results[item]
+        translations = {}
+        for item, row in results.items():
             translation = json.loads(row["translation_payload_json"])
             if (
                 not isinstance(translation, str) or not translation.strip()
                 or payload_sha256(translation) != row["translation_digest"]
             ):
                 raise ValueError("sugarcube.sync.invalid_result")
+            translations[item] = translation
+        return translations
+
+    def validate_stored_translations(self, translations):
+        """Run adapter structure validation on the effective text for each stored target."""
+        validated = []
+        for item, occurrence in self.occurrences.items():
+            if item not in translations:
+                continue
+            translation = translations[item]
             validation = self.adapter.validate_translation(occurrence, translation)
             if validation.status != "pass":
-                raise ValueError("sugarcube.sync.invalid_result")
+                raise ValueError(f"sugarcube.sync.invalid_result: {occurrence.candidate_id} "
+                                 f"({', '.join(validation.reason_codes)})")
             validated.append(ValidatedTranslation(occurrence, translation, validation))
         return validated
 

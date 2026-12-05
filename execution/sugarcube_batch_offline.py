@@ -189,14 +189,15 @@ def read_manifest(path):
     return manifest
 
 
-def verify_offline_batch(manifest_path, snapshot, *, retry_of=None):
+def verify_offline_batch(manifest_path, snapshot, *, retry_of=None, allow_output_change=False):
     """Reject stale scope or altered package artifacts before any future use."""
     path = Path(manifest_path).resolve()
     manifest = read_manifest(path)
     if manifest.get("retry_of") != retry_of:
         raise ValueError("SugarCube Batch retry belongs to another parent package.")
     if (snapshot.review_error or manifest["coverage_review"] != "confirmed"
-            or manifest["source_identity"] != snapshot.sync.source_identity
+            or not snapshot.sync.matches_source_identity(manifest["source_identity"],
+                                                         allow_output_change=allow_output_change)
             or manifest["scope_sha256"] != payload_sha256(sorted(snapshot.sync.occurrences))):
         raise ValueError("SugarCube Batch source or reviewed scope changed; rebuild the offline package.")
     plan = manifest["plan"]

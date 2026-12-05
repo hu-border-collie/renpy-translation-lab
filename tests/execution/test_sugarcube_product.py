@@ -1,10 +1,11 @@
 """Original short event through the public SugarCube CLI and durable artifacts."""
 
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -458,6 +459,11 @@ class SugarCubeProductTests(unittest.TestCase):
             self.assertEqual(imported, again)
             self.assertEqual(remote.download_calls, 1)
             self.assertEqual((package / 'batch-state/part-0001/results.jsonl').read_bytes(), raw)
+            pending = json.loads((package / 'manifest.json').read_bytes())['parts'][1]['requests'][0]['expected_ids'][0]
+            _, query = self.cli('sugarcube-query', target, '--candidate-id', pending)
+            self.assertEqual(query['result']['matches'], [])
+            _, rejected = self.cli('sugarcube-revise', target, '--candidate-id', pending, '--translated-text', '译文')
+            self.assertIn('no stored translation', rejected['error']['message'])
             from providers.model_usage_ledger import query_usage
 
             usage = query_usage(str(self.root))
@@ -488,11 +494,28 @@ class SugarCubeProductTests(unittest.TestCase):
         raw_path.write_bytes(raw + b'\n')
         self.assertFalse(self.cli('apply', target, '--force')[1]['ok'])
         raw_path.write_bytes(raw)
+        self.assert_rejected_patches_preserve_checked_results(target, checked)
         _, applied = self.cli('apply', target)
         self.assertEqual(applied['status'], 'applied', applied)
         self.assertEqual(self.output.read_bytes(), preview_bytes)
         self.assertEqual(self.source.read_bytes(), self.original)
         self.assertEqual(self.cli('apply', target)[1]['status'], 'already_applied')
+        _, queried = self.cli('sugarcube-query', target, '--source-contains', 'The ferry is ready')
+        (row,) = queried['result']['matches']
+        _, revised = self.cli('sugarcube-revise', target, '--candidate-id', row['candidate_id'],
+                              '--translated-text', '渡船即将启航。')
+        self.assertEqual(revised['status'], 'revised', revised)
+        self.assertEqual(self.cli('apply', target, '--force')[1]['error']['code'], 'STALE_CHECK')
+        original_output = self.output
+        self.output = self.root / 'build' / 'revised.html'
+        self.config['sugarcube']['output_html'] = str(self.output)
+        self.save_config()
+        revised_preview = self.check(target)
+        self.assertEqual(self.cli('apply', target)[1]['status'], 'applied')
+        self.assertEqual(self.output.read_bytes(), revised_preview.read_bytes())
+        self.assertIn('渡船即将启航。'.encode(), self.output.read_bytes())
+        self.assertEqual(original_output.read_bytes(), preview_bytes)
+        self.assertEqual((package / 'batch-state/part-0001/results.jsonl').read_bytes(), raw)
         self.model.assert_not_called()
 
     def test_batch_recover_submit_uses_journal_without_provider(self):
@@ -760,6 +783,187 @@ class SugarCubeProductTests(unittest.TestCase):
         _, started = self.cli('sync-start')
         self.assertEqual(started['status'], 'completed', started)
         return started['result']['run_id']
+
+    def assert_rejected_patches_preserve_checked_results(self, target, checked):
+        preview = Path(checked['artifacts']['preview_html'])
+        preview_before = preview.read_bytes()
+        manifest = Path(checked['artifacts']['manifest'])
+        manifest_before = manifest.read_bytes()
+        _, queried = self.cli('sugarcube-query', target)
+        original = queried['result']['matches']
+        first, second = (row['candidate_id'] for row in original[:2])
+        valid = json.dumps({'candidate_id': first, 'translated_text': '拟议译文一'})
+        patch = self.root / 'edits.json'
+        patch_before = f'[{valid}]\n'.encode()
+        patch.write_bytes(patch_before)
+        aliases = ['edits.json', str(self.root) + os.sep + '.' + os.sep + 'edits.json']
+        if os.path.normcase('EDITS.JSON') == 'edits.json':
+            aliases.append('EDITS.JSON')
+        path_pairs = [('edits.json', alias) for alias in aliases]
+        if os.name == 'nt':
+            extended = r'\\?' + os.sep + str(patch)
+            path_pairs.extend([('edits.json', extended), (extended, 'edits.json')])
+        with chdir(self.root):
+            for dry_run in ((), ('--dry-run',)):
+                for input_path, output_path in path_pairs:
+                    with self.subTest(target=target, dry_run=bool(dry_run), patch=input_path, output=output_path):
+                        patch.write_bytes(patch_before)
+                        code, rejected = self.cli('sugarcube-revise', target, '--patch', input_path,
+                                                  *dry_run, '--output-file', output_path)
+                        self.assertNotEqual(code, 0)
+                        self.assertEqual(rejected['error']['code'], 'OUTPUT_FILE_PATH_CONFLICT', rejected)
+                        self.assertFalse(rejected['error']['details']['workflow_started'])
+                        self.assertEqual(patch.read_bytes(), patch_before)
+        self.assertEqual(self.cli('sugarcube-query', target)[1]['result']['matches'], original)
+        self.assertEqual(manifest.read_bytes(), manifest_before)
+        self.assertEqual(preview.read_bytes(), preview_before)
+
+        duplicate = (f'{{"candidate_id": {json.dumps(first)}, "candidate_id": {json.dumps(second)}, '
+                     '"translated_text": "拟议译文二"}')
+        for suffix, contents in (('.json', f'[{valid}, {duplicate}]'), ('.jsonl', f'{valid}\n{duplicate}\n')):
+            with self.subTest(target=target, suffix=suffix):
+                invalid = patch.with_suffix(suffix)
+                invalid.write_text(contents, encoding='utf-8')
+                code, rejected = self.cli('sugarcube-revise', target, '--patch', str(invalid))
+                self.assertNotEqual(code, 0)
+                self.assertIn("Duplicate key 'candidate_id'", rejected['error']['message'])
+                if suffix == '.jsonl':
+                    self.assertIn('line 2', rejected['error']['message'])
+                self.assertEqual(self.cli('sugarcube-query', target)[1]['result']['matches'], original)
+                self.assertEqual(manifest.read_bytes(), manifest_before)
+                self.assertEqual(preview.read_bytes(), preview_before)
+
+    def test_rejected_patches_preserve_sync_check_and_preview(self):
+        run = self.completed()
+        self.model.reset_mock()
+        _, checked = self.cli('check', run)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'allow', checked)
+        self.assert_rejected_patches_preserve_checked_results(run, checked)
+        self.assertEqual(self.cli('apply', run)[1]['status'], 'applied')
+        self.model.assert_not_called()
+
+    def test_query_dry_run_and_revert_preserve_the_manual_history(self):
+        run = self.completed()
+        self.model.reset_mock()
+        preview = self.check(run).read_bytes()
+        store = SyncRunStore(self.root / 'logs/sync_runs', run)
+        winners = store.list_item_results()
+        checked = store.get_artifact(kind='sugarcube_check')
+        query = ('sugarcube-query', run, '--source-contains', 'ferry')
+        _, response = self.cli(*query, '--passage', 'Canal Crossing', '--translation-contains', '译文')
+        (original,) = response['result']['matches']
+        item = original['candidate_id']
+        self.assertEqual(original['passage_id'], '1')
+        self.assertEqual(original['revision_source'], 'original')
+        self.assertEqual(self.cli(*query, '--passage', '1')[1]['result']['matches'], [original])
+        self.assertEqual(self.cli(*query, '--passage', '2')[1]['result']['matches'], [])
+        text = StringIO()
+        with redirect_stdout(text), redirect_stderr(StringIO()):
+            self.assertEqual(batch.main(['sugarcube-query', run, '--candidate-id', item]), 0)
+        self.assertIn(f'[Canal Crossing] {item} (original)', text.getvalue())
+
+        revise = ('sugarcube-revise', run, '--candidate-id', item, '--translated-text', '渡船准备出发。')
+        _, dry = self.cli(*revise, '--dry-run', '--reason', 'Clarify the ferry status')
+        self.assertEqual(dry['status'], 'dry_run')
+        (change,) = dry['result']['changes']
+        self.assertEqual((change['before'], change['after']), (original['translated_text'], '渡船准备出发。'))
+        self.assertIsNone(store.get_artifact(kind='sugarcube_revisions'))
+        self.assertEqual(store.get_artifact(kind='sugarcube_check'), checked)
+        with batch._durable_sync_writeback_lock(store):
+            self.assertEqual(self.cli(*revise)[1]['error']['code'], 'SYNC_RUN_BUSY')
+        with mock.patch.object(SyncRunStore, 'put_artifact', side_effect=OSError('interrupted before commit')):
+            self.assertFalse(self.cli(*revise)[1]['ok'])
+        self.assertIsNone(store.get_artifact(kind='sugarcube_revisions'))
+        self.assertEqual(store.get_artifact(kind='sugarcube_check'), checked)
+        self.assertEqual(self.cli(*revise, '--reason', 'Clarify the ferry status')[1]['status'], 'revised')
+        self.assertEqual(self.cli(*revise)[1]['status'], 'no_work')
+        _, current = self.cli('sugarcube-query', run, '--translation-contains', '渡船')
+        (row,) = current['result']['matches']
+        (saved,) = row['revision_history']
+        self.assertEqual((row['candidate_id'], row['revision_source'], saved['source']), (item, 'manual', 'manual'))
+        self.assertEqual(saved['reason'], 'Clarify the ferry status')
+        self.assertIsNotNone(datetime.fromisoformat(saved['timestamp']).tzinfo)
+        self.assertEqual(self.cli('sugarcube-revise', run, '--candidate-id', item,
+                                  '--translated-text', original['translated_text'])[1]['status'], 'revised')
+        self.assertEqual(self.cli('apply', run, '--force')[1]['error']['code'], 'STALE_CHECK')
+        _, reverted = self.cli('sugarcube-query', run, '--candidate-id', item)
+        (row,) = reverted['result']['matches']
+        self.assertEqual(row['translated_text'], original['translated_text'])
+        self.assertEqual(len(row['revision_history']), 2)
+        self.assertEqual(store.list_item_results(), winners)
+        self.assertEqual(self.check(run).read_bytes(), preview)
+        self.model.assert_not_called()
+
+    def test_manual_batch_patch_rechecks_structure_and_case_aware_quality(self):
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.', b'Credits are due.\nThe ferry is ready to leave.',
+        ).replace(b'</tw-storydata>', b'<tw-passagedata pid="3" name="Custom Room" tags="">'
+                  b'&lt;&lt;customWidget&gt;&gt;</tw-passagedata></tw-storydata>'))
+        (self.root / 'glossary.json').write_text(json.dumps({
+            'normalize_map': {'Credits': '鸣谢', 'credits': '积分'},
+            'case_sensitive': {'Credits': True, 'credits': True},
+        }), encoding='utf-8')
+        self.config['batch'] = {'quality_gate': {'rules': {'glossary_term_not_applied': 'blocker'}}}
+        self.save_config()
+        run = self.completed()
+        self.model.reset_mock()
+        _, queried = self.cli('sugarcube-query', run, '--source-contains', 'Credits are due.')
+        (term,) = queried['result']['matches']
+        _, queried = self.cli('sugarcube-query', run, '--source-contains', '$points points')
+        (dynamic,) = queried['result']['matches']
+        entries = [{'candidate_id': term['candidate_id'], 'translated_text': '应当列出鸣谢。'},
+                   {'candidate_id': dynamic['candidate_id'], 'translated_text': '得分 $points，?name。'}]
+        patch = self.root / 'patch.json'
+        args = ('sugarcube-revise', run, '--patch', str(patch))
+        from execution.sugarcube_product import build_snapshot
+
+        snapshot = build_snapshot(self.config, self.config_file)
+        excluded = next(row.candidate_id for row in snapshot.inventory.candidates
+                        if row.classification != 'translatable')
+        for item, message in (('not-a-candidate', 'Unknown'), (excluded, 'excluded'),
+                              (term['candidate_id'], 'Duplicate')):
+            with self.subTest(item=item):
+                patch.write_text(json.dumps([entries[0], {**entries[1], 'candidate_id': item}]), encoding='utf-8')
+                rejected = self.cli(*args)[1]
+                self.assertIn(message, rejected['error']['message'])
+                self.assertEqual(self.cli('sugarcube-query', run, '--candidate-id',
+                                          term['candidate_id'])[1]['result']['matches'], [term])
+        patch.write_text(json.dumps(entries), encoding='utf-8')
+        self.assertEqual(self.cli(*args)[1]['result']['count'], 2)
+        preview = self.check(run)
+        self.assertIn('应当列出鸣谢。'.encode(), preview.read_bytes())
+
+        patch = self.root / 'patch.jsonl'
+        patch.write_text('\n'.join(json.dumps({**row, 'translated_text': bad}) for row, bad in
+                                   zip(entries, ['Credits 应当给积分。', '删除了运行时变量。'], strict=True)), encoding='utf-8')
+        self.assertEqual(self.cli('sugarcube-revise', run, '--patch', str(patch))[1]['result']['count'], 2)
+        self.assertEqual(self.cli('apply', run, '--force')[1]['error']['code'], 'STALE_CHECK')
+        _, structural = self.cli('check', run)
+        self.assertEqual(structural['result']['check']['writeback_gate']['structural_blocker_count'], 1)
+        self.assertNotIn('preview_html', structural['artifacts'])
+        error = self.cli('apply', run, '--force')[1]['error']['message']
+        self.assertIn('latest SugarCube check denied', error)
+        self.assertIn(dynamic['candidate_id'], error)
+
+        def correct(entry):
+            return self.cli('sugarcube-revise', run, '--candidate-id', entry['candidate_id'],
+                            '--translated-text', entry['translated_text'])[1]
+
+        self.assertEqual(correct(entries[1])['status'], 'revised')
+        _, mechanical = self.cli('check', run)
+        self.assertEqual(mechanical['result']['check']['writeback_gate']['quality_blocker_count'], 1)
+        findings = Path(mechanical['artifacts']['quality_findings']).read_text(encoding='utf-8').splitlines()
+        evidence = [json.loads(r['evidence']) for r in map(json.loads, findings)
+                    if r['rule_id'] == 'glossary_term_not_applied']
+        self.assertEqual(evidence, [{'source': 'Credits', 'target': '鸣谢'}])
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        self.assertFalse(self.output.exists())
+        self.assertEqual(correct(entries[0])['status'], 'revised')
+        reviewed = self.check(run).read_bytes()
+        self.assertEqual(self.cli('apply', run)[1]['status'], 'applied')
+        self.assertEqual(self.output.read_bytes(), reviewed)
+        self.assertIn('得分 $points，?name。'.encode(), reviewed)
+        self.model.assert_not_called()
 
     def test_inline_prose_survives_frozen_request_and_gated_writeback(self):
         old_line = b'The ferry is ready to leave.'

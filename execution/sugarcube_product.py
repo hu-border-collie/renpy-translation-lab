@@ -14,6 +14,7 @@ from engine_adapters.coverage import (
 from engine_adapters.project_config import SugarCubeProjectConfig, read_sugarcube_project_config
 from engine_adapters.sugarcube_markup import quality_placeholder_spans
 from engine_adapters.sugarcube_resources import relative_resource_kinds
+from execution import sugarcube_revisions
 from execution.sugarcube_sync import SugarCubeSync
 from execution.sync_run_contracts import RunStatus, payload_sha256
 from foundation import atomic_io, cli_contract
@@ -88,7 +89,7 @@ def _error(reason, *, code="STALE_CHECK"):
 def _verified_check(store):
     row = store.get_artifact(kind=CHECK_ARTIFACT)
     if row is None:
-        raise _error("SugarCube apply requires a current allowing check.")
+        raise _error("SugarCube apply requires a current allowing check. Run check and review the HTML preview.")
     path = store.resolve_artifact_path(row["relative_path"])
     if not path.is_file() or atomic_io.file_sha256(path) != row["sha256"]:
         raise _error("SugarCube check manifest changed.")
@@ -115,7 +116,9 @@ def _result_binding(store):
 
 def _evaluate(store, snapshot, *, quality_policy, glossary_file):
     binding = _result_binding(store)
-    validated = snapshot.sync.validated_results(store)
+    validated, revision_digest = sugarcube_revisions.validated_results(snapshot, store)
+    if revision_digest is not None:
+        binding["revisions"] = revision_digest
     preview = snapshot.sync.adapter.render_html(
         snapshot.project, validated, snapshot.sync.adapter.read_live_documents(snapshot.project),
     )
@@ -166,6 +169,9 @@ def check_run(store, load_snapshot, *, quality_policy=None, glossary_file=""):
     expected = store.build_snapshot()["progress"]["items"]["expected"]
     summary = {"expected_items": expected, "valid_items": 0, "safety_level": "block"}
     checked = {"schema_version": CHECK_SCHEMA_VERSION, "run_id": store.run_id, "last_check_summary": summary}
+    revision_digest = sugarcube_revisions.revision_digest(store)
+    if revision_digest is not None:
+        checked["revision_sha256"] = revision_digest
     reason, quality_blockers, already_applied = "", 0, False
     try:
         if store.get_run()["status"] != RunStatus.COMPLETED.value:
@@ -220,9 +226,13 @@ def check_run(store, load_snapshot, *, quality_policy=None, glossary_file=""):
 def apply_run(store, load_snapshot, *, quality_policy=None, glossary_file=""):
     """Revalidate the latest check and publish only its verified preview bytes."""
     path, checked = _verified_check(store)
+    if checked.get("revision_sha256") != sugarcube_revisions.revision_digest(store):
+        raise _error("SugarCube translations were revised. Run check again and review the new HTML preview.")
     gate = checked["last_check_summary"]["writeback_gate"]
     if gate["decision"] != "allow" and not checked.get("already_applied"):
-        raise _error("The latest SugarCube check denied writeback.")
+        reason = gate.get("reason")
+        detail = f" {reason}" if reason else ""
+        raise _error(f"The latest SugarCube check denied writeback.{detail}")
     try:
         snapshot = load_snapshot()
         binding, preview, quality_gate, _ = _evaluate(

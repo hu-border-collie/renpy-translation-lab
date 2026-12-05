@@ -25,6 +25,10 @@ class BatchCliContractTests(unittest.TestCase):
             return [command, "manifest.json"]
         if command == "sugarcube-macro-publish":
             return [command, "--review-sha256", "0" * 64]
+        if command == "sugarcube-query":
+            return [command, "manifest.json"]
+        if command == "sugarcube-revise":
+            return [command, "manifest.json", "--patch", "edits.json"]
         if command == 'work-submit':
             return [command, 'manifest.json', 'submission.json']
         if command.startswith('work-') and command != 'work-export':
@@ -1052,6 +1056,11 @@ class BatchCliContractTests(unittest.TestCase):
                     )
 
                 payload = json.loads(stdout.getvalue())
+                if command in batch.SUGARCUBE_REVISION_OPERATIONS:
+                    self.assertEqual(exit_code, batch.cli_contract.EXIT_USAGE)
+                    self.assertEqual(payload["error"]["code"], "ARGUMENT_PARSE_ERROR")
+                    self.assertIn("target", payload["error"]["message"])
+                    continue
                 if command in batch.external_translation_work.COMMANDS:
                     self.assertEqual(exit_code, batch.cli_contract.EXIT_USAGE)
                     self.assertFalse(payload['ok'])
@@ -3572,6 +3581,21 @@ class BatchCliContractTests(unittest.TestCase):
             batch._normalized_abs_path(str(results_path)),
         )
         dispatch.assert_not_called()
+
+    def test_output_file_path_check_preserves_string_match_and_handles_samefile_oserror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            patch = Path(tmp) / "edits.json"
+            report = Path(tmp) / "report.json"
+            args = SimpleNamespace(command="sugarcube-revise", patch=patch)
+            with mock.patch.object(os.path, "samefile", side_effect=OSError("file identity unavailable")) as samefile:
+                self.assertIsNotNone(batch._find_output_file_path_conflict(args, str(patch)))
+                self.assertIsNone(batch._find_output_file_path_conflict(args, str(report)))
+                samefile.assert_not_called()
+
+                patch.touch()
+                report.touch()
+                self.assertIsNone(batch._find_output_file_path_conflict(args, str(report)))
+                samefile.assert_called_once()
 
     def test_output_file_conflict_without_output_json_uses_discovery_json_path(self):
         # Discovery commands allow --output-file without --output json and still

@@ -154,9 +154,10 @@ class RemoteBatch:
         self._verify_against(snapshot)
         return snapshot
 
-    def _verify_against(self, snapshot):
+    def _verify_against(self, snapshot, *, allow_output_change=False):
         verified = sugarcube_batch_offline.verify_offline_batch(
             self.path, snapshot, retry_of=self.parent.store.run_id if self.parent else None,
+            allow_output_change=allow_output_change,
         )
         if verified != self.manifest or snapshot.relocation_error:
             raise ValueError(snapshot.relocation_error or "SugarCube Batch package changed; reopen the package.")
@@ -495,7 +496,10 @@ class RemoteBatch:
         return sugarcube_product.apply_run(self.store, self.root.verify_lineage, **options)
 
     def verify_lineage(self):
-        snapshot = self.verify()
-        for retry in self.retries():
-            retry._verify_against(snapshot)
+        """Verify local review and export inputs while allowing a new release destination."""
+        root = self.root
+        snapshot = root.load_snapshot()
+        root._verify_against(snapshot, allow_output_change=True)
+        for retry in root.retries():
+            retry._verify_against(snapshot, allow_output_change=True)
         return snapshot
