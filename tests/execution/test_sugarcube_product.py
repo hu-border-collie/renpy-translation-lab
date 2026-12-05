@@ -1,10 +1,11 @@
 """Original short event through the public SugarCube CLI and durable artifacts."""
 
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -493,6 +494,7 @@ class SugarCubeProductTests(unittest.TestCase):
         raw_path.write_bytes(raw + b'\n')
         self.assertFalse(self.cli('apply', target, '--force')[1]['ok'])
         raw_path.write_bytes(raw)
+        self.assert_rejected_patches_preserve_checked_results(target, checked)
         _, applied = self.cli('apply', target)
         self.assertEqual(applied['status'], 'applied', applied)
         self.assertEqual(self.output.read_bytes(), preview_bytes)
@@ -781,6 +783,56 @@ class SugarCubeProductTests(unittest.TestCase):
         _, started = self.cli('sync-start')
         self.assertEqual(started['status'], 'completed', started)
         return started['result']['run_id']
+
+    def assert_rejected_patches_preserve_checked_results(self, target, checked):
+        preview = Path(checked['artifacts']['preview_html'])
+        preview_before = preview.read_bytes()
+        manifest = Path(checked['artifacts']['manifest'])
+        manifest_before = manifest.read_bytes()
+        _, queried = self.cli('sugarcube-query', target)
+        original = queried['result']['matches']
+        first, second = (row['candidate_id'] for row in original[:2])
+        valid = json.dumps({'candidate_id': first, 'translated_text': '拟议译文一'})
+        patch = self.root / 'edits.json'
+        patch_before = f'[{valid}]\n'.encode()
+        patch.write_bytes(patch_before)
+        aliases = ['edits.json', str(self.root) + os.sep + '.' + os.sep + 'edits.json']
+        if os.path.normcase('EDITS.JSON') == 'edits.json':
+            aliases.append('EDITS.JSON')
+        with chdir(self.root):
+            for dry_run in ((), ('--dry-run',)):
+                for alias in aliases:
+                    with self.subTest(target=target, dry_run=bool(dry_run), alias=alias):
+                        code, rejected = self.cli('sugarcube-revise', target, '--patch', 'edits.json',
+                                                  *dry_run, '--output-file', alias)
+                        self.assertNotEqual(code, 0)
+                        self.assertEqual(rejected['error']['code'], 'OUTPUT_FILE_PATH_CONFLICT', rejected)
+                        self.assertFalse(rejected['error']['details']['workflow_started'])
+                        self.assertEqual(patch.read_bytes(), patch_before)
+
+        duplicate = (f'{{"candidate_id": {json.dumps(first)}, "candidate_id": {json.dumps(second)}, '
+                     '"translated_text": "拟议译文二"}')
+        for suffix, contents in (('.json', f'[{valid}, {duplicate}]'), ('.jsonl', f'{valid}\n{duplicate}\n')):
+            with self.subTest(target=target, suffix=suffix):
+                invalid = patch.with_suffix(suffix)
+                invalid.write_text(contents, encoding='utf-8')
+                code, rejected = self.cli('sugarcube-revise', target, '--patch', str(invalid))
+                self.assertNotEqual(code, 0)
+                self.assertIn("Duplicate key 'candidate_id'", rejected['error']['message'])
+                if suffix == '.jsonl':
+                    self.assertIn('line 2', rejected['error']['message'])
+                self.assertEqual(self.cli('sugarcube-query', target)[1]['result']['matches'], original)
+                self.assertEqual(manifest.read_bytes(), manifest_before)
+                self.assertEqual(preview.read_bytes(), preview_before)
+
+    def test_rejected_patches_preserve_sync_check_and_preview(self):
+        run = self.completed()
+        self.model.reset_mock()
+        _, checked = self.cli('check', run)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'allow', checked)
+        self.assert_rejected_patches_preserve_checked_results(run, checked)
+        self.assertEqual(self.cli('apply', run)[1]['status'], 'applied')
+        self.model.assert_not_called()
 
     def test_query_dry_run_and_revert_preserve_the_manual_history(self):
         run = self.completed()

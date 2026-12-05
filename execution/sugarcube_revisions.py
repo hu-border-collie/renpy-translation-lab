@@ -81,6 +81,15 @@ def query(snapshot, store, *, passage="", candidate_id="", source_contains="", t
     return rows
 
 
+def _unique_patch_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"Duplicate key {key!r} in a revision object.")
+        fields[key] = value
+    return fields
+
+
 def read_patch(path):
     """Load a UTF-8 JSON array or a JSONL file containing revision objects."""
     path = Path(path)
@@ -90,13 +99,16 @@ def read_patch(path):
         for number, line in enumerate(data.split("\n"), 1):
             if line.strip():
                 try:
-                    entries.append(json.loads(line))
+                    entries.append(json.loads(line, object_pairs_hook=_unique_patch_fields))
                 except ValueError as exc:
                     raise ValueError(f"Invalid SugarCube JSONL patch at line {number}: {exc}") from exc
         return entries
     if path.suffix.lower() != ".json":
         raise ValueError("SugarCube revision patch must be a .json or .jsonl file.")
-    payload = json.loads(data)
+    try:
+        payload = json.loads(data, object_pairs_hook=_unique_patch_fields)
+    except ValueError as exc:
+        raise ValueError(f"Invalid SugarCube JSON patch: {exc}") from exc
     if not isinstance(payload, list):
         raise ValueError("SugarCube JSON revision patch must be an array.")
     return payload

@@ -22539,7 +22539,10 @@ def build_arg_parser():
     sugarcube_revise.add_argument('target', help='Durable Sync run ID/directory or SugarCube Batch parent manifest.')
     revision_input = sugarcube_revise.add_mutually_exclusive_group(required=True)
     revision_input.add_argument('--candidate-id', help='Stable candidate ID to revise.')
-    revision_input.add_argument('--patch', type=Path, help='UTF-8 .json array or .jsonl file of revision objects.')
+    revision_input.add_argument(
+        '--patch', type=Path,
+        help='UTF-8 .json array or .jsonl of revisions. Keep it separate from --output-file.',
+    )
     sugarcube_revise.add_argument('--translated-text', help='New text for a single candidate ID.')
     sugarcube_revise.add_argument('--reason', help='Optional reason for a single revision.')
     sugarcube_revise.add_argument('--dry-run', action='store_true', help='Show before/after changes without saving.')
@@ -28247,6 +28250,10 @@ def _collect_output_file_protected_paths(args):
             add_path(os.path.join(abs_path, 'manifest.json'))
 
     command = str(getattr(args, 'command', '') or '')
+    if command == 'sugarcube-revise':
+        patch = getattr(args, 'patch', None)
+        if patch is not None:
+            add_path(os.fspath(patch))
     if command == 'doctor':
         config_file = getattr(args, 'config_file', None)
         add_path(str(config_file.expanduser()) if config_file is not None else legacy.TRANSLATOR_CONFIG)

@@ -31,3 +31,13 @@ class SugarCubeRevisionPatchTests(unittest.TestCase):
             read_patch(array)
         with self.assertRaisesRegex(ValueError, "at line 3"):
             read_patch(jsonl)
+
+    def test_reject_duplicate_fields_in_each_patch_format(self):
+        for name in ("candidate_id", "translated_text", "reason"):
+            obj = f'{{"{name}": "one", "{name}": "two"}}'
+            for suffix, contents in ((".json", f"[{obj}]"), (".jsonl", f"\n{obj}\n")):
+                with self.subTest(field=name, suffix=suffix):
+                    path = self.root / f"patch{suffix}"
+                    path.write_text(contents, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, f"Duplicate key '{name}'"):
+                        read_patch(path)

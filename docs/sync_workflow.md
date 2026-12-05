@@ -295,7 +295,7 @@ python gemini_translate_batch.py check <RUN_OR_PARENT> --output json
 python gemini_translate_batch.py apply <RUN_OR_PARENT>
 ```
 
-同一条单项命令去掉 `--dry-run` 即可保存。补丁使用 UTF-8 JSON 数组或 JSONL，每行一个对象。每条填写 `candidate_id` 和 `translated_text`，也可附上 `reason`。补丁可先加 `--dry-run` 预览。任一 ID 无效、重复、未译或在范围外时，整批拒绝。修订历史记录修改前后的译文、人工来源、原因与时间。要恢复旧译文，把历史中的旧文本作为一次新修订提交。
+同一条单项命令去掉 `--dry-run` 即可保存。补丁使用 UTF-8 JSON 数组或每行一个对象的 JSONL。每条填写 `candidate_id` 和 `translated_text`，也可附上 `reason`。补丁可先加 `--dry-run` 预览，`--output-file` 必须指向与补丁不同的文件。同一对象出现重复字段，或任一 ID 无效、重复、未译或在范围外时，整批拒绝。修订历史记录修改前后的译文、人工来源、原因与时间。要恢复旧译文，把历史中的旧文本作为一次新修订提交。
 
 保存实际变更后，旧检查和它绑定的 HTML 预览立即失效，`apply --force` 也会被拦下。重新运行 `check` 进行完整的结构和机械质量校验，确认 `writeback_gate.decision` 为 `allow` 后，打开新预览核对改动，再执行 `apply`。已有正式译版时，先将 `sugarcube.output_html` 改为项目内尚未使用的文件名，再执行检查和导出。原始 HTML、已存在的译版和提供商入库记录均受保留。定点订正入口目前仅提供 Core 和 CLI。
 
