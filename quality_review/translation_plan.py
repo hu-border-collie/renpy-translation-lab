@@ -35,6 +35,7 @@ import re
 from collections.abc import Mapping
 
 from providers import model_profile
+from quality_review import glossary_matching
 from quality_review import translation_core
 from quality_review import structure_protection
 
@@ -898,41 +899,30 @@ def build_local_context_window(tasks, start, end, before_limit, after_limit, tar
 # --- Lexical glossary hits (D2: always injected, never RAG-gated) -------------
 
 
-def retrieve_lexical_glossary_hits(target_items, normalize_map=None, preserve_terms=None, non_translatable_exact=None):
-    """Return every lexical glossary hit for the current TARGET chunk.
+GLOSSARY_MATCHING_VERSION_KEY = 'glossary_matching_version'
 
-    Matches ``normalize_map`` (existing mappings), ``preserve_terms``, and
-    ``non_translatable_exact`` against the combined chunk text, deduplicated by
-    source term and never truncated (issue #338): normalize hits must not evict
-    non-translatable terms, otherwise names could be mistranslated. Unordered
-    collections are canonicalized first so hit order is process-stable.
+
+def retrieve_lexical_glossary_hits(
+    target_items, normalize_map=None, preserve_terms=None, non_translatable_exact=None,
+    *, case_sensitive=None, legacy_matching=False,
+):
+    """Match target text with the shared glossary rules before budgeting any hits.
+
+    The exact substring mode only reconstructs requests frozen before the
+    matcher was versioned. New requests use word boundaries and case policy.
     """
     combined_text = '\n'.join(
         item.get('text', '') for item in target_items or [] if item.get('text')
     )
     if not combined_text:
         return []
-    hits = []
-    seen = set()
-    # Sorted iteration: mappings with identical content but different
-    # insertion order must yield identical hit order (and prompts).
-    for source, target in sorted((normalize_map or {}).items()):
-        if source and source in combined_text and source not in seen:
-            hits.append({'source': source, 'target': target, 'kind': 'normalize'})
-            seen.add(source)
-    for term in _canonical_term_sequence(preserve_terms):
-        if not isinstance(term, str) or not term.strip():
-            continue
-        if term in combined_text and term not in seen:
-            hits.append({'source': term, 'target': term, 'kind': 'preserve'})
-            seen.add(term)
-    for term in _canonical_term_sequence(non_translatable_exact):
-        if not isinstance(term, str) or not term.strip():
-            continue
-        if term in combined_text and term not in seen:
-            hits.append({'source': term, 'target': '', 'kind': 'non_translatable'})
-            seen.add(term)
-    return hits
+    terms = glossary_matching.glossary_terms(
+        dict(sorted((normalize_map or {}).items())), _canonical_term_sequence(preserve_terms),
+        _canonical_term_sequence(non_translatable_exact), case_sensitive=case_sensitive,
+    )
+    matched = ([term for term in terms if term.source in combined_text] if legacy_matching
+               else glossary_matching.matched_terms(combined_text, terms))
+    return [term.as_hit() for term in matched]
 
 
 def render_lexical_glossary_text(hits):
@@ -1636,6 +1626,7 @@ def build_translation_plan(
     preserve_terms=None,
     normalize_map=None,
     non_translatable_exact=None,
+    glossary_case_sensitive=None,
     macro_setting='',
     retrieval_blocks_provider=None,
     analysis_blocks_provider=None,
@@ -1669,6 +1660,7 @@ def build_translation_plan(
     )
     preserve_terms = _canonical_term_sequence(preserve_terms)
     non_translatable_exact = _canonical_term_sequence(non_translatable_exact)
+    glossary_case_sensitive = glossary_matching.case_overrides(glossary_case_sensitive)
 
     # Pass 1: derive unit grouping and the plan identity payload.
     chunk_specs = []
@@ -1716,6 +1708,7 @@ def build_translation_plan(
             'preserve_terms': [str(term) for term in preserve_terms],
             'normalize_map': dict(normalize_map or {}),
             'non_translatable_exact': [str(term) for term in non_translatable_exact],
+            **({'case_sensitive': glossary_case_sensitive} if glossary_case_sensitive else {}),
             'macro_setting': str(macro_setting or ''),
         },
         'units': unit_entries,
@@ -1755,6 +1748,7 @@ def build_translation_plan(
             normalize_map=normalize_map,
             preserve_terms=preserve_terms,
             non_translatable_exact=non_translatable_exact,
+            case_sensitive=glossary_case_sensitive,
         )
         chunk_input = ChunkContextInput(
             file_rel_path=file_rel_path,
@@ -1829,6 +1823,8 @@ def build_translation_plan(
         )
         transport = redact_sensitive(dict(transport_metadata or {}))
         transport[structure_protection.KEY] = protection
+        if normalize_map or preserve_terms or non_translatable_exact:
+            transport[GLOSSARY_MATCHING_VERSION_KEY] = glossary_matching.VERSION
         if strategy == STRATEGY_GEMINI_BATCH:
             transport.setdefault('batch_key', chunk_id)
         elif strategy == STRATEGY_SYNC:
@@ -1901,6 +1897,8 @@ def derive_translation_request(
     preserve_terms=None,
     normalize_map=None,
     non_translatable_exact=None,
+    glossary_case_sensitive=None,
+    legacy_glossary_matching=False,
     macro_setting='',
     retrieval_blocks_text='',
     analysis_blocks_text='',
@@ -1936,6 +1934,8 @@ def derive_translation_request(
         normalize_map=normalize_map,
         preserve_terms=preserve_terms,
         non_translatable_exact=non_translatable_exact,
+        case_sensitive=glossary_case_sensitive,
+        legacy_matching=legacy_glossary_matching,
     )
 
     def inherited_provider_diagnostics(layer_name):

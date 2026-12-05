@@ -170,6 +170,7 @@ _MACRO = re.compile(
     rf"(?P<args>(?:{_DQ}|{_SQ}|[^'\"<>\x60]|>(?!>)|<(?!<))*)>>"
 )
 _LINK_TARGET_REFERENCE = r"[$_][A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
+_QUALITY_VARIABLE = re.compile(rf"(?<![A-Za-z0-9_$]){_LINK_TARGET_REFERENCE}", re.ASCII)
 _LINK_MACRO_ARGS = re.compile(
     rf"\s*(?P<label>{_DQ}|{_SQ})(?:\s+(?P<target>{_DQ}|{_SQ}|{_LINK_TARGET_REFERENCE}))?\s*"
 )
@@ -286,6 +287,12 @@ def placeholders(text: str) -> tuple[str, ...]:
 def placeholder_spans(text: str) -> tuple[tuple[int, int], ...]:
     """Return the character ranges of supported SugarCube placeholders."""
     return tuple(match.span() for match in _PLACEHOLDER.finditer(text))
+
+
+def quality_placeholder_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """Identify SugarCube code and placeholders that lexical checks should ignore."""
+    return tuple(match.span() for pattern in (_PLACEHOLDER, _QUALITY_VARIABLE, _MACRO)
+                 for match in pattern.finditer(text))
 
 
 def _literal_issue(text: str) -> str:

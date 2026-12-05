@@ -24,6 +24,68 @@ FIXTURE = Path(__file__).resolve().parents[1] / 'fixtures' / 'sugarcube_2373' / 
 
 
 class SugarCubeProductTests(unittest.TestCase):
+    def test_cli_glossary_overwrite_previews_and_updates_only_the_exact_variant(self):
+        glossary_path = self.root / 'glossary.json'
+        candidates = self.root / 'candidates.jsonl'
+        rows = [
+            {'source': 'credits', 'suggested_target': '点数', 'decision': 'translate'},
+            {'source': 'New Term', 'suggested_target': '新词', 'decision': 'translate'},
+        ]
+        candidates.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        args = ('merge-keywords-to-glossary', str(candidates), '--yes', '--overwrite')
+        for overrides in ({}, {'Credits': True, 'credits': False}):
+            with self.subTest(overrides=overrides):
+                data = {'normalize_map': {'Credits': '鸣谢', 'credits': '积分'}}
+                if overrides:
+                    data['case_sensitive'] = overrides
+                before = json.dumps(data, ensure_ascii=False)
+                glossary_path.write_text(before, encoding='utf-8')
+                preview = StringIO()
+                with redirect_stdout(preview), redirect_stderr(StringIO()):
+                    self.assertEqual(batch.main([*args, '--dry-run']), 0)
+                self.assertIn('credits "积分" -> "点数"', preview.getvalue())
+                self.assertEqual(glossary_path.read_text(encoding='utf-8'), before)
+                _, merged = self.cli(*args)
+                self.assertTrue(merged['ok'], merged)
+                saved = json.loads(glossary_path.read_text(encoding='utf-8'))
+                self.assertEqual(saved['normalize_map'], {'Credits': '鸣谢', 'credits': '点数', 'New Term': '新词'})
+                self.assertEqual(saved.get('case_sensitive'), overrides or None)
+        self.model.assert_not_called()
+
+    def test_cli_merge_can_add_a_variant_of_an_explicit_case_sensitive_entry(self):
+        glossary_path = self.root / 'glossary.json'
+        glossary = {'normalize_map': {'Credits': '鸣谢'}, 'case_sensitive': {'Credits': True}}
+        glossary_path.write_text(json.dumps(glossary), encoding='utf-8')
+        candidates = self.root / 'candidates.jsonl'
+        candidates.write_text(json.dumps({
+            'source': 'credits', 'suggested_target': '积分', 'decision': 'translate',
+        }) + '\n', encoding='utf-8')
+        _, merged = self.cli('merge-keywords-to-glossary', str(candidates), '--yes', '--overwrite')
+        self.assertTrue(merged['ok'], merged)
+        saved = json.loads(glossary_path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['normalize_map'], {'Credits': '鸣谢', 'credits': '积分'})
+        self.assertEqual(saved['case_sensitive'], {'Credits': True})
+        self.model.assert_not_called()
+
+    def test_cli_merge_keeps_default_case_sensitive_entries_in_both_modes(self):
+        glossary_path = self.root / 'glossary.json'
+        before = {'preserve_terms': ['US'], 'non_translatable_exact': ['Badge']}
+        new_terms = {'us': '我们', 'badge': '徽章'}
+        candidates = self.root / 'candidates.jsonl'
+        candidates.write_text(''.join(json.dumps({
+            'source': key, 'suggested_target': target, 'decision': 'translate',
+        }) + '\n' for key, target in new_terms.items()), encoding='utf-8')
+        for options in ((), ('--overwrite',)):
+            with self.subTest(options=options):
+                glossary_path.write_text(json.dumps(before), encoding='utf-8')
+                _, merged = self.cli('merge-keywords-to-glossary', str(candidates), '--yes', *options)
+                self.assertTrue(merged['ok'], merged)
+                self.assertEqual(merged['result']['accepted'], 2)
+                self.assertEqual(merged['result']['overwritten'], 0)
+                self.assertEqual(json.loads(glossary_path.read_text(encoding='utf-8')),
+                                 {**before, 'normalize_map': new_terms})
+        self.model.assert_not_called()
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -971,6 +1033,31 @@ class SugarCubeProductTests(unittest.TestCase):
         _, rechecked = self.cli('check', run)
         self.assertEqual(rechecked['status'], 'already_applied', rechecked)
 
+    def test_preflight_sync_and_check_share_case_and_boundary_rules(self):
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.', b'The ferry costs credits. Show us the painting.', 1,
+        ))
+        self.glossary(Credits='积分', US='美国', art='艺术')
+        self.approve()
+        _, preflight = self.cli('translate-preflight', '--strategy', 'sync')
+        self.assertEqual(preflight['status'], 'ready', preflight)
+        self.assertEqual(preflight['result']['glossary']['matched'], 1)
+        self.model.assert_not_called()
+
+        _, started = self.cli('sync-start')
+        self.assertEqual(started['status'], 'completed', started)
+        sent = json.loads(self.model.call_args.args[0]['contents'])
+        self.assertEqual(sent['project_context']['glossary'], [
+            {'kind': 'normalize', 'source': 'Credits', 'target': '积分'},
+        ])
+        run = started['result']['run_id']
+        preview = self.check(run)
+        findings = [json.loads(line) for line in preview.with_name('sugarcube_quality.jsonl')
+                    .read_text(encoding='utf-8').splitlines()]
+        evidence = [json.loads(finding['evidence']) for finding in findings
+                    if finding['reason_code'] == 'quality.glossary.term_not_applied']
+        self.assertEqual(evidence, [{'source': 'Credits', 'target': '积分'}])
+
     def test_changed_preview_source_or_output_blocks_writeback(self):
         run = self.completed()
         preview = self.check(run)
@@ -1162,6 +1249,75 @@ class SugarCubeProductTests(unittest.TestCase):
         check = checked['result']['check']
         self.assertEqual(check['writeback_gate']['decision'], 'deny', checked)
         self.assertGreater(check['quality_gate']['blocker_count'], 0)
+        _, applied = self.cli('apply', run, '--force')
+        self.assertNotEqual(applied['status'], 'applied', applied)
+        self.assertFalse(self.output.exists())
+
+    def test_glossary_blocker_allows_an_applied_mixed_language_target(self):
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.', b'Your VIP card is ready.', 1,
+        ))
+        self.glossary(VIP='VIP会员')
+        self.config['batch'] = {'quality_gate': {'rules': {'glossary_term_not_applied': 'blocker'}}}
+        self.save_config()
+
+        def with_vip_target(payload, *_args, **_kwargs):
+            response = self.respond(payload)
+            for row in response['parsed']['translations']:
+                if 'Your VIP card is ready.' in row['translation']:
+                    row['translation'] = '你的VIP会员卡已就绪。'
+            return response
+
+        self.model.side_effect = with_vip_target
+        run = self.completed()
+        preview = self.check(run)
+        self.assertIn('你的VIP会员卡已就绪。', preview.read_text(encoding='utf-8'))
+        _, applied = self.cli('apply', run)
+        self.assertEqual(applied['status'], 'applied', applied)
+
+    def test_glossary_blocker_denies_export_when_a_longer_source_overlaps_a_target(self):
+        self._assert_glossary_blocker_denies_export(
+            source='Artificial Intelligence and AI Lab.',
+            translation='AI 和 AI Lab。',
+            glossary={'normalize_map': {'Artificial Intelligence': 'AI', 'AI Lab': '人工智能实验室'}},
+            expected={'source': 'AI Lab', 'target': '人工智能实验室'},
+        )
+
+    def test_glossary_blocker_prefers_exact_spelling_before_preserve_tiebreak(self):
+        self._assert_glossary_blocker_denies_export(
+            source='North Gate and north gate.',
+            translation='North Gate 和 north gate。',
+            glossary={'preserve_terms': ['North Gate'], 'normalize_map': {'north gate': '北门'}},
+            expected={'source': 'north gate', 'target': '北门'},
+        )
+
+    def _assert_glossary_blocker_denies_export(self, *, source, translation, glossary, expected):
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.', source.encode('utf-8'), 1,
+        ))
+        (self.root / 'glossary.json').write_text(json.dumps(glossary, ensure_ascii=False), encoding='utf-8')
+        self.config['batch'] = {'quality_gate': {'rules': {'glossary_term_not_applied': 'blocker'}}}
+        self.save_config()
+
+        def with_residue(payload, *_args, **_kwargs):
+            response = self.respond(payload)
+            for row in response['parsed']['translations']:
+                if source in row['translation']:
+                    row['translation'] = translation
+            return response
+
+        self.model.side_effect = with_residue
+        run = self.completed()
+        _, checked = self.cli('check', run)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'deny', checked)
+        self.assertNotIn('preview_html', checked['artifacts'])
+        findings = [
+            json.loads(line) for line in
+            Path(checked['artifacts']['quality_findings']).read_text(encoding='utf-8').splitlines()
+        ]
+        evidence = [json.loads(row['evidence']) for row in findings
+                    if row['rule_id'] == 'glossary_term_not_applied']
+        self.assertEqual(evidence, [expected])
         _, applied = self.cli('apply', run, '--force')
         self.assertNotEqual(applied['status'], 'applied', applied)
         self.assertFalse(self.output.exists())

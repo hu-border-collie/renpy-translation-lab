@@ -130,6 +130,139 @@ def _saved_query_receipt(_request):
 
 
 class DurableSyncWorkflowTests(unittest.TestCase):
+    def test_preflight_keeps_exact_translation_override_in_pending_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            source.write_text('    "North Gate"\n    "north gate"\n', encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=['North Gate'], NORMALIZE_TRANSLATION_MAP={'north gate': '北门'},
+                    NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                ),
+            ):
+                self.assertTrue(runtime.is_non_translatable('North Gate'))
+                self.assertFalse(runtime.is_non_translatable('north gate'))
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            self.assertEqual(len(request.expected_ids), 1)
+            self.assertIn('north gate -> 北门', request.user_prompt)
+
+    def test_preflight_keeps_exact_translation_override_with_outer_punctuation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            translatable = ('credits', 'credits.', 'credits)', '(credits)')
+            preserved = ('Credits', '(Credits)', '[credits]')
+            source.write_text(''.join(f'    "{line}"\n' for line in (*translatable, *preserved)), encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=['Credits'], NORMALIZE_TRANSLATION_MAP={'credits': '积分'},
+                    NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                ),
+            ):
+                for line in preserved:
+                    self.assertTrue(runtime.is_non_translatable(line), line)
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
+            rows = json.JSONDecoder().raw_decode(target_text)[0]
+            self.assertEqual([row['text'] for row in rows], list(translatable))
+
+    def test_preflight_matches_punctuated_glossary_key_before_stripping_wrappers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            source.write_text('    "North Gate"\n    "(North Gate)"\n    "(North Gate!)"\n', encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=['North Gate'], NORMALIZE_TRANSLATION_MAP={'North Gate!': '北门！'},
+                    NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                ),
+            ):
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
+            rows = json.JSONDecoder().raw_decode(target_text)[0]
+            self.assertEqual([row['text'] for row in rows], ['(North Gate!)'])
+            self.assertIn('North Gate! -> 北门！', request.user_prompt)
+
+    def test_preflight_protects_asset_filenames_that_contain_a_glossary_term(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            protected = (
+                'Credits.png', 'credits.ogg', 'images/Credits.png', 'audio/menu/credits.ogg',
+                'https://example.org/credits', 'images/End Credits.png', 'audio/menu/End Credits.ogg',
+                r'images\End Credits.png', r'C:\Credits.png', '{i}images/End Credits.png{/i}',
+                './images/End Credits.png', '../images/End Credits.png', 'images/ui.v2/End Credits.png',
+                'images/End Credits v1.2.png', r'..\images\ui.v2\End Credits.png',
+            )
+            translatable = (
+                'credits.', 'credits)', '(credits)', 'We still have credits.',
+                'Please open End Credits.png', 'Stop. Open images/End Credits.png',
+                'Open images/End Credits.png', 'Open End Credits.png first.', 'Check images/End Credits.png.',
+                'End Credits.png', 'Art Assets/End Credits.PNG', 'images/Stop. Open End Credits.png',
+                'Stop./End Credits.png', 'images/End Credits, please.png', 'images/End Credits.unknown',
+            )
+            source.write_text(''.join(f'    {json.dumps(line)}\n' for line in (*protected, *translatable)),
+                              encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=[], NORMALIZE_TRANSLATION_MAP={'credits': '积分'},
+                    NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                ),
+            ):
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
+            rows = json.JSONDecoder().raw_decode(target_text)[0]
+            self.assertEqual([row['text'] for row in rows], list(translatable))
+
+    def test_preflight_lets_glossary_override_roman_numeral_heuristics_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            protected = (
+                'IV', 'XII', '123', '12.5%', '...', 'credits@example.org', 'mailto:credits@example.org',
+                'www.example.org/credits', 'ftp://example.org/credits',
+                '[credits]', '{w}', '%(credits)d', 'credits_id', '_credits', '$credits',
+            )
+            translatable = ('Mimic', 'Mild', 'mild')
+            source.write_text(''.join(f'    "{line}"\n' for line in (*protected, *translatable)), encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=[], NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                    NORMALIZE_TRANSLATION_MAP={
+                        'Mimic': '宝箱怪', 'Mild': '温和', 'credits': '积分', 'credits_id': '积分标识',
+                        '_credits': '积分', '123': '编号',
+                    },
+                    ALLOW_SINGLE_WORD_TRANSLATION=False,
+                ),
+            ):
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
+            rows = json.JSONDecoder().raw_decode(target_text)[0]
+            self.assertEqual([row['text'] for row in rows], list(translatable))
+            self.assertIn('Mimic -> 宝箱怪', request.user_prompt)
+            self.assertIn('Mild -> 温和', request.user_prompt)
+
     def _resume_fixture(self, root):
         tl_dir = root / 'game' / 'tl' / 'schinese'
         tl_dir.mkdir(parents=True)

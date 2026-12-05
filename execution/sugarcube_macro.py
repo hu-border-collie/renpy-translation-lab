@@ -178,7 +178,7 @@ def build_macro_draft(config, config_file, workspace, *, passages=()):
         raise ValueError(f'SugarCube macro drafting requires a current coverage review. {snapshot.review_error}')
     glossary = (keyword_glossary_merge.normalize_glossary_data(read_json_object(workspace.glossary, 'glossary'))
                 if workspace.glossary.is_file() else {})
-    lexicon = {key: glossary.get(key) for key in ('normalize_map', 'preserve_terms', 'non_translatable_exact')}
+    lexicon = {key: glossary.get(key) for key in ('normalize_map', 'preserve_terms', 'non_translatable_exact', 'case_sensitive')}
     sample = _sample(snapshot, lexicon, passages)
     if not sample:
         raise ValueError('The reviewed scope contains no visible text for a macro draft.')

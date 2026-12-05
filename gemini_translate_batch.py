@@ -65,6 +65,7 @@ from foundation import cli_discovery
 from execution import external_translation_work
 from foundation import doctor_recommendations as doctor_rec
 from quality_review import generation_target
+from quality_review import glossary_matching
 from engine_adapters.contracts import (
     CANDIDATE_SCHEMA_VERSION,
     COVERAGE_SCHEMA_VERSION,
@@ -1366,7 +1367,9 @@ def collect_shared_rag_preserved_terms():
     if _RAG_PRESERVED_TERMS_CACHE is not None and _RAG_PRESERVED_TERMS_CACHE_KEY == cache_key:
         return set(_RAG_PRESERVED_TERMS_CACHE)
 
-    terms = set(getattr(legacy, 'PRESERVE_TERMS_LOWER', set()) or [])
+    # The validator reads glossary preserve terms with their case policy.
+    # This cache only contributes words observed in published history.
+    terms = set()
     if store is not None:
         store.load()
         for record in store.history.values():
@@ -1382,10 +1385,16 @@ def collect_shared_rag_preserved_terms():
 def collect_chunk_known_terms(chunk):
     terms = collect_shared_rag_preserved_terms()
     for hit in chunk.get('glossary_hits') or []:
+        if hit.get('kind') == 'non_translatable':
+            continue
         for value in (hit.get('source', ''), hit.get('target', '')):
             if value:
                 terms.add(value)
-            terms.update(extract_word_tokens(value))
+                entry = glossary_matching.GlossaryTerm(
+                    value, '', case_sensitive=legacy.GLOSSARY_CASE_SENSITIVE.get(value),
+                )
+                if not entry.exact_case:
+                    terms.update(extract_word_tokens(value))
     for hit in chunk.get('history_hits') or []:
         source_tokens = set(extract_word_tokens(hit.get('source_text', '')))
         translated_tokens = set(extract_word_tokens(hit.get('translated_text', '')))
@@ -1690,7 +1699,7 @@ def looks_like_preserved_or_acronym_text(text):
     if not tokens or len(tokens) > 4:
         return False
     for token in tokens:
-        if token.lower() in legacy.PRESERVE_TERMS_LOWER:
+        if legacy.is_preserve_term(token):
             continue
         if token.isupper() and 1 <= len(token) <= 8:
             continue
@@ -2105,6 +2114,7 @@ def retrieve_glossary_hits(target_items):
         normalize_map=legacy.NORMALIZE_TRANSLATION_MAP,
         preserve_terms=legacy.PRESERVE_TERMS,
         non_translatable_exact=getattr(legacy, 'NON_TRANSLATABLE_EXACT', set()),
+        case_sensitive=legacy.GLOSSARY_CASE_SENSITIVE,
     )
 
 
@@ -2118,22 +2128,10 @@ def retrieve_revision_glossary_hits(target_items):
     """
     if not RAG_ENABLED:
         return []
-    combined_text = '\n'.join(item.get('text', '') for item in target_items if item.get('text'))
-    if not combined_text:
-        return []
-    hits = []
-    seen = set()
-    for source, target in (legacy.NORMALIZE_TRANSLATION_MAP or {}).items():
-        if source and source in combined_text and source not in seen:
-            hits.append({'source': source, 'target': target, 'kind': 'normalize'})
-            seen.add(source)
-    for term in legacy.PRESERVE_TERMS:
-        if not isinstance(term, str) or not term.strip():
-            continue
-        if term in combined_text and term not in seen:
-            hits.append({'source': term, 'target': term, 'kind': 'preserve'})
-            seen.add(term)
-    return hits[:RAG_TOP_K_TERMS]
+    return translation_plan.retrieve_lexical_glossary_hits(
+        target_items, normalize_map=legacy.NORMALIZE_TRANSLATION_MAP, preserve_terms=legacy.PRESERVE_TERMS,
+        case_sensitive=legacy.GLOSSARY_CASE_SENSITIVE,
+    )[:RAG_TOP_K_TERMS]
 
 
 def format_glossary_hits_block(hits, empty_label='(none)'):
@@ -4382,6 +4380,7 @@ def _build_batch_plan_requests(
         preserve_terms=legacy.PRESERVE_TERMS,
         normalize_map=legacy.NORMALIZE_TRANSLATION_MAP,
         non_translatable_exact=getattr(legacy, 'NON_TRANSLATABLE_EXACT', set()),
+        glossary_case_sensitive=legacy.GLOSSARY_CASE_SENSITIVE,
         macro_setting=BATCH_MACRO_SETTING,
         retrieval_blocks_provider=retrieval_blocks_provider,
         analysis_blocks_provider=analysis_blocks_provider,
@@ -7073,8 +7072,8 @@ def _pending_file_rows_for_final_review(file_jobs):
     return rows
 
 
-def _load_final_review_glossary_terms(glossary_path, limit=200):
-    """Lightweight glossary term list for final-review prompt injection."""
+def _load_final_review_glossary_terms(glossary_path, limit=None):
+    """Load glossary rules before the review prompt selects its per-unit hits."""
     path = str(glossary_path or '').strip()
     if not path or not os.path.isfile(path):
         return []
@@ -7087,24 +7086,29 @@ def _load_final_review_glossary_terms(glossary_path, limit=200):
         return []
     pairs = []
     seen = set()
+    overrides = glossary_matching.case_overrides(data.get('case_sensitive'))
+    def case_fields(key):
+        return {'case_sensitive': overrides[key]} if key in overrides else {}
+
     normalize_map = data.get('normalize_map') or {}
     if isinstance(normalize_map, dict):
         for source, target in normalize_map.items():
             key = str(source or '').strip()
             if not key or key in seen:
                 continue
-            pairs.append({'source': key, 'target': str(target or key).strip() or key})
+            pairs.append({'source': key, 'target': str(target or key).strip() or key, **case_fields(key)})
             seen.add(key)
-            if len(pairs) >= limit:
+            if limit is not None and len(pairs) >= limit:
                 return pairs
-    for term in data.get('preserve_terms') or []:
-        key = str(term or '').strip()
-        if not key or key in seen:
-            continue
-        pairs.append({'source': key, 'target': key})
-        seen.add(key)
-        if len(pairs) >= limit:
-            break
+    for field, kind in (('preserve_terms', 'preserve'), ('non_translatable_exact', 'non_translatable')):
+        for term in data.get(field) or []:
+            key = str(term or '').strip()
+            if not key or key in seen:
+                continue
+            pairs.append({'source': key, 'target': key, 'kind': kind, **case_fields(key)})
+            seen.add(key)
+            if limit is not None and len(pairs) >= limit:
+                return pairs
     return pairs
 
 

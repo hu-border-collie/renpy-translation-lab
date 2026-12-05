@@ -23,6 +23,9 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from engine_adapters import structure_rules
+from quality_review import glossary_matching
+
 QUALITY_FINDING_SCHEMA_VERSION = 1
 QUALITY_RULE_SCHEMA_VERSION = 1
 
@@ -390,7 +393,7 @@ def policy_digest(policy: Mapping[str, Any] | None) -> str:
 
 
 def glossary_digest(glossary_map: Mapping[str, str] | None) -> str:
-    """Stable digest of the glossary pairs actually consumed by quality rules."""
+    """Stable digest of the glossary inputs actually consumed by quality rules."""
 
     entries = [
         [str(source), str(target)]
@@ -398,8 +401,9 @@ def glossary_digest(glossary_map: Mapping[str, str] | None) -> str:
         if str(source).strip() or str(target).strip()
     ]
     entries.sort(key=lambda pair: (pair[0], pair[1]))
+    context = getattr(glossary_map, 'matching_context', {})
     serialized = json.dumps(
-        entries,
+        {'entries': entries, 'matching_version': glossary_matching.VERSION, **context} if entries or context else [],
         ensure_ascii=False,
         sort_keys=True,
         separators=(',', ':'),
@@ -629,8 +633,7 @@ def check_cjk_latin_spacing(
 ) -> list[dict[str, Any]]:
     """Check visible spacing, preserving offsets around adapter-supplied placeholders."""
     translation = _mask_markup(str(subject.get('translation') or ''))
-    for start, end in subject.get('translation_placeholder_spans', ()):
-        translation = translation[:start] + ' ' * (end - start) + translation[end:]
+    translation = _mask_placeholder_spans(translation, subject.get('translation_placeholder_spans', ()))
     allowed = scoped_latin_tokens(policy, 'typography')
     evidence: list[dict[str, Any]] = []
     for match in _LATIN_TOKEN_RE.finditer(translation):
@@ -686,11 +689,10 @@ def check_suspicious_english_residue(
     subject: Mapping[str, Any],
     policy: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
-    translation = str(subject.get('translation') or '')
-    if not re.search(_CJK_CLASS, translation):
+    cleaned = visible_text_without_placeholders(subject, 'translation', legacy_markup_fallback=True)
+    if not re.search(_CJK_CLASS, cleaned):
         return []
     allowed = scoped_latin_tokens(policy, 'language')
-    cleaned = _mask_markup(translation)
     evidence: list[dict[str, Any]] = []
     seen: set[tuple[int, int]] = set()
     for match in _LATIN_TOKEN_RE.finditer(cleaned):
@@ -707,6 +709,21 @@ def check_suspicious_english_residue(
         seen.add(span)
         evidence.append({'token': token, 'span': span})
     return evidence
+
+
+class _QualityGlossary(dict):
+    def __init__(self, mapping, data):
+        super().__init__(mapping)
+        self.matching_context = {}
+        for field in ('preserve_terms', 'non_translatable_exact'):
+            terms = data.get(field)
+            if isinstance(terms, list):
+                cleaned = sorted({term.strip() for term in terms if isinstance(term, str) and term.strip()})
+                if cleaned:
+                    self.matching_context[field] = cleaned
+        if overrides := glossary_matching.case_overrides(data.get('case_sensitive')):
+            self.matching_context['case_sensitive'] = overrides
+        self.terms = glossary_matching.glossary_terms(dict(sorted(self.items())), **self.matching_context)
 
 
 def load_glossary_map(
@@ -746,7 +763,7 @@ def load_glossary_map(
         target = str(raw_target).strip()
         if source and target:
             result[source] = target
-    return result
+    return _QualityGlossary(result, data)
 
 
 def _load_glossary_map(manifest: Mapping[str, Any] | None) -> dict[str, str]:
@@ -765,46 +782,71 @@ def _load_glossary_map(manifest: Mapping[str, Any] | None) -> dict[str, str]:
     return load_glossary_map(glossary_path, base_dir=base_dir)
 
 
-def _contains_glossary_term(text: str, term: str) -> bool:
-    """Return whether *term* occurs as a word, not as a substring.
+def _mask_placeholder_spans(text, spans):
+    for start, end in spans:
+        text = text[:start] + ' ' * (end - start) + text[end:]
+    return text
 
-    Short Latin glossary entries such as ``art`` must not match inside
-    ``heart`` or ``start``.
-    """
 
-    if not text or not term:
-        return False
-    if re.fullmatch(r"[A-Za-z0-9_'\-\s]+", term) and any(ch.isalpha() for ch in term):
-        return bool(
-            re.search(
-                rf"(?<![A-Za-z0-9_'\-]){re.escape(term)}(?![A-Za-z0-9_'\-])",
-                text,
-            )
-        )
-    return term in text
+def visible_text_without_placeholders(subject, field, *, legacy_markup_fallback=False):
+    """Mask engine placeholders without changing character offsets."""
+    text = str(subject.get(field) or '')
+    span_key = f'{field}_placeholder_spans'
+    if span_key in subject:
+        return _mask_placeholder_spans(text, subject[span_key])
+    file_path = str(subject.get('file_rel_path') or subject.get('file') or '')
+    if file_path and not file_path.lower().endswith('.rpy'):
+        return _mask_markup(text) if legacy_markup_fallback else text
+    try:
+        spans = structure_rules.spans(text, 'renpy')
+    except ValueError:
+        return _mask_markup(text)
+    return _mask_placeholder_spans(text, ((start, end) for start, end, _ in spans))
 
 
 def check_glossary_term_not_applied(
     subject: Mapping[str, Any],
     glossary_map: Mapping[str, str],
 ) -> list[dict[str, Any]]:
-    source_text = str(subject.get('source') or '')
-    translation = str(subject.get('translation') or '')
-    if not source_text or not translation or not glossary_map:
+    if not glossary_map or not subject.get('source') or not subject.get('translation'):
         return []
-    evidence: list[dict[str, Any]] = []
-    for source, target in glossary_map.items():
-        if not _contains_glossary_term(source_text, source):
-            continue
-        # A mechanical rule cannot prove a free but correct translation is
-        # missing the glossary target.  It can, however, flag the source term
-        # still visible verbatim in the translated output.
-        if _contains_glossary_term(translation, source) and not _contains_glossary_term(
-            translation,
-            target,
-        ):
-            evidence.append({'source': source, 'target': target})
-    return evidence
+    source_text = visible_text_without_placeholders(subject, 'source')
+    translation = visible_text_without_placeholders(subject, 'translation')
+    terms = getattr(glossary_map, 'terms', None)
+    if terms is None:
+        terms = glossary_matching.glossary_terms(dict(sorted(glossary_map.items())))
+    active_terms = glossary_matching.matched_terms(source_text, terms)
+    source_hits = [term for term in active_terms if term.kind == 'normalize']
+    if not source_hits:
+        return []
+    applicable = {}
+    for term in source_hits:
+        applicable.setdefault(term.source.casefold(), []).append(term)
+    keepers = [term for term in active_terms if term.kind != 'normalize']
+    competitors = keepers + [
+        term for term in terms if term.kind == 'normalize' and term.source.casefold() in applicable
+    ]
+    competitors.extend(
+        glossary_matching.GlossaryTerm(target, '', 'applied_target', case_sensitive=True)
+        for target in dict.fromkeys(term.target for term in source_hits)
+    )
+
+    def accept_match(term, spelling):
+        # A spelling variant can own the span if it also matches an active source rule.
+        return term.kind != 'normalize' or any(
+            glossary_matching.matches_whole_term(spelling, source_term)
+            for source_term in applicable[term.source.casefold()]
+        )
+
+    evidence = {}
+    for _, _, index, _ in glossary_matching.matched_spans(
+        translation, competitors, preferred_kinds=('preserve', 'non_translatable', 'applied_target'),
+        accept_match=accept_match,
+    ):
+        term = competitors[index]
+        if term.kind == 'normalize':
+            evidence.setdefault(term.source, {'source': term.source, 'target': term.target})
+    return list(evidence.values())
 
 
 def check_speaker_label_untranslated(
@@ -942,7 +984,7 @@ def check_subject(
     """Run every enabled mechanical rule against one translated item."""
 
     effective = normalize_policy(policy)
-    glossary = dict(glossary_map or {})
+    glossary = glossary_map or {}
     findings: list[dict[str, Any]] = []
     if not _as_bool(effective.get('enabled'), True):
         return findings
@@ -981,7 +1023,7 @@ def check_quality(
     """Run all rules over a collection of translated items."""
 
     effective = policy if isinstance(policy, Mapping) else effective_policy(manifest)
-    glossary = dict(glossary_map or {})
+    glossary = glossary_map or {}
     if glossary_map is None and isinstance(manifest, Mapping):
         glossary = _load_glossary_map(manifest)
     findings: list[dict[str, Any]] = []

@@ -395,6 +395,23 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         del budget["max_in_flight"]
         self.assertIn("时限 3600 秒", self.window._format_translation_preflight_facts(payload))
 
+    def test_sugarcube_preflight_facts_show_deduplicated_glossary_hits(self) -> None:
+        from quality_review.translation_plan import retrieve_lexical_glossary_hits
+
+        hits = retrieve_lexical_glossary_hits(
+            [{'text': 'Pay credits, or let us in.'}],
+            normalize_map={'Credits': '积分', 'credits': '积分', 'US': '美国'},
+        )
+        self.assertEqual([hit['source'] for hit in hits], ['credits'])
+        facts = self.window._format_translation_preflight_facts({
+            'run_budget': {'initial_requests': 1, 'max_total_attempts_per_run': 100,
+                           'retry_headroom': 99, 'max_elapsed_seconds': 3600},
+            'glossary': {'matched': len(hits), 'included': len(hits), 'estimated_units': 40,
+                         'budget_per_request': 512, 'truncated_by_budget': 0, 'truncated_by_input': 0,
+                         'cross_passage_rows_evicted': 0},
+        })
+        self.assertIn('术语命中 1 次，注入 1 次', facts)
+
     def test_sugarcube_batch_button_starts_only_offline_preflight(self) -> None:
         with (
             mock.patch.object(self.window, "_active_project_engine", return_value="sugarcube"),

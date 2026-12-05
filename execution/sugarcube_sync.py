@@ -24,6 +24,7 @@ from execution.sync_run_service import (
     default_freshness_report,
 )
 from execution.sync_run_store import SyncRunStore
+from quality_review import glossary_matching
 from quality_review import translation_plan as plans
 from quality_review.translation_core import build_response_json_schema
 
@@ -280,6 +281,7 @@ def _fit_project_context(payload, instruction, input_limit, glossary, glossary_b
             _target_texts(payload), normalize_map=glossary.get("normalize_map"),
             preserve_terms=glossary.get("preserve_terms"),
             non_translatable_exact=glossary.get("non_translatable_exact"),
+            case_sensitive=glossary.get("case_sensitive"),
         )
     if hits:
         hits.sort(key=lambda hit: (hit["kind"] == "normalize", hit["source"]))
@@ -343,8 +345,15 @@ def _derive_request(
         # Retries can only use entries present in the immutable parent prompt.
         target_text = "\n".join(row["text"] for row in _target_texts(payload))
         context = payload["project_context"]
-        glossary_hits = [hit for hit in context.pop("glossary", [])
-                         if hit["source"] in target_text]
+        saved_hits = context.pop("glossary", [])
+        if request.transport_metadata.get(plans.GLOSSARY_MATCHING_VERSION_KEY):
+            overrides = request.transport_metadata.get("glossary_case_sensitive", {})
+            terms = [glossary_matching.GlossaryTerm(
+                hit["source"], hit["target"], hit["kind"], overrides.get(hit["source"]),
+            ) for hit in saved_hits]
+            glossary_hits = [term.as_hit() for term in glossary_matching.matched_terms(target_text, terms)]
+        else:
+            glossary_hits = [hit for hit in saved_hits if hit["source"] in target_text]
         if glossary_hits:
             context["glossary"] = glossary_hits
         if not context:
@@ -504,12 +513,21 @@ class SugarCubeSync:
                         baseline_texts[request.request_id] = baseline["texts"]
                     prompt = plans.canonical_json(selected)
                     input_estimate = _input_estimate(instruction, prompt)
+                    hits = selected.get("project_context", {}).get("glossary", [])
+                    glossary_metadata = {}
+                    if hits:
+                        overrides = glossary_matching.case_overrides((glossary or {}).get("case_sensitive"))
+                        glossary_metadata = {
+                            plans.GLOSSARY_MATCHING_VERSION_KEY: glossary_matching.VERSION,
+                            "glossary_case_sensitive": {hit["source"]: overrides[hit["source"]]
+                                                       for hit in hits if hit["source"] in overrides},
+                        }
                     request = _fingerprint(replace(
                         request, user_prompt=prompt,
                         capability_requirements={
                             **request.capability_requirements, "context_budget_tokens": input_estimate,
                         },
-                        transport_metadata={_BASE_REQUEST_DIGEST: payload_sha256(request.to_dict())},
+                        transport_metadata={_BASE_REQUEST_DIGEST: payload_sha256(request.to_dict()), **glossary_metadata},
                     ))
                 chunks.append(plans.PlanChunk(
                     chunk_id, chunk_index, doc.file_rel_path, doc.file_path,
