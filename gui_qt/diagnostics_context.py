@@ -1478,7 +1478,7 @@ def sugarcube_cli_commands(python_exe: str, batch_script_path: str) -> list[Diag
     """Show the commands that consume and produce SugarCube HTML artifacts."""
     commands = [
         ('SugarCube 项目检查', ['doctor']),
-        ('导出覆盖材料', ['coverage-status', '--export-dir', '<OUTPUT_DIR>']),
+        (SUGARCUBE_PROJECT_COPY['wiki_literals_export_command'], ['coverage-status', '--export-dir', '<OUTPUT_DIR>']),
         ('导入覆盖审阅', ['coverage-review-import', '--file', '<REVIEW.json>']),
         ('离线预筛 SugarCube 术语', ['sugarcube-keywords', '--candidates-jsonl', '<NEW_CANDIDATES.jsonl>']),
         ('离线草拟 SugarCube 宏设定', ['sugarcube-macro-draft']),

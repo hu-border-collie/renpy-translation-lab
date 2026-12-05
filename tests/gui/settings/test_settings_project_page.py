@@ -179,6 +179,21 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         self.assertEqual(glossary_budget.value(), 0)
         self.assertEqual(macro_budget.value(), 800)
 
+    def test_sugarcube_confirmed_wiki_literals_file_round_trips(self) -> None:
+        from gui_qt.settings.settings_schema import apply_advanced_settings, read_advanced_settings
+
+        key = 'sugarcube_confirmed_wiki_literals_file'
+        path = 'translation_context/confirmed_wiki_literals.json'
+        config = {'engine': 'sugarcube'}
+        self.page.load(read_advanced_settings(config))
+        self.assertEqual(self.page.collect()[key], '')
+        self.page.field_widgets[key].setText(path)
+        self.assertEqual(self.page.validate(), [])
+        apply_advanced_settings(config, dict(self.page.collect()))
+        self.assertEqual(config['sugarcube']['confirmed_wiki_literals_file'], path)
+        self.page.load(read_advanced_settings(config))
+        self.assertEqual(self.page.collect()[key], path)
+
     def test_explicit_null_engine_preserves_none_and_blocks_until_selected(self) -> None:
         self.page.load({"engine": None})
         self.assertIsNone(self.page.collect()["engine"])

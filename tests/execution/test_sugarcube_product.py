@@ -3,6 +3,7 @@
 from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta
+from hashlib import sha256
 from io import StringIO
 import json
 import os
@@ -25,6 +26,144 @@ FIXTURE = Path(__file__).resolve().parents[1] / 'fixtures' / 'sugarcube_2373' / 
 
 
 class SugarCubeProductTests(unittest.TestCase):
+    def wiki_literal_fixture(self):
+        first = '[[ B&#111;ard -&gt;Trip Record][$points = 3]]'
+        second = '[[Trip Record&lt;-Board]]'
+        dynamic = '[[innerWidth|Trip Record]]\n[[Board|$route]]\n[[$label|Trip Record]]'
+        script = '&lt;&lt;script&gt;&gt;setup.debug = "[[Scripted|Trip Record]]";&lt;&lt;/script&gt;&gt;'
+        broken = '<tw-passagedata pid="3" name="Broken">[[Broken|Trip Record]]&lt;&lt;if $flag&gt;&gt;</tw-passagedata>'
+        text = self.original.decode('utf-8').replace(
+            'The ferry is ready to leave.', f'Before the crossing.\n{first}\n{second}\n{dynamic}\n{script}\nAfter boarding.',
+        ).replace('</tw-storydata>', f'{broken}\n<tw-passagedata pid="4" name="$route">A decoy.</tw-passagedata>\n</tw-storydata>')
+        self.original = text.encode('utf-8')
+        self.source.write_bytes(self.original)
+        self.approve()
+        review = json.loads((self.root / 'coverage/sugarcube_wiki_literal_review.json').read_text(encoding='utf-8'))
+        groups = {row['display_text']: row['locations'] for row in review['pending_by_display_text']}
+        self.assertEqual(review['pending_count'], 3)
+        self.assertEqual(set(groups), {'Board', 'innerWidth'})
+        selected, unselected = groups['Board']
+        self.assertIn(first, selected['nearby_raw_html'])
+        self.assertEqual(selected['destination'], 'Trip Record')
+        self.assertEqual(selected['passage_name'], 'Canal Crossing')
+        location = selected['location']
+        self.assertEqual(text[location['start']:location['end']], 'B&#111;ard')
+        self.assertEqual(location['link_sha256'], sha256(first.encode()).hexdigest())
+        self.assertNotEqual(location, unselected['location'])
+        manifest = review['confirmation_template']
+        manifest['locations'].append(location)
+        manifest_path = self.root / 'translation_context/confirmed_wiki_literals.json'
+        self.config['sugarcube']['confirmed_wiki_literals_file'] = 'translation_context/confirmed_wiki_literals.json'
+        self.save_config()
+        return text, first, manifest_path, manifest
+
+    def test_wiki_literal_confirmation_reaches_sync_batch_preview_and_revoked_apply(self):
+        text, first, path, manifest = self.wiki_literal_fixture()
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        _, status = self.cli('coverage-status')
+        self.assertEqual(status['result']['gate']['review_status'], 'stale', status)
+        self.approve()
+        review = json.loads((self.root / 'coverage/sugarcube_wiki_literal_review.json').read_text(encoding='utf-8'))
+        self.assertEqual(review['confirmation_template'], manifest)
+        self.assertEqual(review['pending_count'], 2)
+        rows = [json.loads(line) for line in (self.root / 'coverage/coverage_candidates.jsonl').read_text(
+            encoding='utf-8',
+        ).splitlines()]
+        (board,) = [row for row in rows if row['classification'] == 'translatable' and row['raw_excerpt'] == 'Board']
+        self.config['sugarcube']['candidate_ids'] = [board['candidate_id']]
+        self.save_config()
+        package = self.root / 'batch-confirmed'
+        _, built = self.cli('sugarcube-batch-build', '--output-dir', str(package))
+        self.assertTrue(built['ok'], built)
+        batch_manifest = package / 'manifest.json'
+        frozen = json.loads(batch_manifest.read_text(encoding='utf-8'))
+        self.assertEqual(frozen['parts'][0]['requests'][0]['expected_ids'], [board['candidate_id']])
+        self.assertTrue(self.cli('sugarcube-batch-verify', str(batch_manifest))[1]['ok'])
+        with mock.patch.object(self.model, 'side_effect', lambda *_a, **_k: {
+            'parsed': {'translations': [{'id': board['candidate_id'], 'translation': '登船'}]},
+        }):
+            _, started = self.cli('sync-start')
+        self.assertEqual(started['status'], 'completed', started)
+        run = started['result']['run_id']
+        preview = self.check(run)
+        expected = text.replace(first, '[[ &quot;登船&quot; -&gt;Trip Record][$points = 3]]', 1).encode('utf-8')
+        self.assertEqual(preview.read_bytes(), expected)
+        snapshot = batch._sugarcube_snapshot()
+        path.write_text(json.dumps({**manifest, 'locations': []}), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'wiki_literals.stale'):
+            snapshot.sync.adapter.read_live_documents(snapshot.project)
+        for flags in ((), ('--force',)):
+            _, rejected = self.cli('apply', run, *flags)
+            self.assertEqual(rejected['error']['code'], 'STALE_CHECK', rejected)
+            self.assertFalse(self.output.exists())
+        self.assertFalse(self.cli('sugarcube-batch-verify', str(batch_manifest))[1]['ok'])
+        # Coverage remains available even with a revoked ID in the trial scope.
+        self.approve()
+        del self.config['sugarcube']['candidate_ids']
+        self.save_config()
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        self.assertFalse(self.cli('sugarcube-batch-verify', str(batch_manifest))[1]['ok'])
+        self.assertFalse(self.output.exists())
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        self.config['sugarcube']['candidate_ids'] = [board['candidate_id']]
+        self.save_config()
+        self.approve()
+        self.assertEqual(self.check(run).read_bytes(), expected)
+        self.assertTrue(self.cli('apply', run)[1]['ok'])
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.assertEqual(self.source.read_bytes(), self.original)
+
+    def test_wiki_literal_confirmation_rejects_invalid_or_ineligible_records(self):
+        text, _, path, manifest = self.wiki_literal_fixture()
+        (valid,) = manifest['locations']
+        invalid = [
+            ({**manifest, 'schema_version': True}, 'invalid_manifest'),
+            ({**manifest, 'source_sha256': 'f' * 64}, 'source_sha256_mismatch'),
+            ({**manifest, 'locations': [valid, valid]}, 'duplicate_or_conflicting_location'),
+            ({**manifest, 'locations': [valid, {**valid, 'raw_label': 'Board'}]}, 'duplicate_or_conflicting_location'),
+        ]
+        for key, value in (('raw_label', 'Board'), ('link_sha256', 'f' * 64), ('passage_id', '2'),
+                           ('start', valid['start'] + 1)):
+            invalid.append(({**manifest, 'locations': [{**valid, key: value}]}, 'ineligible_location'))
+        for link, label, pid in (
+            ('[[Board|$route]]', 'Board', '1'), ('[[$label|Trip Record]]', '$label', '1'),
+            ('[[Scripted|Trip Record]]', 'Scripted', '1'), ('[[Broken|Trip Record]]', 'Broken', '3'),
+        ):
+            start = text.index(link) + 2
+            claim = {'passage_id': pid, 'start': start, 'end': start + len(label), 'raw_label': label,
+                     'link_sha256': sha256(link.encode()).hexdigest()}
+            invalid.append(({**manifest, 'locations': [valid, claim]}, 'ineligible_location'))
+        for payload, reason in invalid:
+            with self.subTest(payload=payload):
+                path.write_text(json.dumps(payload), encoding='utf-8')
+                code, rejected = self.cli('coverage-status')
+                self.assertNotEqual(code, 0)
+                self.assertIn(reason, rejected['error']['message'])
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        self.source.write_bytes(self.original.replace(b'$points = 3', b'$points = 4'))
+        self.assertIn('source_sha256_mismatch', self.cli('coverage-status')[1]['error']['message'])
+        updated = {**manifest, 'source_sha256': sha256(self.source.read_bytes()).hexdigest()}
+        path.write_text(json.dumps(updated), encoding='utf-8')
+        self.assertIn('ineligible_location', self.cli('coverage-status')[1]['error']['message'])
+        path.write_text('{"schema_version": 1, "schema_version": 1}', encoding='utf-8')
+        self.assertIn('duplicate JSON key', self.cli('coverage-status')[1]['error']['message'])
+        path.unlink()
+        self.assertIn('invalid_manifest', self.cli('coverage-status')[1]['error']['message'])
+        self.model.assert_not_called()
+
+    def test_coverage_export_does_not_replace_a_configured_wiki_confirmation(self):
+        _, _, _, manifest = self.wiki_literal_fixture()
+        manifest_path = self.root / 'coverage/coverage_report.json'
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+        self.config['sugarcube']['confirmed_wiki_literals_file'] = str(manifest_path)
+        self.save_config()
+        _, rejected = self.cli('coverage-status', '--export-dir', str(manifest_path.parent))
+        self.assertIn('separate', rejected['error']['message'])
+        self.assertEqual(json.loads(manifest_path.read_text(encoding='utf-8')), manifest)
+        self.config['sugarcube']['confirmed_wiki_literals_file'] = 'translation_context/coverage_review.json'
+        self.save_config()
+        self.assertIn('separate', self.cli('coverage-status')[1]['error']['message'])
+
     def test_cli_glossary_overwrite_previews_and_updates_only_the_exact_variant(self):
         glossary_path = self.root / 'glossary.json'
         candidates = self.root / 'candidates.jsonl'
@@ -761,6 +900,8 @@ class SugarCubeProductTests(unittest.TestCase):
         package = self.root / 'coverage'
         _, exported = self.cli('coverage-status', '--export-dir', str(package))
         self.assertEqual(exported['result']['engine'], 'sugarcube', exported)
+        self.assertEqual(Path(exported['result']['wiki_literal_review_path']),
+                         package / 'sugarcube_wiki_literal_review.json')
         path = package / 'coverage_review_template.json'
         review = json.loads(path.read_text(encoding='utf-8'))
         review.update(status='human_reviewed', reviewer={'type': 'human', 'id': 'fixture'},

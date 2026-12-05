@@ -95,6 +95,8 @@ SugarCube 项目在设置的「项目与资源」中选择 `sugarcube`，填写�
 
 覆盖审阅通过后，可在「关键词／术语」运行「离线预筛术语」。完成后可直接审定当前候选，也可继续打开已有候选 JSONL。审定表可编辑译名、选择保留原文、待定或跳过，并查看跨 passage 次数和原句证据。合并沿用预览、显式确认和备份。SugarCube 的冲突提示读取「同步风格设定文件」。 [SugarCube 术语流程](sync_workflow.md)
 
+在「诊断与运行日志」使用「导出覆盖材料」，打开导出目录的 `sugarcube_wiki_literal_review.json`。按 passage、目标与邻近原文逐位置核实，把要翻译的静态按钮写入确认清单。在设置的「项目与资源」填写「SugarCube Wiki 标签确认清单」，保存后重新导出并导入覆盖审阅。 [逐位置确认 Wiki 标签](sync_workflow.md#逐位置确认-wiki-标签)
+
 在「上下文库」打开「宏设定草拟与发布」。可选项目内 Markdown 草稿路径并打开已有草稿，或指定新路径后填写最多三个 passage 的 ID 或名称。留空会使用默认草稿路径和自动选材。预算随编辑即时更新，默认每请求 512 个估算单位，超额时显示差额并关闭发布。保存后查看差异，再确认发布到「同步风格设定文件」。已有版本会备份。 [SugarCube 宏设定流程](sync_workflow.md#sugarcube-单文件-html)
 
 SugarCube 在「翻译」页切换到 Gemini Batch 后可直接打开「SugarCube Batch 离线预检」和「SugarCube Batch 分包管理」，也可从「诊断与运行日志」打开。预检和创建本地分包时可显式选择支持 Gemini Batch 的 ModelProfile，或沿用项目 Batch 路由。预检显示各包请求数、字节数、预估排队 token、费用和上下文让位。分包上限在「项目与资源」设置。

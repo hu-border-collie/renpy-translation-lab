@@ -6,7 +6,8 @@ import hashlib
 import json
 from bisect import bisect_right
 from codecs import BOM_UTF8
-from dataclasses import replace
+from dataclasses import asdict, dataclass, replace
+from functools import cached_property
 from html import escape, unescape
 from itertools import accumulate
 from pathlib import Path
@@ -37,12 +38,18 @@ from .coverage import build_coverage_report, digest_json
 from .sugarcube_markup import (
     FORMAT_VERSION,
     Story,
-    passage_regions,
+    WIKI_AMBIGUOUS_LABEL,
     placeholders,
     read_story,
     render_protected_body,
     safe_translation,
+    scan_passage,
     structure_signature,
+)
+from .sugarcube_wiki_literals import (
+    WikiLiteralLocation,
+    load_wiki_literal_locations,
+    validate_wiki_literal_locations,
 )
 from .writeback import render_writeback_plan, source_snapshot_fingerprint
 
@@ -75,12 +82,30 @@ def _same_snapshot(frozen: SourceDocument, live: Sequence[SourceDocument]) -> bo
     return len(live) == 1 and live[0] == frozen and live[0].content == frozen.content
 
 
+@dataclass(frozen=True)
+class _SugarCubeProject(ProjectDiscovery):
+    wiki_literals_path: Path | None = None
+    wiki_literals: frozenset[WikiLiteralLocation] = frozenset()
+
+    @cached_property
+    def confirmed_wiki_spans(self) -> frozenset[tuple[int, int]]:
+        return frozenset((row.start, row.end) for row in self.wiki_literals)
+
+
+def confirmed_wiki_spans(project: ProjectDiscovery) -> frozenset[tuple[int, int]]:
+    """Return the exact source spans validated during SugarCube project discovery."""
+    return project.confirmed_wiki_spans if isinstance(project, _SugarCubeProject) else frozenset()
+
+
 class SugarCubeAdapter:
     """Extract reviewed static text and render a bound HTML preview in memory."""
 
     protocol_version = ENGINE_ADAPTER_PROTOCOL_VERSION
     engine = ENGINE
     adapter_version = ADAPTER_VERSION
+
+    def __init__(self, *, wiki_literals_path: Path | None = None) -> None:
+        self.wiki_literals_path = wiki_literals_path
 
     def capabilities(self) -> EngineCapabilities:
         return EngineCapabilities(
@@ -102,6 +127,7 @@ class SugarCubeAdapter:
                 "inline_body_revision": 1,
                 "link_label_revision": 4,
                 "opaque_replace_include_revision": 1,
+                "wiki_literal_review_revision": 1,
             }
         )
 
@@ -114,6 +140,15 @@ class SugarCubeAdapter:
             raise ValueError("sugarcube.export.html_required")
         document = _document(path)
         story = read_story(document.text())
+        locations = (
+            load_wiki_literal_locations(self.wiki_literals_path, document.sha256)
+            if self.wiki_literals_path is not None else frozenset()
+        )
+        validate_wiki_literal_locations(locations, story)
+        confirmation_identity = (
+            {"wiki_literals_sha256": digest_json([asdict(location) for location in sorted(locations)])}
+            if locations else {}
+        )
         fingerprint = source_snapshot_fingerprint((document,))
         project_fingerprint = digest_json(
             {
@@ -123,9 +158,10 @@ class SugarCubeAdapter:
                 "source_path": document.file_path,
                 "ifid": story.attributes["ifid"],
                 "target_language": request.target_language,
+                **confirmation_identity,
             }
         )
-        return ProjectDiscovery(
+        return _SugarCubeProject(
             self.engine,
             self.adapter_version,
             str(path.parent),
@@ -135,7 +171,9 @@ class SugarCubeAdapter:
             fingerprint,
             (document,),
             _MODE,
-            {"format_version": FORMAT_VERSION},
+            {"format_version": FORMAT_VERSION, **confirmation_identity},
+            wiki_literals_path=self.wiki_literals_path,
+            wiki_literals=locations,
         )
 
     def _source(self, project: ProjectDiscovery) -> SourceDocument:
@@ -156,6 +194,9 @@ class SugarCubeAdapter:
         path = Path(frozen.file_path)
         if path.resolve(strict=True) != path or path.parent != Path(project.project_root):
             raise ValueError("sugarcube.project.source_path_changed")
+        if isinstance(project, _SugarCubeProject) and project.wiki_literals_path is not None:
+            if load_wiki_literal_locations(project.wiki_literals_path, frozen.sha256) != project.wiki_literals:
+                raise ValueError("sugarcube.wiki_literals.stale")
         return (_document(path),)
 
     def _inventory(
@@ -177,6 +218,7 @@ class SugarCubeAdapter:
             detail: str = "",
             protected_raw: tuple[str, ...] = (),
             format_wrapper: tuple[str, ...] = (),
+            wiki_evidence: dict | None = None,
         ) -> None:
             line = min(bisect_right(line_starts, start) - 1, len(line_starts) - 2)
             classification, scope, reason = _CANDIDATE_ROLES[kind]
@@ -223,22 +265,36 @@ class SugarCubeAdapter:
                     text[:240],
                     kind,
                     classification,
-                    (f"sugarcube.{reason}",),
+                    (WIKI_AMBIGUOUS_LABEL,) if detail == WIKI_AMBIGUOUS_LABEL and kind == "dynamic"
+                    else (f"sugarcube.{reason}",),
                     scope,
                     scope,
-                    evidence={"detail": detail} if detail else {},
+                    evidence={**({"detail": detail} if detail else {}), **(wiki_evidence or {})},
                     unit=unit,
                 )
             )
 
+        confirmed = confirmed_wiki_spans(project)
         for passage in story.passages:
             pid = passage.attributes["pid"]
             name = passage.attributes["name"]
-            regions = passage_regions(passage, names)
+            regions = scan_passage(passage, names, confirmed_wiki_labels=confirmed).regions
             if not regions:
                 add(pid, name, 0, "excluded", passage.offset, passage.offset + len(passage.raw))
             for slot, region in enumerate(regions):
                 format_wrapper = ()
+                wiki_evidence = None
+                start, end = region.start, region.end
+                if region.wiki_link_span is not None:
+                    left, right = region.wiki_link_span
+                    if not region.translatable:
+                        start, end = left, right
+                    wiki_evidence = {
+                        "wiki_literal_location": asdict(WikiLiteralLocation.from_region(passage, region)),
+                        "display_text": region.text,
+                        "destination": region.destination,
+                        "nearby_raw_html": passage.raw[max(0, left - 100):right + 100],
+                    }
                 if region.standalone_format and placeholders(region.text):
                     before, after = region.standalone_format
                     opening = passage.raw[before:region.start]
@@ -249,13 +305,14 @@ class SugarCubeAdapter:
                     name,
                     slot,
                     region.kind,
-                    passage.offset + region.start,
-                    passage.offset + region.end,
+                    passage.offset + start,
+                    passage.offset + end,
                     region.text,
                     region.quote,
                     region.detail,
                     region.protected_raw,
                     format_wrapper,
+                    wiki_evidence,
                 )
         for asset, offset in story.assets:
             add("", asset, offset, "asset", offset, offset)
@@ -536,6 +593,7 @@ class SugarCubeAdapter:
             shift += output_length - source_length
         source_label_spans = frozenset(source_wiki_labels)
         output_label_spans = frozenset(output_wiki_labels)
+        confirmed = confirmed_wiki_spans(project)
         if (
             story.attributes != after.attributes
             or len(story.passages) != len(after.passages)
@@ -543,7 +601,9 @@ class SugarCubeAdapter:
                 old.attributes != new.attributes
                 or (
                     old.raw != new.raw
-                    and structure_signature(old, names, changed_wiki_labels=source_label_spans) != structure_signature(
+                    and structure_signature(
+                        old, names, changed_wiki_labels=source_label_spans, confirmed_wiki_labels=confirmed,
+                    ) != structure_signature(
                         new, names, changed_wiki_labels=output_label_spans,
                     )
                 )

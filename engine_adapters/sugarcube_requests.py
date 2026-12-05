@@ -12,7 +12,7 @@ from typing import Sequence
 from .contracts import CandidateInventory, ProjectDiscovery
 from .coverage import digest_json, stable_json_dumps
 from .project_config import SUGARCUBE_REQUEST_GROUPINGS
-from .sugarcube import SugarCubeAdapter
+from .sugarcube import SugarCubeAdapter, confirmed_wiki_spans
 from .sugarcube_markup import BranchArm, MarkupEvent, placeholders, read_story, scan_passage
 
 
@@ -351,9 +351,10 @@ def build_sugarcube_request_preview(
     rows_by_passage: dict[str, list[RequestText]] = defaultdict(list)
     events_by_passage = {}
     diagnostics = []
+    confirmed = confirmed_wiki_spans(project)
     for passage in story.passages:
         pid = passage.attributes["pid"]
-        scan = scan_passage(passage, passage_names)
+        scan = scan_passage(passage, passage_names, confirmed_wiki_labels=confirmed)
         events_by_passage[pid] = scan.events
         for slot, region in enumerate(scan.regions):
             if region.detail and region.kind == "unsupported":

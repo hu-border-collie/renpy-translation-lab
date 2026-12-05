@@ -907,6 +907,8 @@ def engine_snapshot_label(mapping_name: str, value: str) -> str:
 # coverage review import action (#424 P6). Reason codes mirror
 # engine_adapters.coverage; keep this table in lockstep with the CLI contract.
 COVERAGE_REVIEW_COPY = {
+    "export_wiki_literals_tip": "SugarCube 覆盖材料包含按显示文本分组的 Wiki 标签待审位置。",
+    "wiki_literals_exported": "Wiki 标签待审材料已导出至 {path}",
     "rescan": "重新扫描文本覆盖",
     "rescan_tip": "重新运行环境检查，刷新 coverage 分类、未解决候选与核对门禁状态。",
     "import_review": "导入核对结果",
@@ -1997,6 +1999,9 @@ SUGARCUBE_PROJECT_COPY = {
     "source_description": "填写项目内的 Twine 导出 HTML。相对路径以游戏根目录为基准。",
     "output_label": "SugarCube 译版 HTML",
     "output_description": "填写项目内独立的输出路径，例如 build/zh.html。",
+    "wiki_literals_label": "SugarCube Wiki 标签确认清单",
+    "wiki_literals_description": "填写项目内的 JSON 路径。可从覆盖材料复制已核实的具体链接位置。留空表示没有项目确认。",
+    "wiki_literals_export_command": "导出覆盖材料及 Wiki 标签待审位置",
     "scope_label": "SugarCube 候选 ID",
     "scope_description": "逐行填写已审阅的候选 ID。留空时使用覆盖审阅确认的可译候选。",
     "grouping_label": "SugarCube 请求分组",

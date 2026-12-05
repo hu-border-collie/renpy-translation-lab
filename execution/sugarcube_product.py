@@ -37,10 +37,10 @@ class SugarCubeSnapshot:
     relocation_error: str
 
 
-def build_snapshot(config, config_file, *, language="schinese", require_review=True):
-    """Bind selected candidate IDs to the current HTML and independent review."""
+def build_snapshot(config, config_file, *, language="schinese", require_review=True, include_scope=True):
+    """Bind the current HTML and independent review, optionally resolving translation scope."""
     settings = read_sugarcube_project_config(config, config_file)
-    adapter = SugarCubeAdapter()
+    adapter = SugarCubeAdapter(wiki_literals_path=settings.confirmed_wiki_literals_file)
     project = adapter.discover_project(ProjectDiscoveryRequest(str(settings.source_html), "", language))
     relative = relative_resource_kinds(project.source_documents[0].text())
     relocation_error = (
@@ -69,7 +69,7 @@ def build_snapshot(config, config_file, *, language="schinese", require_review=T
             raise ValueError(f"SugarCube requires a current coverage review: {exc}") from exc
     project = replace(project, coverage_digest=report.coverage_digest, coverage_review_digest=review_digest)
     eligible = tuple(row.candidate_id for row in inventory.candidates if row.classification == "translatable")
-    approved = settings.candidate_ids or eligible
+    approved = (settings.candidate_ids or eligible) if include_scope else ()
     sync = SugarCubeSync(adapter, project, inventory, approved, material_identity={
         "project_root": str(settings.root),
         "output_html": str(settings.output_html),

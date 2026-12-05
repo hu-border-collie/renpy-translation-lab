@@ -323,6 +323,8 @@ python gemini_translate_batch.py schema status
 
 在配置中选 `engine: "sugarcube"`，将 `game_root` 指向独立工作目录，并设置项目内的 `sugarcube.source_html` 和独立的 `sugarcube.output_html`。当前支持 Twine 2 导出的 SugarCube **2.37.3** 单文件 HTML，覆盖静态正文、受支持的选项和分支。会随搬移失效的相对资源会阻断写回。先运行 `doctor`，用 `coverage-status --export-dir <DIR>` 导出覆盖材料，审阅后用 `coverage-review-import --file <REVIEW_JSON>` 导入。
 
+若歧义 Wiki 标签实际是静态按钮，可在覆盖材料中查看同名标签对应的 passage、目标和邻近原文，逐位置确认后再核对覆盖。 [逐位置确认 Wiki 标签](sync_workflow.md#逐位置确认-wiki-标签)
+
 耐久 Sync 使用 `translate-preflight --strategy sync`、`sync-start`、`check <RUN>` 和 `apply <RUN>`。Gemini Batch 使用显式的 SugarCube 清单和分包编号。
 
 ```powershell

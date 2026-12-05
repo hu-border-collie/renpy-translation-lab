@@ -2764,7 +2764,9 @@ class MainWindow(QMainWindow):
         doctor_action_layout.addWidget(self.coverage_import_btn)
         from gui_qt.user_copy import MV_PROJECT_COPY
         self.coverage_export_btn = QPushButton(MV_PROJECT_COPY['coverage_export'])
-        self.coverage_export_btn.setToolTip(MV_PROJECT_COPY['coverage_export_tip'])
+        self.coverage_export_btn.setToolTip(
+            MV_PROJECT_COPY['coverage_export_tip'] + '\n' + COVERAGE_REVIEW_COPY['export_wiki_literals_tip']
+        )
         self.coverage_export_btn.clicked.connect(self._on_export_coverage_package)
         doctor_action_layout.addWidget(self.coverage_export_btn)
         self._coverage_export_worker = None
@@ -12369,7 +12371,11 @@ class MainWindow(QMainWindow):
         self._sync_doctor_coverage_buttons()
         if getattr(worker, '_rtl_readiness_identity', None) != self._readiness_project_identity():
             return
-        if result.get('ok'):
+        if result.get('ok') and result.get('wiki_literal_review_path'):
+            self.statusBar().showMessage(COVERAGE_REVIEW_COPY['wiki_literals_exported'].format(
+                path=result['wiki_literal_review_path'],
+            ), 8000)
+        elif result.get('ok'):
             self.statusBar().showMessage(f"覆盖材料已导出：{result['output_dir']}", 8000)
         else:
             message_box_warning(self, '导出覆盖材料失败', result.get('error', ''))

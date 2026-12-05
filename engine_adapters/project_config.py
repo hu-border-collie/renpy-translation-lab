@@ -202,12 +202,13 @@ class SugarCubeProjectConfig:
     macro_setting_input_budget: int = DEFAULT_SUGARCUBE_MACRO_SETTING_INPUT_BUDGET
     batch_max_requests: int = DEFAULT_SUGARCUBE_BATCH_MAX_REQUESTS
     batch_max_enqueued_tokens: int = DEFAULT_SUGARCUBE_BATCH_MAX_ENQUEUED_TOKENS
+    confirmed_wiki_literals_file: Path | None = None
 
 
 def read_sugarcube_project_config(
     config: Mapping[str, Any], config_file: str | Path,
 ) -> SugarCubeProjectConfig:
-    """Resolve project-local HTML files and optional durable Sync budget overrides."""
+    """Resolve project-local source, output and confirmation paths and execution settings."""
     if project_engine(config, config_file=config_file) != "sugarcube":
         raise ValueError("SugarCube configuration requires engine=sugarcube.")
     root = _path(config.get("game_root"), Path(config_file).resolve().parent, "game_root")
@@ -228,6 +229,18 @@ def read_sugarcube_project_config(
     # Run artifacts contain HTML previews and must stay separate from the release target.
     if output.is_relative_to((root / "logs").resolve()):
         raise ValueError("SugarCube output must stay outside the project logs.")
+    confirmation_key = "confirmed_wiki_literals_file"
+    confirmation_value = section.get(confirmation_key, "")
+    if not isinstance(confirmation_value, str):
+        raise ValueError(f"sugarcube.{confirmation_key} must be a path string.")
+    confirmation = _path(confirmation_value, root, f"sugarcube.{confirmation_key}") if confirmation_value.strip() else None
+    if confirmation is not None and (confirmation.suffix.lower() != ".json" or not confirmation.is_relative_to(root)):
+        raise ValueError(f"sugarcube.{confirmation_key} must be a .json file within game_root.")
+    if confirmation is not None:
+        from .coverage import default_coverage_review_path
+
+        if confirmation == Path(default_coverage_review_path(root)).resolve():
+            raise ValueError(f"sugarcube.{confirmation_key} must be separate from coverage_review.json.")
     ids = section.get("candidate_ids", [])
     if (not isinstance(ids, list) or any(not isinstance(item, str) or not item.strip() for item in ids)
             or len(set(ids)) != len(ids)):
@@ -258,7 +271,8 @@ def read_sugarcube_project_config(
         if type(value) is not int or not 1 <= value <= SUGARCUBE_RUN_BUDGET_MAX:
             raise ValueError(f"sugarcube.{name} must be an integer from 1 to {SUGARCUBE_RUN_BUDGET_MAX}.")
         budget[name] = value
-    return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping, **budget)
+    return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping,
+                                  confirmed_wiki_literals_file=confirmation, **budget)
 
 
 def _path(value: Any, base: Path, label: str) -> Path:

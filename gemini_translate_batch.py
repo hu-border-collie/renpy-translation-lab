@@ -3663,7 +3663,7 @@ def _build_live_coverage_snapshot():
         if legacy.current_project_engine() == 'rpgmaker_mv':
             return legacy.current_mv_sync_snapshot(require_review=False)
         if legacy.current_project_engine() == 'sugarcube':
-            return _sugarcube_snapshot(require_review=False)
+            return _sugarcube_snapshot(require_review=False, include_scope=False)
         return build_translation_snapshot(
             RenPyAdapter(legacy_module=legacy),
             ProjectDiscoveryRequest(
@@ -3716,10 +3716,10 @@ def _coverage_locator_text(locator):
     return file_rel_path, ('' if line is None else str(line))
 
 
-def collect_coverage_status(*, unresolved_limit=20):
+def collect_coverage_status(*, unresolved_limit=20, snapshot=None):
     """Read-only coverage + review gate status for the active project (#424 P6)."""
 
-    adapter_snapshot = _build_live_coverage_snapshot()
+    adapter_snapshot = snapshot if snapshot is not None else _build_live_coverage_snapshot()
     review_record, review_path, review_error = load_coverage_review_for_project()
     gate = evaluate_coverage_gate(
         adapter_snapshot.report,
@@ -3752,11 +3752,14 @@ def collect_coverage_status(*, unresolved_limit=20):
     }
 
 
-def export_live_coverage_package(output_dir):
+def export_live_coverage_package(output_dir, *, snapshot=None):
     """Export current independent inventory and a pending review, without approving it."""
-    snapshot = _build_live_coverage_snapshot()
+    if snapshot is None:
+        snapshot = _build_live_coverage_snapshot()
+    protected_input = (snapshot.settings.confirmed_wiki_literals_file
+                       if snapshot.project.engine == 'sugarcube' else None)
     return export_coverage_package(output_dir, snapshot.project, snapshot.inventory,
-                                   snapshot.report, review_policy='agent_or_human')
+                                   snapshot.report, review_policy='agent_or_human', protected_input=protected_input)
 
 
 def print_coverage_status(payload):
@@ -3770,6 +3773,8 @@ def print_coverage_status(payload):
     if classified:
         print(f"- classification: {classified}")
     print(f"- coverage digest: {payload.get('coverage_digest') or ''}")
+    if payload.get('wiki_literal_review_path'):
+        print(f"- SugarCube Wiki label review: {payload['wiki_literal_review_path']}")
     gate = dict(payload.get('gate') or {})
     print(f"- gate: {gate.get('status')} (confirmed={bool(gate.get('confirmed'))})")
     if gate.get('reasons'):
@@ -22420,7 +22425,7 @@ def build_arg_parser():
     )
     coverage_status_parser.add_argument(
         '--export-dir',
-        help='Export the live coverage inventory, report and pending review template into this directory (Ren\'Py or MV).',
+        help='Export the live coverage inventory and review template, including grouped Wiki label evidence for SugarCube.',
     )
     coverage_status_parser.add_argument(
         '--limit',
@@ -24258,14 +24263,14 @@ def _durable_sync_store_only_service(*, deliver_usage=False):
     )
 
 
-def _sugarcube_snapshot(*, require_review=True):
+def _sugarcube_snapshot(*, require_review=True, include_scope=True):
     from engine_adapters.project_config import read_project_configuration
     from execution.sugarcube_product import build_snapshot
 
     config = read_project_configuration(legacy.TRANSLATOR_CONFIG)
     language = legacy.generation_target.resolve_generation_target_from_config(config).canonical
     return build_snapshot(config, legacy.TRANSLATOR_CONFIG,
-                          language=language, require_review=require_review)
+                          language=language, require_review=require_review, include_scope=include_scope)
 
 
 def _is_sugarcube_run(store):
@@ -26846,11 +26851,16 @@ def dispatch_command(parser, args):
             return run_translate_preflight(args)
 
         if command == 'coverage-status':
+            exported = None
+            snapshot = None
             if getattr(args, 'export_dir', None):
-                export_live_coverage_package(args.export_dir)
+                snapshot = _build_live_coverage_snapshot()
+                exported = export_live_coverage_package(args.export_dir, snapshot=snapshot)
             payload = collect_coverage_status(
-                unresolved_limit=getattr(args, 'limit', 20)
+                unresolved_limit=getattr(args, 'limit', 20), snapshot=snapshot,
             )
+            if exported and exported.wiki_literal_review_path:
+                payload['wiki_literal_review_path'] = exported.wiki_literal_review_path
             print_coverage_status(payload)
             return payload
 
