@@ -1362,9 +1362,7 @@ class RenPyAdapter:
 
     @staticmethod
     def _looks_like_asset(legacy: ModuleType, text: str) -> bool:
-        if legacy.CHARACTER_DISPLAY_ASSET_RE.match(text):
-            return True
-        return " " not in text and ("/" in text or "\\" in text)
+        return legacy.is_renpy_asset_literal(text.strip())
 
     @staticmethod
     def _locator_fallback_identity(

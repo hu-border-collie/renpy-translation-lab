@@ -290,10 +290,9 @@ SPECIAL_ESCAPES = [
     ("\v", "\\v"),
 ]
 
-NON_TRANSLATABLE_PATTERNS = [
-    re.compile(r"^https?://", re.IGNORECASE),
-    re.compile(r"^www\\.", re.IGNORECASE),
-]
+URL_LITERAL_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|www\.)\S+", re.IGNORECASE)
+EMAIL_LITERAL_RE = re.compile(r"(?:mailto:)?[\w.!#$%&'*+/=?^{}|~-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}", re.IGNORECASE)
+NUMBER_LITERAL_RE = re.compile(r"[+-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:[eE][+-]?\d+)?%?")
 
 BUILTIN_NON_TRANSLATABLE_EXACT = {
     "Esc",
@@ -319,7 +318,6 @@ BUILTIN_NON_TRANSLATABLE_EXACT = {
 }
 NON_TRANSLATABLE_EXACT = set(BUILTIN_NON_TRANSLATABLE_EXACT)
 
-NON_TRANSLATABLE_TAG_ONLY = re.compile(r"^\{[^}]+\}$")
 NON_TRANSLATABLE_SYMBOLS = re.compile(r"^[^A-Za-z0-9\u4e00-\u9fff]+$")
 RENPY_TAG_RE = re.compile(r"\{[^}]*\}")
 RENPY_FIELD_RE = re.compile(r"\[[^\]]+\]")
@@ -342,7 +340,9 @@ PRESERVE_TERM_SOURCE_EXCLUSION_PATTERNS = {
 }
 ROMAN_NUMERAL_LABEL_RE = re.compile(r"^(?:[+-][IVXLCDM]+|[IVXLCDM]{2,})$", re.IGNORECASE)
 STRFTIME_FORMAT_RE = re.compile(r"^(?:%[A-Za-z]|[%:\s,./\-0-9])+$")
-RENPY_IDENTIFIER_LABEL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:_name|_label|_id)$")
+RENPY_IDENTIFIER_LITERAL_RE = re.compile(
+    r"(?:\$[A-Za-z_][A-Za-z0-9_]*|_[A-Za-z0-9_]+|[A-Za-z][A-Za-z0-9_]*(?:_name|_label|_id))"
+)
 STRING_LITERAL_PREFIX_RE = re.compile(r"(?is)^(?P<prefix>[rubf]*)(?P<quote>'''|\"\"\"|'|\")")
 # Source markers may be followed by the say statement's own clauses, e.g.
 # ``# m "Noooooo!" with vpunch`` / ``nointeract`` / ``id confirm``; keep the
@@ -392,10 +392,18 @@ RENPY_NON_SPEAKER_NAMES = {
 }
 PRESERVE_TERMS_LOWER = {term.lower() for term in PRESERVE_TERMS}
 FILE_EXTENSIONS = (
-    "png", "jpg", "jpeg", "bmp", "gif", "webp", "txt", "pdf", "mp3", "wav", "ogg", "zip"
+    "png", "jpg", "jpeg", "bmp", "gif", "webp", "txt", "pdf", "mp3", "wav", "ogg", "zip",
+    "webm", "mp4", "avi", "json", "rpy", "ttf", "otf",
 )
 FILE_EXTENSION_PATTERN = "|".join(FILE_EXTENSIONS)
-FILE_NAME_PATTERN = re.compile(rf"^[\w.-]+\.({FILE_EXTENSION_PATTERN})$", re.IGNORECASE)
+_ASSET_PATH_PREFIX = r"(?:[A-Za-z]:[/\\]|[/\\]{1,2})?"
+_SPACED_ASSET_SEGMENT = r"[\w.-]+(?: +[\w.-]+)*"
+_RESOURCE_FILE_RE = re.compile(
+    rf"{_ASSET_PATH_PREFIX}(?:{_SPACED_ASSET_SEGMENT}[/\\])*"
+    rf"{_SPACED_ASSET_SEGMENT}\.(?:{FILE_EXTENSION_PATTERN})",
+    re.IGNORECASE,
+)
+_COMPACT_PATH_RE = re.compile(rf"{_ASSET_PATH_PREFIX}[\w.-]+(?:[/\\][\w.-]+)+")
 EFFECT_MAX_LENGTH = 12
 
 
@@ -4014,42 +4022,48 @@ def _strip_glossary_line_punctuation(text):
     return text[start:end]
 
 
-def is_non_translatable(text):
-    if not text:
-        return True
-    stripped = text.strip()
-    if NON_TRANSLATABLE_TAG_ONLY.match(stripped):
-        return True
-    if NON_TRANSLATABLE_SYMBOLS.match(stripped):
-        return True
-    if FILE_NAME_PATTERN.match(stripped) or FILE_NAME_SIMPLE_RE.match(stripped):
-        return True
-    if ROMAN_NUMERAL_LABEL_RE.match(stripped):
-        return True
-    if "%" in stripped and STRFTIME_FORMAT_RE.match(stripped):
-        return True
-    if RENPY_IDENTIFIER_LABEL_RE.match(stripped):
-        return True
-    if LETTER_SEQUENCE_RE.match(stripped):
-        return True
-    for pattern in NON_TRANSLATABLE_PATTERNS:
-        if pattern.match(stripped):
-            return True
+def is_renpy_asset_literal(text):
+    """Recognize a whole resource reference, with known extensions for paths containing spaces."""
+    return bool(
+        FILE_NAME_SIMPLE_RE.fullmatch(text)
+        or _COMPACT_PATH_RE.fullmatch(text)
+        or _RESOURCE_FILE_RE.fullmatch(text)
+    )
 
-    # Glossary overrides apply to the preserve heuristics after structural guards.
+
+def _is_renpy_technical_literal(text):
+    return (
+        not text
+        or bool(NON_TRANSLATABLE_SYMBOLS.fullmatch(text) or NUMBER_LITERAL_RE.fullmatch(text))
+        or bool(URL_LITERAL_RE.fullmatch(text) or EMAIL_LITERAL_RE.fullmatch(text))
+        or bool(RENPY_IDENTIFIER_LITERAL_RE.fullmatch(text))
+        or ("%" in text and bool(STRFTIME_FORMAT_RE.fullmatch(text)))
+        or is_renpy_asset_literal(text)
+    )
+
+
+def _renpy_text_skip_decision(text):
+    """Return a technical skip, glossary override, heuristic skip, or no decision."""
+    stripped = (text or '').strip()
+    if _is_renpy_technical_literal(stripped):
+        return True
+    visible = translation_quality.visible_text_without_placeholders({'source': stripped}, 'source').strip()
+    if visible != stripped and _is_renpy_technical_literal(visible):
+        return True
+
+    # Normalize directives can override preserve heuristics, including Roman numerals.
     terms = glossary_matching.glossary_terms(
         NORMALIZE_TRANSLATION_MAP, PRESERVE_TERMS, NON_TRANSLATABLE_EXACT,
         case_sensitive=GLOSSARY_CASE_SENSITIVE,
     )
     if NORMALIZE_TRANSLATION_MAP:
-        visible = translation_quality.visible_text_without_placeholders({'source': stripped}, 'source')
         if any(terms[index].kind == 'normalize' for _, _, index, _ in glossary_matching.matched_spans(visible, terms)):
             return False
+    if ROMAN_NUMERAL_LABEL_RE.fullmatch(visible) or LETTER_SEQUENCE_RE.fullmatch(visible):
+        return True
     hit = glossary_matching.match_whole_text(stripped, terms)
     if not hit:
-        core = _strip_glossary_line_punctuation(stripped)
-        if core != stripped:
-            hit = glossary_matching.match_whole_text(core, terms)
+        hit = glossary_matching.match_whole_text(_strip_glossary_line_punctuation(visible), terms)
     if hit and hit.kind != 'normalize':
         return True
     if is_name_hint(text):
@@ -4061,8 +4075,11 @@ def is_non_translatable(text):
     # Treat short effects/onomatopoeia as non-translatable
     if is_short_effect(text):
         return True
+    return None
 
-    return False
+
+def is_non_translatable(text):
+    return _renpy_text_skip_decision(text) is True
 
 
 
@@ -7540,20 +7557,18 @@ def is_say_speaker_label_string_span(line, start_col, end_col):
 
 def _is_translation_target_text(text_val):
     """Classify visible catalog text while keeping decorated asset guards."""
-    if not text_val or contains_chinese(text_val) or len(text_val) <= 1:
+    if not text_val or contains_chinese(text_val):
         return False
-    if is_non_translatable(text_val):
-        return False
-    visible_text = RENPY_TAG_RE.sub('', text_val)
-    if is_non_translatable(visible_text):
-        return False
-    if (" " not in visible_text) and ("/" in visible_text or "\\" in visible_text):
+    skip = _renpy_text_skip_decision(text_val)
+    if skip is not None:
+        return not skip
+    if len(text_val) <= 1:
         return False
     return (
         " " in text_val
         or len(text_val) > 15
         or (text_val and text_val[0].isupper())
-        or (ALLOW_SINGLE_WORD_TRANSLATION and is_english_like(text_val))
+        or (ALLOW_SINGLE_WORD_TRANSLATION and any(ch.isalpha() for ch in text_val))
     )
 
 
@@ -7594,9 +7609,8 @@ def is_preservable_native_effect(text):
     cleaned = RENPY_FIELD_RE.sub('', RENPY_TAG_RE.sub('', stripped)).strip()
     if not cleaned or contains_chinese(cleaned):
         return False
-    if (FILE_NAME_PATTERN.match(stripped) or FILE_NAME_SIMPLE_RE.match(stripped)
-            or RENPY_IDENTIFIER_LABEL_RE.match(stripped) or ROMAN_NUMERAL_LABEL_RE.match(stripped)
-            or ('%' in stripped and STRFTIME_FORMAT_RE.match(stripped))
+    if ((not NON_TRANSLATABLE_SYMBOLS.fullmatch(cleaned) and _is_renpy_technical_literal(cleaned))
+            or ROMAN_NUMERAL_LABEL_RE.fullmatch(cleaned)
             or '/' in cleaned or '\\' in cleaned or any(ch.isdigit() for ch in cleaned)):
         return False
     return is_short_effect(stripped)

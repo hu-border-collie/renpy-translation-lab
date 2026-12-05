@@ -200,8 +200,15 @@ class DurableSyncWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             source = self._resume_fixture(root)
-            protected = ('Credits.png', 'credits.ogg', 'images/Credits.png', 'https://example.org/credits')
-            translatable = ('credits.', 'credits)', '(credits)')
+            protected = (
+                'Credits.png', 'credits.ogg', 'images/Credits.png', 'https://example.org/credits',
+                'images/End Credits.png', 'audio/menu/End Credits.ogg', 'End Credits.png',
+                'Art Assets/End Credits.PNG', '{i}images/End Credits.png{/i}',
+            )
+            translatable = (
+                'credits.', 'credits)', '(credits)', 'We still have credits.',
+                'Please open images/End Credits.png.', 'Use End Credits.png rather than the old copy',
+            )
             source.write_text(''.join(f'    "{line}"\n' for line in (*protected, *translatable)), encoding='utf-8')
             with (
                 _runtime_fixture(root),
@@ -217,6 +224,38 @@ class DurableSyncWorkflowTests(unittest.TestCase):
             target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
             rows = json.JSONDecoder().raw_decode(target_text)[0]
             self.assertEqual([row['text'] for row in rows], list(translatable))
+
+    def test_preflight_lets_glossary_override_roman_numeral_heuristics_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            protected = (
+                'IV', 'XII', '123', '12.5%', '...', 'credits@example.org', 'mailto:credits@example.org',
+                'www.example.org/credits', 'ftp://example.org/credits',
+                '[credits]', '{w}', '%(credits)d', 'credits_id', '_credits', '$credits',
+            )
+            translatable = ('Mimic', 'Mild', 'mild')
+            source.write_text(''.join(f'    "{line}"\n' for line in (*protected, *translatable)), encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=[], NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                    NORMALIZE_TRANSLATION_MAP={
+                        'Mimic': '宝箱怪', 'Mild': '温和', 'credits': '积分', 'credits_id': '积分标识',
+                        '_credits': '积分', '123': '编号',
+                    },
+                    ALLOW_SINGLE_WORD_TRANSLATION=False,
+                ),
+            ):
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
+            rows = json.JSONDecoder().raw_decode(target_text)[0]
+            self.assertEqual([row['text'] for row in rows], list(translatable))
+            self.assertIn('Mimic -> 宝箱怪', request.user_prompt)
+            self.assertIn('Mild -> 温和', request.user_prompt)
 
     def _resume_fixture(self, root):
         tl_dir = root / 'game' / 'tl' / 'schinese'
