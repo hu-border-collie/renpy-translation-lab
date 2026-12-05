@@ -3582,6 +3582,21 @@ class BatchCliContractTests(unittest.TestCase):
         )
         dispatch.assert_not_called()
 
+    def test_output_file_path_check_preserves_string_match_and_handles_samefile_oserror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            patch = Path(tmp) / "edits.json"
+            report = Path(tmp) / "report.json"
+            args = SimpleNamespace(command="sugarcube-revise", patch=patch)
+            with mock.patch.object(os.path, "samefile", side_effect=OSError("file identity unavailable")) as samefile:
+                self.assertIsNotNone(batch._find_output_file_path_conflict(args, str(patch)))
+                self.assertIsNone(batch._find_output_file_path_conflict(args, str(report)))
+                samefile.assert_not_called()
+
+                patch.touch()
+                report.touch()
+                self.assertIsNone(batch._find_output_file_path_conflict(args, str(report)))
+                samefile.assert_called_once()
+
     def test_output_file_conflict_without_output_json_uses_discovery_json_path(self):
         # Discovery commands allow --output-file without --output json and still
         # emit a structured conflict envelope on stdout.

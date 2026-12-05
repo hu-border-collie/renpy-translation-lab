@@ -799,16 +799,24 @@ class SugarCubeProductTests(unittest.TestCase):
         aliases = ['edits.json', str(self.root) + os.sep + '.' + os.sep + 'edits.json']
         if os.path.normcase('EDITS.JSON') == 'edits.json':
             aliases.append('EDITS.JSON')
+        path_pairs = [('edits.json', alias) for alias in aliases]
+        if os.name == 'nt':
+            extended = r'\\?' + os.sep + str(patch)
+            path_pairs.extend([('edits.json', extended), (extended, 'edits.json')])
         with chdir(self.root):
             for dry_run in ((), ('--dry-run',)):
-                for alias in aliases:
-                    with self.subTest(target=target, dry_run=bool(dry_run), alias=alias):
-                        code, rejected = self.cli('sugarcube-revise', target, '--patch', 'edits.json',
-                                                  *dry_run, '--output-file', alias)
+                for input_path, output_path in path_pairs:
+                    with self.subTest(target=target, dry_run=bool(dry_run), patch=input_path, output=output_path):
+                        patch.write_bytes(patch_before)
+                        code, rejected = self.cli('sugarcube-revise', target, '--patch', input_path,
+                                                  *dry_run, '--output-file', output_path)
                         self.assertNotEqual(code, 0)
                         self.assertEqual(rejected['error']['code'], 'OUTPUT_FILE_PATH_CONFLICT', rejected)
                         self.assertFalse(rejected['error']['details']['workflow_started'])
                         self.assertEqual(patch.read_bytes(), patch_before)
+        self.assertEqual(self.cli('sugarcube-query', target)[1]['result']['matches'], original)
+        self.assertEqual(manifest.read_bytes(), manifest_before)
+        self.assertEqual(preview.read_bytes(), preview_before)
 
         duplicate = (f'{{"candidate_id": {json.dumps(first)}, "candidate_id": {json.dumps(second)}, '
                      '"translated_text": "拟议译文二"}')

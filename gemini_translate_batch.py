@@ -28362,8 +28362,15 @@ def _find_output_file_path_conflict(args, output_target):
         if Path(output_target).resolve().is_relative_to(output_root):
             return {'output_file': str(Path(output_target).resolve()), 'conflict_path': str(output_root),
                     'command': args.command}
+    output_exists = os.path.exists(output_target)
     for protected in _collect_output_file_protected_paths(args):
-        if _normalized_abs_path(protected) == output_key:
+        conflict = _normalized_abs_path(protected) == output_key
+        if not conflict and output_exists and os.path.exists(protected):
+            try:
+                conflict = os.path.samefile(output_target, protected)
+            except OSError:
+                conflict = False
+        if conflict:
             return {
                 'output_file': _canonical_abs_path(output_target),
                 'conflict_path': protected,
