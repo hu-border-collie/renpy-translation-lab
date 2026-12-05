@@ -4018,21 +4018,6 @@ def is_non_translatable(text):
     if not text:
         return True
     stripped = text.strip()
-    terms = glossary_matching.glossary_terms(
-        NORMALIZE_TRANSLATION_MAP, PRESERVE_TERMS, NON_TRANSLATABLE_EXACT,
-        case_sensitive=GLOSSARY_CASE_SENSITIVE,
-    )
-    if NORMALIZE_TRANSLATION_MAP:
-        visible = translation_quality.visible_text_without_placeholders({'source': stripped}, 'source')
-        if any(terms[index].kind == 'normalize' for _, _, index, _ in glossary_matching.matched_spans(visible, terms)):
-            return False
-    hit = glossary_matching.match_whole_text(stripped, terms)
-    if not hit:
-        core = _strip_glossary_line_punctuation(stripped)
-        if core != stripped:
-            hit = glossary_matching.match_whole_text(core, terms)
-    if hit and hit.kind != 'normalize':
-        return True
     if NON_TRANSLATABLE_TAG_ONLY.match(stripped):
         return True
     if NON_TRANSLATABLE_SYMBOLS.match(stripped):
@@ -4050,6 +4035,23 @@ def is_non_translatable(text):
     for pattern in NON_TRANSLATABLE_PATTERNS:
         if pattern.match(stripped):
             return True
+
+    # Glossary overrides apply to the preserve heuristics after structural guards.
+    terms = glossary_matching.glossary_terms(
+        NORMALIZE_TRANSLATION_MAP, PRESERVE_TERMS, NON_TRANSLATABLE_EXACT,
+        case_sensitive=GLOSSARY_CASE_SENSITIVE,
+    )
+    if NORMALIZE_TRANSLATION_MAP:
+        visible = translation_quality.visible_text_without_placeholders({'source': stripped}, 'source')
+        if any(terms[index].kind == 'normalize' for _, _, index, _ in glossary_matching.matched_spans(visible, terms)):
+            return False
+    hit = glossary_matching.match_whole_text(stripped, terms)
+    if not hit:
+        core = _strip_glossary_line_punctuation(stripped)
+        if core != stripped:
+            hit = glossary_matching.match_whole_text(core, terms)
+    if hit and hit.kind != 'normalize':
+        return True
     if is_name_hint(text):
         return True
     if is_sound_name_hint(text):

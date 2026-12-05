@@ -89,7 +89,7 @@ def match_whole_text(text, terms):
 
 
 def matched_spans(text, terms, *, preferred_kinds=(), accept_match=None):
-    """Select eligible non-overlapping spans by length, optional kind, then spelling."""
+    """Select eligible spans by length, exact spelling, then optional kind."""
     candidates = []
     for index, term in enumerate(terms):
         if term.source:
@@ -98,11 +98,11 @@ def matched_spans(text, terms, *, preferred_kinds=(), accept_match=None):
                 if accept_match is not None and not accept_match(term, spelling):
                     continue
                 start, end = hit.span()
-                candidates.append((-(end - start), term.kind not in preferred_kinds,
-                                   spelling != term.source, term.source, index, start, end))
+                candidates.append((-(end - start), spelling != term.source,
+                                   term.kind not in preferred_kinds, term.source, index, start, end))
     starts = []
     winners = []
-    for _, _, inexact, _, index, start, end in sorted(candidates):
+    for _, inexact, _, _, index, start, end in sorted(candidates):
         offset = bisect_left(starts, start)
         if offset and winners[offset - 1][1] > start:
             continue

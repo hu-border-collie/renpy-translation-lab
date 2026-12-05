@@ -196,6 +196,28 @@ class DurableSyncWorkflowTests(unittest.TestCase):
             self.assertEqual([row['text'] for row in rows], ['(North Gate!)'])
             self.assertIn('North Gate! -> 北门！', request.user_prompt)
 
+    def test_preflight_protects_asset_filenames_that_contain_a_glossary_term(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            protected = ('Credits.png', 'credits.ogg', 'images/Credits.png', 'https://example.org/credits')
+            translatable = ('credits.', 'credits)', '(credits)')
+            source.write_text(''.join(f'    "{line}"\n' for line in (*protected, *translatable)), encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=[], NORMALIZE_TRANSLATION_MAP={'credits': '积分'},
+                    NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                ),
+            ):
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
+            rows = json.JSONDecoder().raw_decode(target_text)[0]
+            self.assertEqual([row['text'] for row in rows], list(translatable))
+
     def _resume_fixture(self, root):
         tl_dir = root / 'game' / 'tl' / 'schinese'
         tl_dir.mkdir(parents=True)
