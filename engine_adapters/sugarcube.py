@@ -100,7 +100,8 @@ class SugarCubeAdapter:
                 "adapter_version": self.adapter_version,
                 "format_version": FORMAT_VERSION,
                 "inline_body_revision": 1,
-                "link_label_revision": 3,
+                "link_label_revision": 4,
+                "opaque_replace_include_revision": 1,
             }
         )
 
