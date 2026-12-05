@@ -215,6 +215,9 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
     SettingField('sugarcube_output_html', ('sugarcube', 'output_html'),
                  SUGARCUBE_PROJECT_COPY['output_label'], SUGARCUBE_PROJECT_COPY['output_description'],
                  'str', '', '项目与资源', allow_empty=True),
+    SettingField('sugarcube_confirmed_wiki_literals_file', ('sugarcube', 'confirmed_wiki_literals_file'),
+                 SUGARCUBE_PROJECT_COPY['wiki_literals_label'], SUGARCUBE_PROJECT_COPY['wiki_literals_description'],
+                 'str', '', '项目与资源', allow_empty=True),
     SettingField('sugarcube_request_grouping', ('sugarcube', 'request_grouping'),
                  SUGARCUBE_PROJECT_COPY['grouping_label'], SUGARCUBE_PROJECT_COPY['grouping_description'],
                  'str', DEFAULT_SUGARCUBE_REQUEST_GROUPING, '项目与资源',
@@ -1624,6 +1627,7 @@ def _existing_raw_accepted_by_runtime(
         "mv_reviewed_history_file",
         "sugarcube_source_html",
         "sugarcube_output_html",
+        "sugarcube_confirmed_wiki_literals_file",
     }:
         return isinstance(raw, str)
     if field.key == "sugarcube_candidate_ids":

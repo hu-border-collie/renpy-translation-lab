@@ -50,8 +50,9 @@ class CoverageExportWorker(QThread):
             import translator_runtime as runtime
             with runtime.runtime_config_scope(self.config, reload_translator_settings=self.config is None,
                                               persist_corrected_game_root=False):
-                batch.export_live_coverage_package(self.output_dir)
-            result = {'ok': True, 'output_dir': self.output_dir}
+                paths = batch.export_live_coverage_package(self.output_dir)
+            result = {'ok': True, 'output_dir': self.output_dir,
+                      'wiki_literal_review_path': paths.wiki_literal_review_path}
         except (Exception, SystemExit) as exc:
             result = {'ok': False, 'error': str(exc)}
         if not self.isInterruptionRequested():

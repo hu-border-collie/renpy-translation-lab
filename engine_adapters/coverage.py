@@ -132,6 +132,7 @@ _SUGARCUBE_REASON_CODES = frozenset({
     "sugarcube.static_text",
     "sugarcube.static_choice",
     "sugarcube.dynamic_text",
+    "sugarcube.wiki_label.ambiguous_expression",
     "sugarcube.unsupported_markup",
     "sugarcube.non_narrative_passage",
     "sugarcube.story_asset",
@@ -795,6 +796,7 @@ class CoveragePackagePaths:
     report_path: str
     review_markdown_path: str
     review_template_path: str
+    wiki_literal_review_path: str = ""
 
 
 def export_coverage_package(
@@ -804,6 +806,7 @@ def export_coverage_package(
     report: CoverageReport,
     *,
     review_policy: str = "agent_or_human",
+    protected_input: Path | None = None,
 ) -> CoveragePackagePaths:
     """Write read-only evidence artifacts outside the adapter."""
     if report.inventory_digest != inventory_digest(inventory):
@@ -821,6 +824,18 @@ def export_coverage_package(
     report_path = package_dir / "coverage_report.json"
     review_markdown_path = package_dir / "coverage_review.md"
     review_template_path = package_dir / "coverage_review_template.json"
+    wiki_literal_review_path = None
+    if project.engine == "sugarcube":
+        from .sugarcube_wiki_literals import build_wiki_literal_review
+
+        wiki_literal_review_path = package_dir / "sugarcube_wiki_literal_review.json"
+        if protected_input is not None and any(protected_input == path.resolve() for path in (
+            candidates_path, report_path, review_markdown_path, review_template_path, wiki_literal_review_path,
+        )):
+            raise ValueError("Coverage output must be separate from the SugarCube Wiki literal confirmation file.")
+        atomic_write_json(wiki_literal_review_path,
+                          build_wiki_literal_review(project, inventory),
+                          ensure_ascii=False, indent=2)
 
     candidate_text = "".join(
         stable_json_dumps(candidate.to_dict()) + "\n"
@@ -853,6 +868,7 @@ def export_coverage_package(
         report_path=str(report_path),
         review_markdown_path=str(review_markdown_path),
         review_template_path=str(review_template_path),
+        wiki_literal_review_path=str(wiki_literal_review_path) if wiki_literal_review_path else "",
     )
 
 

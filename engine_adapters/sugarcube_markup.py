@@ -212,6 +212,7 @@ _WIKI_EXPRESSION_OPERATOR = (
 _WIKI_AMBIGUOUS_EXPRESSION = re.compile(
     rf"{_WIKI_EXPRESSION_OPERAND}(?:{_WIKI_EXPRESSION_OPERATOR}{_WIKI_EXPRESSION_OPERAND})*"
 )
+WIKI_AMBIGUOUS_LABEL = "sugarcube.wiki_label.ambiguous_expression"
 _WIKI_HONORIFIC = re.compile(r"\b(Mr|Mrs|Ms|Dr|Prof|St|Fr|Rev|Capt|Gen|Lt|Sgt)\.(?=[ \t]+[A-Z])")
 _WIKI_PERIOD = re.compile(r"(?<!\.)\.(?!\.)")
 _WIKI_NEXT_SENTENCE = re.compile(r"[ \t]+[A-Z][^\W_]*[ \t]+[^\W\d_]")
@@ -264,6 +265,7 @@ class Region:
     trigger: int | None = None
     protected_raw: tuple[str, ...] = ()
     standalone_format: tuple[int, int] | None = None
+    wiki_link_span: tuple[int, int] | None = None
 
     @property
     def translatable(self) -> bool:
@@ -553,7 +555,18 @@ class _MarkupScan:
                 detail = _WIKI_QUOTED_LABEL
                 value = _ESCAPED_LABEL_QUOTE.sub(r"\1", value[1:-1])
             elif not _wiki_literal_prose(value):
-                self.add(Region(*match.span(), "dynamic"))
+                if (
+                    _WIKI_AMBIGUOUS_EXPRESSION.fullmatch(value)
+                    and _wiki_plain_prose(value)
+                    and not _literal_issue(value)
+                    and not _literal_issue(target)
+                ):
+                    self.add(Region(
+                        label, stop, "dynamic", value, detail=WIKI_AMBIGUOUS_LABEL,
+                        action=match.start(), destination=target, wiki_link_span=match.span(),
+                    ))
+                else:
+                    self.add(Region(*match.span(), "dynamic"))
                 return
         issue = _literal_issue(value)
         if issue or any(c.isalpha() for c in value):
@@ -704,8 +717,11 @@ class _MarkupScan:
             raise ValueError("sugarcube.markup.replace_target_unresolved")
 
 
-def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
-    """Index safe spans and static structure with offsets in the original passage."""
+def scan_passage(
+    passage: Passage, names: set[str], *,
+    confirmed_wiki_labels: frozenset[tuple[int, int]] = frozenset(),
+) -> PassageScan:
+    """Index original spans and promote eligible labels at verified absolute offsets."""
     raw = passage.raw
     tags = set(passage.attributes.get("tags", "").lower().split())
     if tags & _NON_PROSE_TAGS or passage.attributes["name"] in _SPECIAL_PASSAGES:
@@ -727,6 +743,9 @@ def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
     def position(offset: int) -> int:
         index = bisect_right(ends, offset)
         return offset + (shifts[index - 1] if index else 0)
+
+    def position_span(span: tuple[int, int] | None) -> tuple[int, int] | None:
+        return (position(span[0]), position(span[1])) if span is not None else None
 
     def branch_offsets(branches: tuple[BranchArm, ...]) -> tuple[BranchArm, ...]:
         return tuple(replace(arm, group=position(arm.group)) for arm in branches)
@@ -760,6 +779,9 @@ def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
         tuple(
             replace(
                 region,
+                kind="wiki_label" if region.wiki_link_span and (
+                    passage.offset + position(region.start), passage.offset + position(region.end),
+                ) in confirmed_wiki_labels else region.kind,
                 start=position(region.start),
                 end=position(region.end),
                 action=position(region.action) if region.action is not None else None,
@@ -767,7 +789,8 @@ def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
                 branches=branch_offsets(region.branches),
                 text=protected_text,
                 protected_raw=protected_raw,
-                standalone_format=tuple(map(position, region.standalone_format)) if region.standalone_format else None,
+                standalone_format=position_span(region.standalone_format),
+                wiki_link_span=position_span(region.wiki_link_span),
             )
             for region in scan.regions
             for protected_text, protected_raw in (protected_body_text(region),)
@@ -797,14 +820,15 @@ def passage_html_for_resource_scan(passage: Passage) -> str:
 
 def structure_signature(
     passage: Passage, names: set[str], *, changed_wiki_labels: frozenset[tuple[int, int]] = frozenset(),
+    confirmed_wiki_labels: frozenset[tuple[int, int]] = frozenset(),
 ) -> str:
-    """Mask prose and only the quoted Wiki labels involved in this writeback."""
+    """Mask prose and mask quoted or confirmed Wiki labels only at modified spans."""
     pieces = []
     cursor = 0
-    for region in passage_regions(passage, names):
+    for region in scan_passage(passage, names, confirmed_wiki_labels=confirmed_wiki_labels).regions:
         if not region.translatable:
             continue
-        if region.detail == _WIKI_QUOTED_LABEL:
+        if region.detail in {_WIKI_QUOTED_LABEL, WIKI_AMBIGUOUS_LABEL}:
             span = (passage.offset + region.start, passage.offset + region.end)
             if span not in changed_wiki_labels:
                 continue

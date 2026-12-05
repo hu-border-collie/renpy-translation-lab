@@ -190,6 +190,16 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 在 `translator_config.json` 选择 `engine: "sugarcube"`，设置项目的 `game_root`，并填写 `sugarcube.source_html` 和 `sugarcube.output_html`。两条路径都在项目目录内，相对路径以 `game_root` 为基准。输出路径应指向新的独立 HTML。可选的 `sugarcube.candidate_ids` 使用覆盖清单中的候选 ID 限定试译范围，留空时使用经覆盖审阅的可译候选。
 
+#### 逐位置确认 Wiki 标签
+
+无引号的显式 Wiki 链接标签可能在运行时求值。通过其他字面文本检查且目标是已知静态 passage 的歧义标签会记为 `sugarcube.wiki_label.ambiguous_expression`。需要本地化某个静态按钮时，先用 `coverage-status --export-dir <DIR>` 导出，打开 `sugarcube_wiki_literal_review.json`。`pending_by_display_text` 按显示文字分组，每个位置附有 passage、目标及邻近原始 HTML，便于对照真实页面。
+
+复制整个 `confirmation_template` 到项目内的 `translation_context/confirmed_wiki_literals.json`，然后把已核实的单个 `location` 对象追加到 `locations`。模板会带上当前已确认的位置。逐个核实同名按钮，保留对象里的 passage ID、原文标签、区间和完整链接 SHA-256。区间从去掉 UTF-8 BOM 后的整个 HTML 开头计数，以 Unicode 字符为单位，起点从零算，终点为开区间。给 `sugarcube.confirmed_wiki_literals_file` 填入该路径，再导出覆盖材料，按新候选 ID 核对试译范围并导入新的覆盖审阅。
+
+标签变更仍只写标签本身，目标、setter 和相邻内容保留原字节。源 HTML SHA-256 或记录与原链接不符、清单格式错误、位置重复或冲突时，流程会拒绝整份清单。删除一条位置可撤销确认。增删确认后，旧覆盖审阅、冻结的 Sync 或 Gemini Batch 计划以及旧 `check` 均失效，`apply --force` 也必须通过门禁。原项目可继续留空该设置，已有覆盖审阅需要按更新后的分类重新导出核对。
+
+#### 请求与运行设置
+
 正文支持单行内一组 `//`、`''`、`__`、`==`、`^^` 或 `~~`。整段包裹时译内部文字，句中使用时整句作为一个条目，格式标记及原有实体由占位符保护。行首 `\>` 提示只提取后面的文字，原前缀和空白随源 HTML 保留。复杂或跨行格式仍需人工复核。升级到此提取规则后，应重新导出并审阅覆盖清单，再创建新运行。
 
 目标 passage 在源故事中已知时，Wiki 链接可提取完整的静态引号字符串、含常见标点的纯正文，以及有明确自然语言说明的句尾括号标签。显式标签若也可能是求值表达式（例如裸单词 `Continue`、`East - West` 或 `routeName or "Ready"`），会留给覆盖审阅。已确认是固定文字的标签可在故事源中使用完整引号字符串，例如 `[["Continue"->Next]]`。原分隔符、目的地和 setter 随源 HTML 保留。`<<link>>` 支持紧贴宏名的引号标签、带转义引号的标签以及带单个变量目的地的字面标签。写回保留原外层引号和目的地。
