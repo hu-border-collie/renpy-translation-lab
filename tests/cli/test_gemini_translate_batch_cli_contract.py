@@ -25,6 +25,10 @@ class BatchCliContractTests(unittest.TestCase):
             return [command, "manifest.json"]
         if command == "sugarcube-macro-publish":
             return [command, "--review-sha256", "0" * 64]
+        if command == "sugarcube-query":
+            return [command, "manifest.json"]
+        if command == "sugarcube-revise":
+            return [command, "manifest.json", "--patch", "edits.json"]
         if command == 'work-submit':
             return [command, 'manifest.json', 'submission.json']
         if command.startswith('work-') and command != 'work-export':
@@ -1052,6 +1056,11 @@ class BatchCliContractTests(unittest.TestCase):
                     )
 
                 payload = json.loads(stdout.getvalue())
+                if command in batch.SUGARCUBE_REVISION_OPERATIONS:
+                    self.assertEqual(exit_code, batch.cli_contract.EXIT_USAGE)
+                    self.assertEqual(payload["error"]["code"], "ARGUMENT_PARSE_ERROR")
+                    self.assertIn("target", payload["error"]["message"])
+                    continue
                 if command in batch.external_translation_work.COMMANDS:
                     self.assertEqual(exit_code, batch.cli_contract.EXIT_USAGE)
                     self.assertFalse(payload['ok'])

@@ -142,7 +142,7 @@ class BatchResultStore:
             raw = self.resolve_artifact_path(Path(shard).stem + "/results.jsonl")
             if digest and (not raw.is_file() or atomic_io.file_sha256(raw) != digest):
                 return ["invalid_raw_receipt"]
-        if receipts.keys() != parts:
+        if receipts.keys() != parts and self.get_run()["status"] == RunStatus.COMPLETED.value:
             return ["missing_part_receipt"]
         for relative, digest in recoveries.values():
             if digest:

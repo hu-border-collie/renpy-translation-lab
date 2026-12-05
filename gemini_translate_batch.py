@@ -28,6 +28,7 @@ from engine_adapters.project_config import (
     SUGARCUBE_BATCH_MANIFEST_KIND,
     SUGARCUBE_BATCH_MANIFEST_OPERATIONS,
     SUGARCUBE_BATCH_RECOVERY_OPERATIONS as SUGARCUBE_BATCH_RECOVERY_COMMANDS,
+    SUGARCUBE_REVISION_OPERATIONS,
     sugarcube_batch_manifest_path,
 )
 from foundation.atomic_io import (
@@ -260,11 +261,13 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         *SUGARCUBE_OFFLINE_BATCH_COMMANDS,
         *SUGARCUBE_MACRO_COMMANDS,
         *SUGARCUBE_BATCH_RECOVERY_COMMANDS,
+        *SUGARCUBE_REVISION_OPERATIONS,
     }
 )
 EXPLICIT_TARGET_COMMANDS = frozenset(
     {
         *SUGARCUBE_BATCH_RECOVERY_COMMANDS,
+        *SUGARCUBE_REVISION_OPERATIONS,
         'submit',
         'recover-submit',
         'status',
@@ -22518,6 +22521,28 @@ def build_arg_parser():
     )
     add_machine_output_argument(sugarcube_batch_verify)
     sugarcube_batch_verify.add_argument('target', help='Path to the offline package manifest.json.')
+    sugarcube_query = subparsers.add_parser(
+        'sugarcube-query', help='Find stored SugarCube translations and their manual revision history offline.',
+    )
+    add_machine_output_argument(sugarcube_query)
+    sugarcube_query.add_argument('target', help='Durable Sync run ID/directory or SugarCube Batch parent manifest.')
+    sugarcube_query.add_argument('--passage', default='', help='Exact passage name or ID.')
+    sugarcube_query.add_argument('--candidate-id', default='', help='Exact stable candidate ID.')
+    sugarcube_query.add_argument('--source-contains', default='', help='Literal, case-sensitive source substring.')
+    sugarcube_query.add_argument('--translation-contains', default='', help='Literal substring of the current translation.')
+
+    sugarcube_revise = subparsers.add_parser(
+        'sugarcube-revise', help='Stage manual edits to stored SugarCube translations offline.',
+        epilog='After saving changes, run check again, review the refreshed HTML preview, then apply.',
+    )
+    add_machine_output_argument(sugarcube_revise)
+    sugarcube_revise.add_argument('target', help='Durable Sync run ID/directory or SugarCube Batch parent manifest.')
+    revision_input = sugarcube_revise.add_mutually_exclusive_group(required=True)
+    revision_input.add_argument('--candidate-id', help='Stable candidate ID to revise.')
+    revision_input.add_argument('--patch', type=Path, help='UTF-8 .json array or .jsonl file of revision objects.')
+    sugarcube_revise.add_argument('--translated-text', help='New text for a single candidate ID.')
+    sugarcube_revise.add_argument('--reason', help='Optional reason for a single revision.')
+    sugarcube_revise.add_argument('--dry-run', action='store_true', help='Show before/after changes without saving.')
     for name, help_text in (
         ('sugarcube-batch-collect', 'Recover receipts and collect finished SugarCube Batch parts.'),
         ('sugarcube-batch-retry', 'Build a new SugarCube Batch package for the collected parent gaps.'),
@@ -23657,7 +23682,8 @@ def build_arg_parser():
             'written Durable Sync run, check preserves its preview. It reports '
             'history_recovery_pending while history updates remain, or already_applied '
             'when post-write work is complete. SugarCube checks a run ID and '
-            'returns a bound HTML preview when the writeback gate allows it.'
+            'returns a bound HTML preview when the writeback gate allows it. '
+            'Run check again after sugarcube-revise to refresh the preview.'
         ),
     )
     add_machine_output_argument(check_parser)
@@ -24234,8 +24260,9 @@ def _sugarcube_snapshot(*, require_review=True):
     from execution.sugarcube_product import build_snapshot
 
     config = read_project_configuration(legacy.TRANSLATOR_CONFIG)
+    language = legacy.generation_target.resolve_generation_target_from_config(config).canonical
     return build_snapshot(config, legacy.TRANSLATOR_CONFIG,
-                          language=legacy.GENERATION_TARGET_LANGUAGE, require_review=require_review)
+                          language=language, require_review=require_review)
 
 
 def _is_sugarcube_run(store):
@@ -24664,6 +24691,10 @@ def _run_sugarcube_batch_remote(args, path, config_file):
     try:
         remote = RemoteBatch(path, load_snapshot, _SugarCubeBatchTransport(),
                              output_lock_dir=Path(_durable_sync_root_dir()) / '.sugarcube_output_locks')
+        if command in SUGARCUBE_REVISION_OPERATIONS:
+            if remote.parent:
+                raise ValueError('Use the original SugarCube Batch parent manifest to query or revise translations.')
+            return _run_sugarcube_revision(args, remote.store, remote.verify_lineage, remote.lock)
         part = getattr(args, 'part', None)
         if command == 'status' and args.local:
             result = remote.status(local=True, number=part)
@@ -24712,6 +24743,41 @@ def _run_sugarcube_batch_remote(args, path, config_file):
     if getattr(args, 'output', 'text') != 'json':
         print(json.dumps(result, indent=2, ensure_ascii=False))
     return {**result, 'sugarcube_batch_parent': True}
+
+
+def _run_sugarcube_revision(args, store, load_snapshot, operation_lock):
+    from execution import sugarcube_revisions
+
+    if args.command == 'sugarcube-query':
+        rows = sugarcube_revisions.query(
+            load_snapshot(), store, passage=args.passage, candidate_id=args.candidate_id,
+            source_contains=args.source_contains, translation_contains=args.translation_contains,
+        )
+        if args.output == 'text':
+            print(f'SugarCube stored translations: {len(rows)}')
+            for row in rows:
+                print(f"[{row['passage']}] {row['candidate_id']} ({row['revision_source']})")
+                print(f"  Source: {row['source_text']}\n  Translation: {row['translated_text']}")
+        return {'status': 'found' if rows else 'no_work', 'matches': rows, 'count': len(rows)}
+
+    if args.patch is not None:
+        if args.translated_text is not None or args.reason is not None:
+            raise ValueError('--translated-text and --reason require --candidate-id.')
+        entries = sugarcube_revisions.read_patch(args.patch)
+    else:
+        entries = [{'candidate_id': args.candidate_id, 'translated_text': args.translated_text,
+                    'reason': args.reason or ''}]
+    lock = contextlib.nullcontext() if args.dry_run else operation_lock()
+    with lock:
+        changes = sugarcube_revisions.revise(load_snapshot(), store, entries, dry_run=args.dry_run)
+    status = 'dry_run' if args.dry_run else ('revised' if changes else 'no_work')
+    if args.output == 'text':
+        print(f'SugarCube revision: {status} ({len(changes)} changes)')
+        for row in changes:
+            print(f"{row['candidate_id']}\n  Before: {row['before']}\n  After: {row['after']}")
+        if status == 'revised':
+            print('Run check again and review the new HTML preview before apply.')
+    return {'status': status, 'changes': changes, 'count': len(changes), 'requires_check': status == 'revised'}
 
 
 def _durable_sync_production_service(*, require_provider, resume_store=None, query_preparation=None):
@@ -26118,6 +26184,11 @@ def dispatch_command(parser, args):
         return run_durable_sync_command(args)
     if batch_manifest is not None and command != 'sugarcube-batch-verify':
         return _run_sugarcube_batch_remote(args, batch_manifest, config_file)
+    if command in SUGARCUBE_REVISION_OPERATIONS:
+        store = _resolve_durable_sync_store(args.target)
+        if store is None or not _is_sugarcube_run(store):
+            raise ValueError('Select a SugarCube durable Sync run or an explicit SugarCube Batch parent manifest.')
+        return _run_sugarcube_revision(args, store, _sugarcube_snapshot, lambda: _durable_sync_writeback_lock(store))
     if command in SUGARCUBE_OFFLINE_BATCH_COMMANDS:
         if batch_manifest is not None:
             args.target = str(batch_manifest)
@@ -27104,6 +27175,9 @@ def build_machine_success_envelope(command, value, args):
         return cli_contract.success_envelope(command, status=value['status'], result=value,
                                              artifacts={'macro_draft': value['draft_path'],
                                                         'macro_setting_backup': value.get('backup_path', '')})
+
+    if command in SUGARCUBE_REVISION_OPERATIONS:
+        return cli_contract.success_envelope(command, status=value['status'], result=value)
 
     if isinstance(value, dict) and value.get('sugarcube_batch_parent'):
         payload = {key: item for key, item in value.items() if key != 'sugarcube_batch_parent'}

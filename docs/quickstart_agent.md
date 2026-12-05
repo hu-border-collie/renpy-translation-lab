@@ -334,6 +334,8 @@ python gemini_translate_batch.py status <MANIFEST> --local
 
 预检与封包在本地完成，省略 `--profile` 会使用项目的 Batch 路由。`submit` 会上传并创建远端任务。逐包回收并补齐父任务后，对同一父清单运行 `check`，打开返回的绑定 HTML 预览，再在门禁为 `allow` 时执行 `apply`。缺口补译、回执恢复及路径约束见 [SugarCube 工作流](sync_workflow.md#sugarcube-单文件-html)。术语预筛和宏草拟可分别从 `sugarcube-keywords` 和 `sugarcube-macro-draft` 离线开始。
 
+已入库译文可离线使用 `sugarcube-query <RUN_OR_PARENT> --passage <PASSAGE> --output json` 查找，再用 `sugarcube-revise <RUN_OR_PARENT> --candidate-id <ID> --translated-text <TEXT>` 订正。也可输入 `--patch <JSON_OR_JSONL>`，并用 `--dry-run` 预览。保存后需要重新检查和核对新预览。 [定点订正已入库译文](sync_workflow.md#定点订正已入库译文)
+
 ## 1. 安装核心依赖
 
 ```powershell
