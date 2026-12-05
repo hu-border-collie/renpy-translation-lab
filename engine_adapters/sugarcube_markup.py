@@ -177,6 +177,10 @@ _LINK_MACRO_ARGS = re.compile(
 _ESCAPED_LABEL_QUOTE = re.compile(r"""\\(['"])""")
 _QUOTED_ARGUMENT = re.compile(r"""(['"])([^'"\\\r\n]+)\1""")
 _STATIC_SELECTOR = re.compile(r"#[A-Za-z_][\w-]*")
+_STATIC_REPLACE_INCLUDE = re.compile(
+    rf"\s*<<include[ \t]+{_QUOTED_ARGUMENT.pattern}[ \t]*>>\s*<</replace[ \t]*>>"
+)
+_REPLACE_SCAN_ERRORS = {"sugarcube.markup.unsupported_replace", "sugarcube.markup.replace_target_unresolved"}
 _HTML_ID = re.compile(r"""(?i)\s+id\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""")
 _TAG = re.compile(rf"</?(?P<name>[a-zA-Z][\w-]*)(?:\s+(?:{_DQ}|{_SQ}|[^'\"<>])*?)?\s*/?>")
 _WIKI_LINK_END = rf"(?:\]\[(?:{_DQ}|{_SQ}|[^'\"\[\]\r\n])*)?\]\]"
@@ -199,13 +203,14 @@ _WIKI_CODE_WORD = re.compile(
 _WIKI_OPERATOR_VALUE = re.compile(
     r"\b(?:to|is|isnot|eq|neq|lt|lte|gt|gte|and|or)\s+(?:[0-9]|(?:true|false|null|undefined)\b)"
 )
-_WIKI_GLOBAL_NAMES = frozenset(
-    "window document self top parent name status globalThis frames opener location navigator history "
-    "screen localStorage sessionStorage console State setup Config Engine Dialog Story SugarCube "
-    "Wikifier Scripting Macro Setting settings UIBar UI Save LoadScreen L10n Math JSON Date Number "
-    "String Array Object RegExp Promise Boolean Map Set Symbol BigInt Function Error eval either "
-    "random passage visited tags variables temporary importScripts importStyles jQuery "
-    "true false null undefined NaN Infinity this".split()
+_WIKI_EXPRESSION_OPERAND = (
+    rf"(?:(?:not|def|ndef)[ \t]+|[-!][ \t]*)*(?:\w+(?:[ \t]*\.[ \t]*\w+)*|{_DQ}|{_SQ})"
+)
+_WIKI_EXPRESSION_OPERATOR = (
+    r"(?:[ \t]*[-,][ \t]*|[ \t]+(?:and|or|to|is(?:[ \t]+not)?|isnot|eq|neq|lt|lte|gt|gte|in|instanceof)[ \t]+)"
+)
+_WIKI_AMBIGUOUS_EXPRESSION = re.compile(
+    rf"{_WIKI_EXPRESSION_OPERAND}(?:{_WIKI_EXPRESSION_OPERATOR}{_WIKI_EXPRESSION_OPERAND})*"
 )
 _WIKI_HONORIFIC = re.compile(r"\b(Mr|Mrs|Ms|Dr|Prof|St|Fr|Rev|Capt|Gen|Lt|Sgt)\.(?=[ \t]+[A-Z])")
 _WIKI_PERIOD = re.compile(r"(?<!\.)\.(?!\.)")
@@ -309,7 +314,7 @@ def _wiki_plain_prose(value: str) -> bool:
     leading = value.lstrip("\"'‘“")[:1]
     if (
         not leading.isalpha() or not _WIKI_PROSE.fullmatch(value)
-        or value in _WIKI_GLOBAL_NAMES or _WIKI_CODE_PREFIX.match(value)
+        or _WIKI_CODE_PREFIX.match(value)
         or any(symbol in value for symbol in ("--", "??", "?."))
         or _WIKI_OPERATOR_VALUE.search(value) or _WIKI_NUMERIC_DASH.search(value)
         or '"' in re.sub(_DQ, "", value)
@@ -326,6 +331,7 @@ def _wiki_plain_prose(value: str) -> bool:
 
 
 def _wiki_literal_prose(value: str) -> bool:
+    """Require prose where an unquoted label could otherwise evaluate at runtime."""
     if note := _WIKI_PAREN_NOTE.fullmatch(value):
         label, explanation = note.groups()
         # Adjacent prose words leave no valid callee or argument expression.
@@ -333,7 +339,9 @@ def _wiki_literal_prose(value: str) -> bool:
             (len(explanation.split()) > 1 and not _WIKI_CODE_WORD.search(explanation))
             or (_WIKI_MULTIWORD_PROSE.fullmatch(label) is not None and not _WIKI_CODE_WORD.search(label))
         )
-    return _wiki_plain_prose(value)
+    # Any identifier can come from the browser or story script. Infix operators
+    # can also join otherwise literal-looking names and quoted strings.
+    return _wiki_plain_prose(value) and not _WIKI_AMBIGUOUS_EXPRESSION.fullmatch(value)
 
 
 def safe_translation(
@@ -403,9 +411,10 @@ def _decode_with_offsets(raw: str) -> tuple[str, list[int], list[int]]:
 
 
 class _MarkupScan:
-    def __init__(self, text: str, names: set[str]):
+    def __init__(self, text: str, names: set[str], *, opaque_replace_includes: bool = False):
         self.text = text
         self.names = names
+        self.opaque_replace_includes = opaque_replace_includes
         self.regions: list[Region] = []
         self.events: list[MarkupEvent] = []
         self.stack: list[_Frame] = []
@@ -601,11 +610,23 @@ class _MarkupScan:
             if name == "if":
                 frame.branch = BranchArm(match.start(), 0, name, args.strip())
             if name == "replace":
-                arg = _QUOTED_ARGUMENT.fullmatch(args.strip())
-                if not arg or not _STATIC_SELECTOR.fullmatch(arg[2]) or self.context()[1] is None:
+                argument = args.strip()
+                quoted = _QUOTED_ARGUMENT.fullmatch(argument)
+                selector = quoted[2] if quoted else argument
+                context = self.context()
+                if not _STATIC_SELECTOR.fullmatch(selector) or context[1] is None:
                     raise ValueError("sugarcube.markup.unsupported_replace")
-                frame.selector = arg[2]
-                self.replacements.add(arg[2][1:])
+                if self.opaque_replace_includes and (payload := _STATIC_REPLACE_INCLUDE.match(self.text, match.end())):
+                    if payload[2] in self.names:
+                        # Keep both the external selector and the include bytes outside the translation spans.
+                        self.add(Region(match.start(), payload.end(), "unsupported",
+                                        detail="sugarcube.markup.opaque_replace_include"))
+                        self.events.append(MarkupEvent(match.start(), "opaque", "", *context))
+                        return payload.end()
+                if not quoted:
+                    raise ValueError("sugarcube.markup.unsupported_replace")
+                frame.selector = selector
+                self.replacements.add(selector[1:])
             self.stack.append(frame)
             if name == "link":
                 self.link_label(match, args)
@@ -692,7 +713,14 @@ def scan_passage(passage: Passage, names: set[str]) -> PassageScan:
     try:
         text, ends, shifts = _decode_with_offsets(raw)
         scan = _MarkupScan(text, names)
-        scan.scan()
+        try:
+            scan.scan()
+        except ValueError as exc:
+            if str(exc) not in _REPLACE_SCAN_ERRORS:
+                raise
+            # Preserve the original action and reference model for supported passages.
+            scan = _MarkupScan(text, names, opaque_replace_includes=True)
+            scan.scan()
     except ValueError as exc:
         return PassageScan((Region(0, len(raw), "unsupported", detail=str(exc)),))
 

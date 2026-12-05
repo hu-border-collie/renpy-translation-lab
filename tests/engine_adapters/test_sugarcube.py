@@ -383,16 +383,16 @@ class SugarCubeTests(unittest.TestCase):
             b'[[Buy a &quot;Puppy pal&quot; cybernetic companion (1000 credits)-&gt;Quiet Room]]\r\n'
             b"[[Rest (50 credits)|Quiet Room]]\r\n"
             b"[[Rest (recover health)|Quiet Room]]\r\n"
-            b"[[Mr. Smith-&gt;Quiet Room]]\r\n"
+            b"[[&quot;Mr. Smith&quot;-&gt;Quiet Room]]\r\n"
             b"[[Wait...|Quiet Room]]\r\n"
             b"[[Stop. Then wait.|Quiet Room]]\r\n"
-            b"[[Wait and listen|Quiet Room]]\r\n"
-            b"[[East - West|Quiet Room]]\r\n"
+            b"[[Wait and listen carefully|Quiet Room]]\r\n"
+            b"[[East or west gate|Quiet Room]]\r\n"
             b"[[Escape!-&gt;Quiet Room]]\r\n"
-            b"[[Yes, please|Quiet Room]]\r\n"
-            b"[[High - Low|Quiet Room]]\r\n"
+            b"[[&quot;Yes, please&quot;|Quiet Room]]\r\n"
+            b"[[High &#8211; Low|Quiet Room]]\r\n"
             b"[[Go back (optional)|Quiet Room]]\r\n"
-            b"[[Talk to Isaac|Quiet Room]]\r\n"
+            b"[[&quot;Talk to Isaac&quot;|Quiet Room]]\r\n"
             b"[[&quot;&#39;Gentle&#39;&quot;|Quiet Room]]\r\n"
             b"[['Name with a quoted label'|Quiet Room]]\r\n"
             b"[[Ask about Sector-2|Quiet Room]]\r\n"
@@ -411,11 +411,11 @@ class SugarCubeTests(unittest.TestCase):
             "Mr. Smith": "史密斯先生",
             "Wait...": "等一下……",
             "Stop. Then wait.": "停下。然后等一会儿。",
-            "Wait and listen": "等等，听一听",
-            "East - West": "东区－西区",
+            "Wait and listen carefully": "等等，仔细听",
+            "East or west gate": "东门或西门",
             "Escape!": "快逃！",
             "Yes, please": "好的，麻烦了",
-            "High - Low": "高档－低档",
+            "High – Low": "高档－低档",
             "Go back (optional)": "返回（可选）",
             "Talk to Isaac": "和艾萨克说话",
             "'Gentle'": "‘温柔’",
@@ -439,8 +439,8 @@ class SugarCubeTests(unittest.TestCase):
             '[[&quot;史密斯先生&quot;-&gt;Quiet Room]]\r\n'
             '[[&quot;等一下……&quot;|Quiet Room]]\r\n'
             '[[&quot;停下。然后等一会儿。&quot;|Quiet Room]]\r\n'
-            '[[&quot;等等，听一听&quot;|Quiet Room]]\r\n'
-            '[[&quot;东区－西区&quot;|Quiet Room]]\r\n'
+            '[[&quot;等等，仔细听&quot;|Quiet Room]]\r\n'
+            '[[&quot;东门或西门&quot;|Quiet Room]]\r\n'
             '[[&quot;快逃！&quot;-&gt;Quiet Room]]\r\n'
             '[[&quot;好的，麻烦了&quot;|Quiet Room]]\r\n'
             '[[&quot;高档－低档&quot;|Quiet Room]]\r\n'
@@ -555,6 +555,49 @@ class SugarCubeTests(unittest.TestCase):
                 expected = self.original.replace(marker, marker + f"{link}\r\n保留正文。\r\n".encode())
                 self.assertEqual(preview, expected)
 
+    def test_explicit_wiki_expressions_survive_literal_choice_writeback(self):
+        marker = b"Salt &amp; wind.\r\n"
+        dynamic = (
+            b'[[innerWidth-&gt;Trip Record]]\r\n'
+            b'[[routeName or &quot;Ready&quot;-&gt;Trip Record]]\r\n'
+            b'[[Pending|Trip Record]]\r\n'
+            b'[[East - West|Trip Record]]\r\n'
+            b'[[Morning, Evening|Trip Record]]\r\n'
+            b'[[not selected|Trip Record]]\r\n'
+            b'[[Wait and listen|Trip Record]]\r\n'
+            b'[[East . Gate or West|Trip Record]]\r\n'
+            b'[[Talk to Isaac|Trip Record]]\r\n'
+        )
+        literal = b'[[Open the log-&gt;Trip Record][$seen = true]]\r\nRecord the crossing.\r\n'
+        source = self.original.replace(marker, marker + dynamic + literal).replace(
+            b'</tw-storydata>', b'<tw-passagedata pid="6" name="Trip Record">Welcome back.</tw-passagedata>\r\n</tw-storydata>'
+        ).replace(b'setup.nightWatch = true;', b'window.routeName = "Boarding";')
+        self.path.write_bytes(source)
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        start = source.decode('utf-8-sig').index(dynamic.decode())
+        dynamic_rows = [row for row in inventory.candidates
+                        if start <= row.locator.locator['start'] < start + len(dynamic)]
+        self.assertEqual(len(dynamic_rows), 9)
+        self.assertTrue(all(row.unit is None and row.locator.locator['kind'] == 'dynamic' for row in dynamic_rows))
+        translations = {'Open the log': '打开日志', 'Record the crossing.': '记下行程。'}
+        labels = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
+        results = [self.translated(row, translations[row.unit.text])
+                   for row in self.adapter.extract_occurrences(project, inventory, labels)]
+        self.assertEqual(len(results), 2)
+        live = self.adapter.read_live_documents(project)
+        output = self.adapter.render_html(project, results, live)
+        expected = '[[&quot;打开日志&quot;-&gt;Trip Record][$seen = true]]\r\n记下行程。\r\n'.encode()
+        self.assertEqual(output, source.replace(literal, expected))
+
+        def change_dynamic_label(plan, sources):
+            return {path: [part.replace('innerWidth-&gt;Trip Record', '&quot;Fixed&quot;-&gt;Trip Record')
+                           for part in parts] for path, parts in render_writeback_plan(plan, sources).items()}
+
+        with patch('engine_adapters.sugarcube.render_writeback_plan', side_effect=change_dynamic_label):
+            with self.assertRaisesRegex(ValueError, 'sugarcube.writeback.structure_changed'):
+                self.adapter.render_html(project, results, live)
+
     def test_rendered_wiki_labels_do_not_mask_unselected_quoted_labels(self):
         marker = b"Salt &amp; wind.\r\n"
         existing = "[[&quot;Heads&quot;|Quiet Room]]"
@@ -577,6 +620,52 @@ class SugarCubeTests(unittest.TestCase):
         with patch("engine_adapters.sugarcube.render_writeback_plan", side_effect=change_existing_quote):
             with self.assertRaisesRegex(ValueError, "structure_changed"):
                 self.adapter.render_html(project, [result], live)
+
+    def test_literal_prose_around_link_replace_including_known_passage(self):
+        marker = b"Salt &amp; wind.\r\n"
+        quoted = (b'&lt;&lt;replace &quot;#panel&quot;&gt;&gt;\r\n'
+                  b'&lt;&lt;include &quot;Quiet Room&quot;&gt;&gt;\r\n&lt;&lt;/replace&gt;&gt;')
+        bare = (b'&lt;&lt;replace #panel&gt;&gt;'
+                b'&lt;&lt;include &quot;Quiet Room&quot;&gt;&gt;&lt;&lt;/replace&gt;&gt;')
+        insertion = (b'&lt;&lt;link &quot;Open the panel&quot;&gt;&gt;' + quoted + b'&lt;&lt;/link&gt;&gt;\r\n'
+                     b'&lt;&lt;link &quot;Refresh the panel&quot;&gt;&gt;' + bare + b'&lt;&lt;/link&gt;&gt;\r\n'
+                     b'The emergency light is on.\r\n')
+        source = self.original.replace(marker, marker + insertion)
+        self.path.write_bytes(source)
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        translations = {'Open the panel': '打开面板', 'Refresh the panel': '刷新面板',
+                        'The emergency light is on.': '应急灯亮了。'}
+        selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
+        results = [self.translated(row, translations[row.unit.text])
+                   for row in self.adapter.extract_occurrences(project, inventory, selected)]
+        self.assertEqual(len(results), 3)
+        blocks = [row for row in inventory.candidates
+                  if row.evidence.get('detail') == 'sugarcube.markup.opaque_replace_include']
+        self.assertEqual([row.classification for row in blocks], ['unsupported', 'unsupported'])
+        live = self.adapter.read_live_documents(project)
+        output = self.adapter.render_html(project, results, live)
+        expected = source
+        for before, after in translations.items():
+            expected = expected.replace(before.encode(), after.encode())
+        self.assertEqual(output, expected)
+        self.assertEqual(self.path.read_bytes(), source)
+
+        def change_selector(plan, sources):
+            return {path: [part.replace('#panel', '#other') for part in parts]
+                    for path, parts in render_writeback_plan(plan, sources).items()}
+
+        with patch('engine_adapters.sugarcube.render_writeback_plan', side_effect=change_selector):
+            with self.assertRaisesRegex(ValueError, 'sugarcube.writeback.structure_changed'):
+                self.adapter.render_html(project, results, live)
+
+        for changed in (quoted.replace(b'#panel', b'$panel'),
+                        quoted.replace(b'Quiet Room', b'Unknown Room'),
+                        quoted.replace(b'&lt;&lt;/replace', b'Unverified prose. &lt;&lt;/replace')):
+            with self.subTest(changed=changed):
+                self.path.write_bytes(source.replace(quoted, changed))
+                candidates = self.adapter.inventory_candidates(self.discover(), InventoryPolicy()).candidates
+                self.assertFalse(any(row.unit and row.unit.text in translations for row in candidates))
 
     def test_translation_must_preserve_context_and_validation(self):
         (wiki,) = self.occurrences("Turn left")
