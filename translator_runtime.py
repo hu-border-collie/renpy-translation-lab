@@ -397,7 +397,7 @@ FILE_EXTENSIONS = (
 )
 FILE_EXTENSION_PATTERN = "|".join(FILE_EXTENSIONS)
 _ASSET_PATH_ROOT = r"(?:[A-Za-z]:[/\\]|[/\\]{1,2})"
-_ASSET_DIRECTORY = r"[A-Za-z0-9_-]+[/\\]"
+_ASSET_DIRECTORY = r"(?:\.{1,2}|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)[/\\]"
 _ASSET_FILE_STEM = r"[\w-]+(?:(?: +|\.)[\w-]+)*"
 _RESOURCE_FILE_RE = re.compile(
     rf"(?:{_ASSET_PATH_ROOT}[\w.-]+|"

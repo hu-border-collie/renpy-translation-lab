@@ -204,13 +204,15 @@ class DurableSyncWorkflowTests(unittest.TestCase):
                 'Credits.png', 'credits.ogg', 'images/Credits.png', 'audio/menu/credits.ogg',
                 'https://example.org/credits', 'images/End Credits.png', 'audio/menu/End Credits.ogg',
                 r'images\End Credits.png', r'C:\Credits.png', '{i}images/End Credits.png{/i}',
+                './images/End Credits.png', '../images/End Credits.png', 'images/ui.v2/End Credits.png',
+                'images/End Credits v1.2.png', r'..\images\ui.v2\End Credits.png',
             )
             translatable = (
                 'credits.', 'credits)', '(credits)', 'We still have credits.',
                 'Please open End Credits.png', 'Stop. Open images/End Credits.png',
                 'Open images/End Credits.png', 'Open End Credits.png first.', 'Check images/End Credits.png.',
                 'End Credits.png', 'Art Assets/End Credits.PNG', 'images/Stop. Open End Credits.png',
-                'images/End Credits, please.png', 'images/End Credits.unknown',
+                'Stop./End Credits.png', 'images/End Credits, please.png', 'images/End Credits.unknown',
             )
             source.write_text(''.join(f'    {json.dumps(line)}\n' for line in (*protected, *translatable)),
                               encoding='utf-8')
