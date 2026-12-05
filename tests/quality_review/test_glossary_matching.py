@@ -19,6 +19,13 @@ class GlossaryMatchingTests(unittest.TestCase):
              [{'source': 'credits', 'target': '积分'}]),
             ({'VIP': 'VIP会员', 'Pass': 'VIP会员卡'}, 'VIP and Pass.', '这张VIP会员卡。',
              []),
+            ({'Artificial Intelligence': 'AI', 'AI Lab': '人工智能实验室'},
+             'Artificial Intelligence and AI Lab.', 'AI 和 AI Lab。',
+             [{'source': 'AI Lab', 'target': '人工智能实验室'}]),
+            ({'Pass': 'VIP会员', 'XVIP': '贵宾卡'}, 'Pass and XVIP.', '这是XVIP会员。',
+             [{'source': 'XVIP', 'target': '贵宾卡'}]),
+            ({'Pass': '会员AI', 'AIX': '贵宾卡'}, 'Pass and AIX.', '这是会员AIX。',
+             [{'source': 'AIX', 'target': '贵宾卡'}]),
         )
         for glossary, source, translation, expected in cases:
             with self.subTest(source=source, translation=translation):

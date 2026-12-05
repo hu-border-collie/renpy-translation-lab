@@ -13,6 +13,7 @@ _ACRONYM = re.compile(r"[A-Z]+")
 _LATIN_TERM = re.compile(r"[A-Za-z0-9_'\u2019\-\s]+")
 _WORD = r"[A-Za-z0-9_]"
 _JOINER = r"['\u2019-]"
+_EDGE_WORD = re.compile(_WORD)
 
 
 def case_overrides(value):
@@ -56,9 +57,12 @@ def glossary_terms(normalize_map=None, preserve_terms=None, non_translatable_exa
 @lru_cache(maxsize=4096)
 def _pattern(source, exact_case):
     literal = re.escape(source)
-    if _LATIN_TERM.fullmatch(source) and any(ch.isascii() and ch.isalpha() for ch in source):
-        # An apostrophe or a hyphen joins a word only when it connects word characters.
-        literal = rf'(?<!{_WORD})(?<!{_WORD}{_JOINER}){literal}(?!{_WORD}|{_JOINER}{_WORD})'
+    latin_term = _LATIN_TERM.fullmatch(source) and any(ch.isascii() and ch.isalpha() for ch in source)
+    # Mixed-script and punctuated terms still have boundaries at their ASCII edges.
+    if latin_term or _EDGE_WORD.fullmatch(source[0]):
+        literal = rf'(?<!{_WORD})(?<!{_WORD}{_JOINER}){literal}'
+    if latin_term or _EDGE_WORD.fullmatch(source[-1]):
+        literal = rf'{literal}(?!{_WORD}|{_JOINER}{_WORD})'
     flags = 0 if exact_case else re.IGNORECASE
     if flags and _ENGLISH_TERM.fullmatch(source):
         flags |= re.ASCII
@@ -84,17 +88,21 @@ def match_whole_text(text, terms):
     )
 
 
-def matched_spans(text, terms):
-    """Return non-overlapping spans, preferring length, exact case, then key spelling."""
+def matched_spans(text, terms, *, preferred_kinds=(), accept_match=None):
+    """Select eligible non-overlapping spans by length, optional kind, then spelling."""
     candidates = []
     for index, term in enumerate(terms):
         if term.source:
             for hit in _pattern(term.source, term.exact_case).finditer(text):
+                spelling = hit.group()
+                if accept_match is not None and not accept_match(term, spelling):
+                    continue
                 start, end = hit.span()
-                candidates.append((-(end - start), hit.group() != term.source, term.source, index, start, end))
+                candidates.append((-(end - start), term.kind not in preferred_kinds,
+                                   spelling != term.source, term.source, index, start, end))
     starts = []
     winners = []
-    for _, inexact, _, index, start, end in sorted(candidates):
+    for _, _, inexact, _, index, start, end in sorted(candidates):
         offset = bisect_left(starts, start)
         if offset and winners[offset - 1][1] > start:
             continue

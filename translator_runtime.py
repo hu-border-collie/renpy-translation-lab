@@ -4022,13 +4022,17 @@ def is_non_translatable(text):
         NORMALIZE_TRANSLATION_MAP, PRESERVE_TERMS, NON_TRANSLATABLE_EXACT,
         case_sensitive=GLOSSARY_CASE_SENSITIVE,
     )
+    if NORMALIZE_TRANSLATION_MAP:
+        visible = translation_quality.visible_text_without_placeholders({'source': stripped}, 'source')
+        if any(terms[index].kind == 'normalize' for _, _, index, _ in glossary_matching.matched_spans(visible, terms)):
+            return False
     hit = glossary_matching.match_whole_text(stripped, terms)
     if not hit:
         core = _strip_glossary_line_punctuation(stripped)
         if core != stripped:
             hit = glossary_matching.match_whole_text(core, terms)
-    if hit:
-        return hit.kind != 'normalize'
+    if hit and hit.kind != 'normalize':
+        return True
     if NON_TRANSLATABLE_TAG_ONLY.match(stripped):
         return True
     if NON_TRANSLATABLE_SYMBOLS.match(stripped):

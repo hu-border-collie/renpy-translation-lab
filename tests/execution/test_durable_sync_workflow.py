@@ -175,6 +175,27 @@ class DurableSyncWorkflowTests(unittest.TestCase):
             rows = json.JSONDecoder().raw_decode(target_text)[0]
             self.assertEqual([row['text'] for row in rows], list(translatable))
 
+    def test_preflight_matches_punctuated_glossary_key_before_stripping_wrappers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = self._resume_fixture(root)
+            source.write_text('    "North Gate"\n    "(North Gate)"\n    "(North Gate!)"\n', encoding='utf-8')
+            with (
+                _runtime_fixture(root),
+                mock.patch.multiple(
+                    runtime, PRESERVE_TERMS=['North Gate'], NORMALIZE_TRANSLATION_MAP={'North Gate!': '北门！'},
+                    NON_TRANSLATABLE_EXACT=set(), GLOSSARY_CASE_SENSITIVE={},
+                ),
+            ):
+                context = runtime.prepare_sync_translation_execution_context(
+                    preflight=True, require_provider=False,
+                )
+            request, = context.plan_build.requests
+            target_text = request.user_prompt.rsplit('TARGET:\n', 1)[1]
+            rows = json.JSONDecoder().raw_decode(target_text)[0]
+            self.assertEqual([row['text'] for row in rows], ['(North Gate!)'])
+            self.assertIn('North Gate! -> 北门！', request.user_prompt)
+
     def _resume_fixture(self, root):
         tl_dir = root / 'game' / 'tl' / 'schinese'
         tl_dir.mkdir(parents=True)

@@ -1275,6 +1275,37 @@ class SugarCubeProductTests(unittest.TestCase):
         _, applied = self.cli('apply', run)
         self.assertEqual(applied['status'], 'applied', applied)
 
+    def test_glossary_blocker_denies_export_when_a_longer_source_overlaps_a_target(self):
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.', b'Artificial Intelligence and AI Lab.', 1,
+        ))
+        self.glossary(**{'Artificial Intelligence': 'AI', 'AI Lab': '人工智能实验室'})
+        self.config['batch'] = {'quality_gate': {'rules': {'glossary_term_not_applied': 'blocker'}}}
+        self.save_config()
+
+        def with_short_target_and_residue(payload, *_args, **_kwargs):
+            response = self.respond(payload)
+            for row in response['parsed']['translations']:
+                if 'Artificial Intelligence and AI Lab.' in row['translation']:
+                    row['translation'] = 'AI 和 AI Lab。'
+            return response
+
+        self.model.side_effect = with_short_target_and_residue
+        run = self.completed()
+        _, checked = self.cli('check', run)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'deny', checked)
+        self.assertNotIn('preview_html', checked['artifacts'])
+        findings = [
+            json.loads(line) for line in
+            Path(checked['artifacts']['quality_findings']).read_text(encoding='utf-8').splitlines()
+        ]
+        evidence = [json.loads(row['evidence']) for row in findings
+                    if row['rule_id'] == 'glossary_term_not_applied']
+        self.assertEqual(evidence, [{'source': 'AI Lab', 'target': '人工智能实验室'}])
+        _, applied = self.cli('apply', run, '--force')
+        self.assertNotEqual(applied['status'], 'applied', applied)
+        self.assertFalse(self.output.exists())
+
     def test_spacing_rule_ignores_only_runtime_placeholder_names(self):
         self.config['batch'] = {'quality_gate': {'rules': {'cjk_latin_spacing': 'blocker'}}}
         self.save_config()

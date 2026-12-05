@@ -689,7 +689,7 @@ def check_suspicious_english_residue(
     subject: Mapping[str, Any],
     policy: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
-    cleaned = _visible_text_without_placeholders(subject, 'translation', legacy_markup_fallback=True)
+    cleaned = visible_text_without_placeholders(subject, 'translation', legacy_markup_fallback=True)
     if not re.search(_CJK_CLASS, cleaned):
         return []
     allowed = scoped_latin_tokens(policy, 'language')
@@ -788,7 +788,8 @@ def _mask_placeholder_spans(text, spans):
     return text
 
 
-def _visible_text_without_placeholders(subject, field, *, legacy_markup_fallback=False):
+def visible_text_without_placeholders(subject, field, *, legacy_markup_fallback=False):
+    """Mask engine placeholders without changing character offsets."""
     text = str(subject.get(field) or '')
     span_key = f'{field}_placeholder_spans'
     if span_key in subject:
@@ -809,32 +810,41 @@ def check_glossary_term_not_applied(
 ) -> list[dict[str, Any]]:
     if not glossary_map or not subject.get('source') or not subject.get('translation'):
         return []
-    source_text = _visible_text_without_placeholders(subject, 'source')
-    translation = _visible_text_without_placeholders(subject, 'translation')
+    source_text = visible_text_without_placeholders(subject, 'source')
+    translation = visible_text_without_placeholders(subject, 'translation')
     terms = getattr(glossary_map, 'terms', None)
     if terms is None:
         terms = glossary_matching.glossary_terms(dict(sorted(glossary_map.items())))
-    source_hits = [term for term in glossary_matching.matched_terms(source_text, terms)
-                   if term.kind == 'normalize']
+    active_terms = glossary_matching.matched_terms(source_text, terms)
+    source_hits = [term for term in active_terms if term.kind == 'normalize']
     if not source_hits:
         return []
-    targets = [glossary_matching.GlossaryTerm(target, '', case_sensitive=True)
-               for target in dict.fromkeys(term.target for term in source_hits)]
-    translation = _mask_placeholder_spans(translation, (
-        (start, end) for start, end, _, _ in glossary_matching.matched_spans(translation, targets)
-    ))
     applicable = {}
     for term in source_hits:
         applicable.setdefault(term.source.casefold(), []).append(term)
+    keepers = [term for term in active_terms if term.kind != 'normalize']
+    competitors = keepers + [
+        term for term in terms if term.kind == 'normalize' and term.source.casefold() in applicable
+    ]
+    competitors.extend(
+        glossary_matching.GlossaryTerm(target, '', 'applied_target', case_sensitive=True)
+        for target in dict.fromkeys(term.target for term in source_hits)
+    )
+
+    def accept_match(term, spelling):
+        # A spelling variant can own the span if it also matches an active source rule.
+        return term.kind != 'normalize' or any(
+            glossary_matching.matches_whole_term(spelling, source_term)
+            for source_term in applicable[term.source.casefold()]
+        )
+
     evidence = {}
-    for start, end, index, _ in glossary_matching.matched_spans(translation, terms):
-        term = terms[index]
-        if term.kind != 'normalize':
-            continue
-        # The winning span determines ownership. Source hits only establish
-        # whether this spelling is relevant to the current source.
-        if any(glossary_matching.matches_whole_term(translation[start:end], source_term)
-               for source_term in applicable.get(term.source.casefold(), ())):
+    for _, _, index, _ in glossary_matching.matched_spans(
+        translation, competitors, preferred_kinds=('preserve', 'non_translatable', 'applied_target'),
+        accept_match=accept_match,
+    ):
+        term = competitors[index]
+        if term.kind == 'normalize':
             evidence.setdefault(term.source, {'source': term.source, 'target': term.target})
     return list(evidence.values())
 
