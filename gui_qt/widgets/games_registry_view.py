@@ -8,7 +8,6 @@ from typing import Any
 from execution.games_registry import (
     ENGINES,
     GAMES_MD_FILENAME,
-    REGISTRY_FILENAME,
     TRANSLATION_STATUSES,
     WORKSPACE_REQUIRED_MESSAGE,
     default_registry_path,
@@ -26,12 +25,12 @@ from translator_runtime import canonical_abs_path, resolve_effective_game_root
 
 # Table column presets live in games_registry_table (EUI + Carbon resource list).
 # Re-export for older imports.
-from gui_qt.widgets.games_registry_table import (  # noqa: E402
-    REGISTRY_PREF_TABLE_COLUMN_WIDTHS,
-    REGISTRY_PREF_TABLE_COLUMN_WIDTHS_LEGACY,
-    REGISTRY_TABLE_COLUMNS,
-    REGISTRY_TABLE_DEFAULT_WIDTHS,
-    REGISTRY_TABLE_PATH_COLUMN,
+from gui_qt.widgets.games_registry_table import (
+    REGISTRY_PREF_TABLE_COLUMN_WIDTHS as REGISTRY_PREF_TABLE_COLUMN_WIDTHS,
+    REGISTRY_PREF_TABLE_COLUMN_WIDTHS_LEGACY as REGISTRY_PREF_TABLE_COLUMN_WIDTHS_LEGACY,
+    REGISTRY_TABLE_COLUMNS as REGISTRY_TABLE_COLUMNS,
+    REGISTRY_TABLE_DEFAULT_WIDTHS as REGISTRY_TABLE_DEFAULT_WIDTHS,
+    REGISTRY_TABLE_PATH_COLUMN as REGISTRY_TABLE_PATH_COLUMN,
 )
 
 REGISTRY_SORT_NAME_ASC = "name_asc"
@@ -189,10 +188,13 @@ def find_project_id_for_game_root(
 ) -> str | None:
     if game_root is None:
         return None
-    registry_file = registry_path or resolve_registry_path(workspace_root)
-    if not registry_file.is_file():
+    try:
+        registry_file = registry_path or resolve_registry_path(workspace_root)
+        if not registry_file.is_file():
+            return None
+        registry_data = load_registry(registry_file)
+    except (OSError, ValueError):
         return None
-    registry_data = load_registry(registry_file)
     projects = registry_data.get("projects")
     if not isinstance(projects, list):
         return None
@@ -213,8 +215,15 @@ def load_registry_rows(
     workspace = workspace_root if workspace_root is not None else default_workspace_root()
     if workspace is None:
         return [], "工作区未设置。请先选择工作区目录后再扫描或导入项目。"
-    registry_file = registry_path or resolve_registry_path(workspace)
-    if not registry_file.is_file():
+    try:
+        registry_file = registry_path or resolve_registry_path(workspace)
+    except ValueError as exc:
+        return [], str(exc)
+    try:
+        exists = registry_file.is_file()
+    except OSError as exc:
+        return [], f"无法读取 {registry_file.name}：{exc}"
+    if not exists:
         games_md = Path(workspace) / GAMES_MD_FILENAME
         if games_md.is_file():
             return [], (
@@ -226,7 +235,10 @@ def load_registry_rows(
             f"可在「维护」中「扫描新项目」发现 Game_* 目录，或先准备 {GAMES_MD_FILENAME} 后导入。"
         )
 
-    registry = load_registry(registry_file)
+    try:
+        registry = load_registry(registry_file)
+    except (OSError, ValueError) as exc:
+        return [], f"无法读取 {registry_file.name}：{exc}"
     projects = registry.get("projects")
     if not isinstance(projects, list) or not projects:
         return [], (
@@ -257,12 +269,15 @@ def count_undiscovered_projects(
     workspace_root: Path,
     registry_path: Path | None = None,
 ) -> int:
-    registry_file = registry_path or resolve_registry_path(workspace_root)
-    if not registry_file.is_file():
-        registry_data: dict[str, Any] = {"projects": []}
-    else:
-        registry_data = load_registry(registry_file)
-    return len(discover_new_project_paths(workspace_root, registry_data))
+    try:
+        registry_file = registry_path or resolve_registry_path(workspace_root)
+        if not registry_file.is_file():
+            registry_data: dict[str, Any] = {"projects": []}
+        else:
+            registry_data = load_registry(registry_file)
+        return len(discover_new_project_paths(workspace_root, registry_data))
+    except (OSError, ValueError):
+        return 0
 
 
 def load_registry_preferences(
@@ -275,11 +290,11 @@ def load_registry_preferences(
         return {}
     try:
         registry_file = registry_path or resolve_registry_path(workspace)
-    except ValueError:
+        if not registry_file.is_file():
+            return {}
+        return get_registry_preferences(load_registry(registry_file))
+    except (OSError, ValueError):
         return {}
-    if not registry_file.is_file():
-        return {}
-    return get_registry_preferences(load_registry(registry_file))
 
 
 def _row_search_blob(row: RegistryRow) -> str:

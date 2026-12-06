@@ -5,16 +5,21 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from gui_qt.widgets.games_registry_view import (
     REGISTRY_SORT_NAME_DESC,
     RegistryRow,
+    count_undiscovered_projects,
     filter_and_sort_registry_rows,
+    find_project_id_for_game_root,
+    load_registry_preferences,
     load_registry_rows,
     registry_row_from_project,
     row_matches_game_root,
 )
 from execution import games_registry as registry
+from tests.support.runtime_test_isolation import isolate_developer_translator_config
 
 
 class GuiGamesRegistryViewTests(unittest.TestCase):
@@ -135,6 +140,93 @@ class GuiGamesRegistryViewTests(unittest.TestCase):
         )
         self.assertEqual(len(filtered), 1)
         self.assertEqual(filtered[0].name, "Alpha")
+
+    def test_registry_view_helpers_handle_permission_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            registry_path = workspace / registry.REGISTRY_FILENAME
+            registry_path.write_text('{"projects": []}', encoding="utf-8")
+            game_root = workspace / "Game_Demo" / "work"
+            game_root.mkdir(parents=True)
+
+            with mock.patch(
+                "gui_qt.widgets.games_registry_view.load_registry",
+                side_effect=PermissionError("denied"),
+            ):
+                self.assertEqual(
+                    load_registry_preferences(
+                        workspace_root=workspace,
+                        registry_path=registry_path,
+                    ),
+                    {},
+                )
+                self.assertIsNone(
+                    find_project_id_for_game_root(
+                        workspace_root=workspace,
+                        game_root=game_root,
+                        registry_path=registry_path,
+                    )
+                )
+                self.assertEqual(
+                    count_undiscovered_projects(
+                        workspace_root=workspace,
+                        registry_path=registry_path,
+                    ),
+                    0,
+                )
+                rows, message = load_registry_rows(
+                    workspace_root=workspace,
+                    registry_path=registry_path,
+                )
+                self.assertEqual(rows, [])
+                self.assertIn("无法读取", message)
+
+    def test_registry_view_helpers_handle_malformed_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            registry_path = workspace / registry.REGISTRY_FILENAME
+            registry_path.write_text("{bad json", encoding="utf-8")
+            game_root = workspace / "Game_Demo" / "work"
+            game_root.mkdir(parents=True)
+
+            self.assertEqual(
+                load_registry_preferences(
+                    workspace_root=workspace,
+                    registry_path=registry_path,
+                ),
+                {},
+            )
+            self.assertIsNone(
+                find_project_id_for_game_root(
+                    workspace_root=workspace,
+                    game_root=game_root,
+                    registry_path=registry_path,
+                )
+            )
+            self.assertEqual(
+                count_undiscovered_projects(
+                    workspace_root=workspace,
+                    registry_path=registry_path,
+                ),
+                0,
+            )
+            rows, message = load_registry_rows(
+                workspace_root=workspace,
+                registry_path=registry_path,
+            )
+            self.assertEqual(rows, [])
+            self.assertIn("无法读取", message)
+
+    def test_isolate_developer_translator_config_isolates_default_workspace_root(self):
+        isolated_config = isolate_developer_translator_config()
+        self.assertEqual(registry.translator_config_path(), isolated_config)
+        self.assertIsNone(registry.default_workspace_root())
+        with tempfile.TemporaryDirectory() as tmp:
+            explicit_root = Path(tmp)
+            self.assertEqual(
+                registry.translator_config_path(explicit_root),
+                explicit_root / "translator_config.json",
+            )
 
 
 if __name__ == "__main__":
