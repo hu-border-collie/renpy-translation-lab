@@ -11,6 +11,7 @@ from pathlib import Path
 
 _ISOLATED_CONFIG_PATH: Path | None = None
 _PROJECT_STATE_PATCHED = False
+_GAMES_REGISTRY_PATCHED = False
 
 
 def isolated_translator_config_path() -> Path:
@@ -31,6 +32,7 @@ def isolate_developer_translator_config() -> Path:
     config_path = isolated_translator_config_path()
     _patch_runtime_translator_config(config_path)
     _patch_project_state(config_path)
+    _patch_games_registry(config_path)
     return config_path
 
 
@@ -79,3 +81,21 @@ def _patch_project_state(config_path: Path) -> None:
 
     ProjectState.__init__ = isolated_init  # type: ignore[method-assign]
     _PROJECT_STATE_PATCHED = True
+
+
+def _patch_games_registry(config_path: Path) -> None:
+    global _GAMES_REGISTRY_PATCHED
+    if _GAMES_REGISTRY_PATCHED:
+        return
+    try:
+        import execution.games_registry as games_registry
+    except ImportError:
+        return
+
+    def isolated_translator_config_path(tool_root: Path | None = None) -> Path:
+        if tool_root is None:
+            return config_path
+        return Path(tool_root) / "translator_config.json"
+
+    games_registry.translator_config_path = isolated_translator_config_path
+    _GAMES_REGISTRY_PATCHED = True

@@ -53,7 +53,7 @@ from foundation.runtime_config_values import (
 from providers.gemini_model_catalog import (
     DEFAULT_GEMINI_EMBEDDING_MODEL,
     DEFAULT_GEMINI_TRANSLATION_MODEL,
-    allowed_gemini_rotation_models,
+    allowed_gemini_rotation_models as allowed_gemini_rotation_models,
     extras_beyond_builtins,
     filter_gemini_rotation_models,
 )

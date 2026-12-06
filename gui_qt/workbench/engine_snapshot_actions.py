@@ -299,7 +299,6 @@ def load_reuse_candidates_overview(
                 "candidate_target_occurrence_ids": list(
                     candidate.candidate_target_occurrence_ids or ()
                 ),
-                "target_occurrence_id": str(candidate.target_occurrence_id or ""),
                 "reference_translation": excerpt_text(candidate.reference_translation),
                 "effective_translation": excerpt_text(candidate.effective_translation),
                 "reference_translation_full": str(candidate.reference_translation or ""),

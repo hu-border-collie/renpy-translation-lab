@@ -33,6 +33,9 @@ _T = TypeVar("_T", bound=type)
 # thread: the import takes ~10s on machines with the optional dependency and a
 # QThread destroyed while still importing aborts the process.
 os.environ.setdefault("RTL_DISABLE_LITELLM_WARMUP", "1")
+# Prevent LiteLLM from making a blocking GitHub HTTP request for its remote
+# model cost map when imported during offline/CI GUI tests.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 # Isolate GUI tests from the developer's translator_config.json (game_root /
 # LiteLLM backend). Same class of leak as the LiteLLM catalog cache below.

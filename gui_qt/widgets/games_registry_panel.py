@@ -33,12 +33,6 @@ from PySide6.QtWidgets import (
 
 from gui_qt.appearance.theme import current_theme_tokens
 
-# Prefer giving the overview table real height inside the settings viewport.
-_REGISTRY_TABLE_MIN_HEIGHT = 280
-_REGISTRY_DETAIL_DEFAULT_HEIGHT = 260
-_REGISTRY_NOTES_MIN_HEIGHT = 112
-_REGISTRY_NOTES_MAX_HEIGHT = 220
-
 from execution.games_registry import (
     PLAY_STATUSES,
     REFRESH_MODE_DEEP,
@@ -115,6 +109,12 @@ from gui_qt.widgets.games_registry_view import (
     row_matches_game_root,
 )
 from gui_qt.user_copy import GAMES_REGISTRY_SOURCE_URL_COPY
+
+# Prefer giving the overview table real height inside the settings viewport.
+_REGISTRY_TABLE_MIN_HEIGHT = 280
+_REGISTRY_DETAIL_DEFAULT_HEIGHT = 260
+_REGISTRY_NOTES_MIN_HEIGHT = 112
+_REGISTRY_NOTES_MAX_HEIGHT = 220
 
 SwitchProjectHandler = Callable[[str], bool]
 DoctorReportProvider = Callable[[], dict | None]

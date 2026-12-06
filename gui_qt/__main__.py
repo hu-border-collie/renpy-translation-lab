@@ -10,7 +10,7 @@ import sys
 
 def main() -> int:
     try:
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication  # noqa: F401
     except ImportError:
         print(
             "尚未安装 PySide6。\n"

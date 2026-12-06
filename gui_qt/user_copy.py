@@ -23,6 +23,11 @@
 """
 from __future__ import annotations
 
+from typing import Any
+
+from foundation import doctor_recommendations as doctor_rec
+from providers.sync_model_backend import MAX_SYNC_TIMEOUT_SECONDS, MIN_SYNC_TIMEOUT_SECONDS
+
 APP_BRAND_COPY = {
     "name": "Ren'Py Translation Lab",
     "window_title": "Ren'Py Translation Lab - 图形工作台",
@@ -126,11 +131,6 @@ BOOTSTRAP_FAILURE_COPY = {
     'retryable_false': '自动重试策略：不适用（不代表再次预建必然失败）',
     'diagnostic_persistence_failed': '失败诊断未能写入索引目录；请保留本次运行日志。',
 }
-
-from typing import Any
-
-from foundation import doctor_recommendations as doctor_rec
-from providers.sync_model_backend import MAX_SYNC_TIMEOUT_SECONDS, MIN_SYNC_TIMEOUT_SECONDS
 
 SAFETY_LEVEL_LABELS = {
     "safe": "可写回",
