@@ -13,7 +13,6 @@ from gui_qt.user_copy import (
     WRITEBACK_INFO_BAR_COPY,
     format_manifest_path_fact,
     format_quality_gate_fact,
-    quality_gate_label,
     safety_level_label,
 )
 

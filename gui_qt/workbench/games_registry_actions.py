@@ -12,7 +12,6 @@ from execution.games_registry import (
     REFRESH_MODE_DEEP,
     REFRESH_MODE_LITE,
     CancelCheck,
-    WorkspaceSetupOptions,
     WorkspaceSetupPlan,
     WorkspaceSetupResult,
     apply_workspace_setup,

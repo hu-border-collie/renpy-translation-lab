@@ -89,15 +89,6 @@ QListWidget#shell_nav::item {
     border: none;
 }
 
-QLabel#sidebar_section_label {
-    background-color: transparent;
-    color: ${fg_muted};
-    font-size: 11px;
-    font-weight: 600;
-    padding: 10px 8px 4px 8px;
-}
-
-
 QFrame#page_header {
     background-color: ${bg_surface};
     border: none;
@@ -235,16 +226,6 @@ QStatusBar#app_status_bar {
     min-height: 28px;
 }
 
-/* Header style */
-#header_label {
-    font-size: 18px;
-    font-weight: 600;
-    color: ${fg_primary};
-    background: transparent;
-    padding-bottom: 4px;
-}
-
-#subtitle_label,
 #config_hint_label,
 #doctor_details_label,
 #work_mode_hint_label,
@@ -377,9 +358,6 @@ QTabWidget#main_tabs::pane {
 }
 
 QWidget#config_tab,
-QScrollArea#config_scroll,
-QWidget#config_scroll_viewport,
-QWidget#config_scroll_content,
 QWidget#settings_right_panel,
 QStackedWidget#settings_stack,
 QFrame#settings_action_bar,
@@ -443,14 +421,12 @@ QListWidget#workbench_nav {
     border: none;
 }
 
-QLabel#workbench_page_title,
 QLabel#task_status_title,
 QLabel#revision_corpus_result_title,
 QLabel#action_group_label,
 QLabel#task_control_section_title,
 QLabel#translation_target_title,
-QLabel#diagnostics_section_label,
-QLabel#workflow_section_label {
+QLabel#diagnostics_section_label {
     color: ${fg_primary};
     font-size: 14px;
     font-weight: 600;
@@ -700,8 +676,7 @@ QTabWidget#diagnostics_inner_tabs QTabBar::tab:hover:!selected {
 QLabel#diagnostics_status_label,
 QLabel#doctor_status_label,
 QLabel#workflow_status_label,
-QLabel#writeback_status_label,
-QLabel#bootstrap_status_label {
+QLabel#writeback_status_label {
     font-size: 12px;
     font-weight: 600;
     padding: 4px 12px;
@@ -715,8 +690,7 @@ QLabel#doctor_status_label[status="ready"],
 QLabel#workflow_status_label[status="ready"],
 QLabel#workflow_status_label[status="done"],
 QLabel#writeback_status_label[status="safe"],
-QLabel#writeback_status_label[status="applied"],
-QLabel#bootstrap_status_label[status="ready"] {
+QLabel#writeback_status_label[status="applied"] {
     color: ${badge_success_fg};
     background-color: ${badge_success_bg};
     border: 1px solid ${badge_success_border};
@@ -726,8 +700,7 @@ QLabel#bootstrap_status_label[status="ready"] {
 QLabel#diagnostics_status_label[status="idle"],
 QLabel#doctor_status_label[status="idle"],
 QLabel#workflow_status_label[status="idle"],
-QLabel#writeback_status_label[status="idle"],
-QLabel#bootstrap_status_label[status="idle"] {
+QLabel#writeback_status_label[status="idle"] {
     color: ${badge_neutral_fg};
     background-color: ${badge_neutral_bg};
     border: 1px solid ${badge_neutral_border};
@@ -737,8 +710,7 @@ QLabel#bootstrap_status_label[status="idle"] {
 QLabel#diagnostics_status_label[status="running"],
 QLabel#doctor_status_label[status="running"],
 QLabel#workflow_status_label[status="running"],
-QLabel#writeback_status_label[status="running"],
-QLabel#bootstrap_status_label[status="running"] {
+QLabel#writeback_status_label[status="running"] {
     color: ${badge_info_fg};
     background-color: ${badge_info_bg};
     border: 1px solid ${badge_info_border};
@@ -752,9 +724,7 @@ QLabel#workflow_status_label[status="warning"],
 QLabel#workflow_status_label[status="waiting"],
 QLabel#workflow_status_label[status="stale"],
 QLabel#writeback_status_label[status="warn"],
-QLabel#writeback_status_label[status="stale"],
-QLabel#bootstrap_status_label[status="warning"],
-QLabel#bootstrap_status_label[status="stale"] {
+QLabel#writeback_status_label[status="stale"] {
     color: ${badge_warning_fg};
     background-color: ${badge_warning_bg};
     border: 1px solid ${badge_warning_border};
@@ -765,8 +735,7 @@ QLabel#doctor_status_label[status="blocked"],
 QLabel#workflow_status_label[status="failed"],
 QLabel#writeback_status_label[status="block"],
 QLabel#writeback_status_label[status="failed"],
-QLabel#writeback_status_label[status="unknown"],
-QLabel#bootstrap_status_label[status="failed"] {
+QLabel#writeback_status_label[status="unknown"] {
     color: ${badge_danger_fg};
     background-color: ${badge_danger_bg};
     border: 1px solid ${badge_danger_border};
@@ -942,7 +911,6 @@ QTabWidget#workbench_status_tabs QTabBar::tab:hover:!selected {
 
 
 /* Unified flat card containers (8px radius, 1px solid border). */
-#project_frame,
 #mode_frame,
 #action_frame,
 QFrame#task_control_section,
@@ -1413,8 +1381,7 @@ QTextEdit#log_view {
 
 QLabel#doctor_facts_label,
 QLabel#workflow_facts_label,
-QLabel#writeback_facts_label,
-QLabel#bootstrap_facts_label {
+QLabel#writeback_facts_label {
     color: ${fg_mono};
     font-size: 13px;
 }
@@ -1693,23 +1660,6 @@ QTableWidget#keyword_merge_table QHeaderView::section:disabled,
 QTableWidget#custom_provider_table QHeaderView::section:disabled {
     background-color: ${bg_disabled};
     color: ${fg_disabled};
-}
-
-QFrame#workflow_separator {
-    color: ${color_separator};
-    margin-top: 6px;
-    margin-bottom: 6px;
-}
-
-QTextEdit#bootstrap_findings_view,
-QTextEdit#writeback_findings_view,
-QTextEdit#doctor_findings_view {
-    background-color: ${bg_findings};
-    border: 1px solid ${border_findings};
-    border-radius: 4px;
-    color: ${fg_findings};
-    font-size: 13px;
-    padding: 10px;
 }
 
 /* Solid Emerald Green for writeback apply button */

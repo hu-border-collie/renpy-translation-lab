@@ -5,7 +5,7 @@ from pathlib import Path
 
 from execution import batch_resume
 from gui_qt.reports.check_report import WritebackSummary
-from gui_qt.diagnostics_context import existing_retry_manifest_path, manifest_check_safety_level
+from gui_qt.diagnostics_context import manifest_check_safety_level
 from gui_qt.workflows.translation_workflow import TranslationWorkflow, WorkflowStep
 
 _RETRY_STEP_BUTTON_LABELS = {

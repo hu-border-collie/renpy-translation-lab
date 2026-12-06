@@ -22,13 +22,11 @@ from collections.abc import Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
-    QProcess,
-    QProcessEnvironment,
     QSize,
     Qt,
     QTemporaryDir,
@@ -52,7 +50,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractButton,
-    QCompleter,
     QDialog,
     QMainWindow,
     QWidget,
@@ -84,7 +81,6 @@ from PySide6.QtWidgets import (
     QListView,
     QStackedWidget,
     QSpinBox,
-    QDoubleSpinBox,
     QComboBox,
     QRadioButton,
     QButtonGroup,
@@ -320,43 +316,23 @@ from gui_qt.workers.litellm_worker import (
     LiteLLMModuleWarmupWorker,
     LiteLLMProviderCatalogWorker,
     LiteLLMVersionWorker,
-    is_cancelled_message,
 )
-from gui_qt.settings.litellm_catalog_cache import (
-    CatalogSnapshot,
-    LiteLLMCatalogCache,
-    catalog_snapshot_warning,
-)
-from gui_qt.settings.litellm_settings import (
-    provider_credential_status,
-    read_sync_backend_models,
-)
+from gui_qt.settings.litellm_catalog_cache import LiteLLMCatalogCache
+from gui_qt.settings.litellm_settings import read_sync_backend_models
 from gui_qt.dialogs.custom_provider_dialog import CustomLiteLLMProviderDialog
 from providers.gemini_model_catalog import (
-    BUILTIN_GEMINI_EMBEDDING_MODELS,
-    BUILTIN_GEMINI_TRANSLATION_MODELS,
-    merge_model_lists,
     resolve_gemini_embedding_models,
     resolve_gemini_translation_models,
 )
 from providers.litellm_provider_config import (
-    CustomLiteLLMProvider,
-    catalog_source_label,
     credential_provider_candidates,
-    custom_provider_from_mapping,
     custom_provider_registry,
-    installed_litellm_version,
-    litellm_install_probe,
     load_provider_key_store,
-    native_catalog_endpoint,
     provider_display_label,
     resolve_provider_id,
-    sort_provider_ids,
     store_provider_key_store,
-    version_key,
     ProviderCredentialStoreError,
     load_provider_api_key,
-    provider_from_model,
 )
 from foundation.optional_feature import FeatureInstallState, FeatureStatus
 from gui_qt.runtime.optional_feature_install import (
@@ -419,8 +395,6 @@ from .settings.leave_guard import settings_leave_guard_prompt
 from .settings.save_apply import SettingsSaveExtras, apply_collected_settings
 from .settings.page_contract import SettingsPageActions
 from .settings.litellm_page import (
-    LiteLLMPageHost,
-    LiteLLMSettingsPage,
     RETIRED_LITELLM_WARMUP_WORKERS as _RETIRED_LITELLM_WARMUP_WORKERS,
 )
 from .settings.models_page import (
@@ -474,13 +448,10 @@ from .user_copy import (
     APP_BRAND_COPY,
     SHELL_WRITEBACK_STATUS_COPY,
     DURABLE_SYNC_RUN_COPY,
-    DIAGNOSTICS_LOG_COPY,
     SUGARCUBE_BATCH_COPY,
     SUGARCUBE_PROJECT_COPY,
     TRANSLATION_PREFLIGHT_COPY,
     TRANSLATION_TARGET_COPY,
-    LITELLM_CACHE_COPY,
-    LITELLM_CONNECTION_TEST_COPY,
     MODEL_CATALOG_SOURCE_LABELS,
     APP_SHUTDOWN_COPY,
     REVISION_CORPUS_COPY,
@@ -495,8 +466,6 @@ from .user_copy import (
     SUGARCUBE_MACRO_COPY,
     FINAL_REVIEW_RECOVERY_MESSAGE,
     format_final_review_failure_reasons,
-    format_job_fact,
-    format_job_state_fact,
     format_manifest_path_fact,
 )
 from gui_qt.dialogs.final_review_dialog import FinalReviewFindingsDialog
@@ -515,7 +484,6 @@ from gui_qt.workers.context_library_worker import (
 from gui_qt.runtime.operation_identity import (
     context_library_config_digest,
     is_current_identity,
-    litellm_connection_identity,
     revision_corpus_export_identity,
 )
 from gui_qt.reports.revision_corpus_report import RevisionCorpusExportResult
@@ -11861,7 +11829,7 @@ class MainWindow(QMainWindow):
         discard_btn = message.addButton(
             prompt.discard_label, QMessageBox.ButtonRole.DestructiveRole
         )
-        cancel_btn = message.addButton(
+        message.addButton(
             prompt.cancel_label, QMessageBox.ButtonRole.RejectRole
         )
         message.setDefaultButton(save_btn)
