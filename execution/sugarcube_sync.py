@@ -26,10 +26,10 @@ from execution.sync_run_service import (
 from execution.sync_run_store import SyncRunStore
 from quality_review import glossary_matching
 from quality_review import translation_plan as plans
-from quality_review.translation_core import build_response_json_schema
+from quality_review.translation_core import build_response_json_schema, partition_prompt_rows
 
 
-_PROMPT_VERSION = 1
+_PROMPT_VERSION = 2
 _RESPONSE_SCHEMA = build_response_json_schema()
 _RESPONSE_SCHEMA_CHARS = len(plans.canonical_json(_RESPONSE_SCHEMA))
 _BASE_REQUEST_DIGEST = "sugarcube_request_before_project_context_sha256"
@@ -88,6 +88,26 @@ def _input_estimate(instruction, prompt):
     return plans.estimate_context_tokens(instruction, prompt) + _RESPONSE_SCHEMA_CHARS
 
 
+def _request_prompt(payload):
+    """Project ordered scene rows to a provider payload with IDs only on targets."""
+    rows = [{**row, "source_order": index} for index, row in enumerate(payload["texts"])]
+    targets, context = partition_prompt_rows(rows, payload["expected_ids"], output_id_key="occurrence_id")
+    references = [
+        {
+            **{key: value for key, value in ref.items() if key not in {"trigger_id", "texts"}},
+            "texts": [
+                {key: value for key, value in row.items() if key not in {"occurrence_id", "role"}}
+                for row in ref.get("texts", ())
+            ],
+        }
+        for ref in payload["references"]
+    ]
+    return plans.canonical_json({
+        **{key: value for key, value in payload.items() if key not in {"texts", "references"}},
+        "targets": targets, "context": context, "references": references,
+    })
+
+
 def _bounded_payload(payload, expected_ids, instruction, input_limit):
     """Keep target rows, then admit whole context entries by scene relevance."""
     expected = set(expected_ids)
@@ -96,10 +116,10 @@ def _bounded_payload(payload, expected_ids, instruction, input_limit):
     actions = {(row["passage_id"], row["action"]) for row in targets if row["action"] is not None}
     references = payload["references"]
     selected = {**payload, "expected_ids": list(expected_ids), "texts": targets, "references": []}
-    if _input_estimate(instruction, plans.canonical_json(selected)) > input_limit:
+    if _input_estimate(instruction, _request_prompt(selected)) > input_limit:
         return None
     if _input_estimate(
-        instruction, plans.canonical_json({**payload, "expected_ids": list(expected_ids)})
+        instruction, _request_prompt({**payload, "expected_ids": list(expected_ids)})
     ) <= input_limit:
         return {**payload, "expected_ids": list(expected_ids)}
 
@@ -115,7 +135,7 @@ def _bounded_payload(payload, expected_ids, instruction, input_limit):
     entries = [("texts", row) for row in context] + [("references", ref) for ref in references]
     for key, entry in sorted(entries, key=priority):
         selected[key].append(entry)
-        if _input_estimate(instruction, plans.canonical_json(selected)) > input_limit:
+        if _input_estimate(instruction, _request_prompt(selected)) > input_limit:
             selected[key].pop()
     source_order = {row["occurrence_id"]: i for i, row in enumerate(payload["texts"])}
     selected["texts"].sort(key=lambda row: source_order[row["occurrence_id"]])
@@ -159,24 +179,24 @@ def _ordinary_context_by_distance(payload):
     """Order removable rows by distance, starting outside all target passages."""
     rows = payload["texts"]
     expected = set(payload["expected_ids"])
-    targets = [(i, row) for i, row in enumerate(rows) if row["occurrence_id"] in expected]
+    targets = [(i, row) for i, row in enumerate(rows) if row.get("occurrence_id") in expected]
     passages = {row["passage_id"] for _, row in targets}
     actions = {(row["passage_id"], row[key]) for _, row in targets
                for key in ("action", "trigger") if row[key] is not None}
     branches = {(row["passage_id"], arm["group"], arm["arm"])
                 for _, row in targets for arm in row["branches"]}
-    protected = set(expected)
+    protected = {i for i, _ in targets}
     for index, target in targets:
         pid = target["passage_id"]
-        for neighbours in (reversed(rows[:index]), iter(rows[index + 1:])):
-            adjacent = next((row for row in neighbours if row["passage_id"] == pid), None)
+        for neighbours in (range(index - 1, -1, -1), range(index + 1, len(rows))):
+            adjacent = next((i for i in neighbours if rows[i]["passage_id"] == pid), None)
             if adjacent is not None:
-                protected.add(adjacent["occurrence_id"])
+                protected.add(adjacent)
 
     ordinary = []
     for index, row in enumerate(rows):
         pid = row["passage_id"]
-        if (row["occurrence_id"] in protected
+        if (index in protected
                 or any((pid, row[key]) in actions for key in ("action", "trigger"))
                 or any((pid, arm["group"], arm["arm"]) in branches for arm in row["branches"])):
             continue
@@ -186,7 +206,7 @@ def _ordinary_context_by_distance(payload):
             else min(abs(row["offset"] - target["offset"]) for _, target in targets
                      if target["passage_id"] == pid)
         )
-        ordinary.append((cross_passage, distance, index, row["occurrence_id"]))
+        ordinary.append((cross_passage, distance, index))
     return sorted(ordinary, reverse=True)
 
 
@@ -199,6 +219,7 @@ def _fit_priority_context(payload, instruction, input_limit, blocks):
     removable = _ordinary_context_by_distance(payload)
     context, details = {}, {}
     selected = payload
+    evicted_indices = set()
     evicted = 0
     for name, (entries, budget) in blocks.items():
         admitted, over_budget, over_input = [], [], []
@@ -214,18 +235,21 @@ def _fit_priority_context(payload, instruction, input_limit, blocks):
                 over_budget.append(entry)
                 continue
             trial = {**selected, "project_context": trial_context}
-            removed_ids = set()
-            for _, _, _, item in removable[evicted:]:
-                if _input_estimate(instruction, plans.canonical_json(trial)) <= input_limit:
+            removed_indices = set()
+            for _, _, index in removable[evicted:]:
+                if _input_estimate(instruction, _request_prompt(trial)) <= input_limit:
                     break
-                removed_ids.add(item)
-                trial["texts"] = [row for row in selected["texts"]
-                                  if row["occurrence_id"] not in removed_ids]
-            if _input_estimate(instruction, plans.canonical_json(trial)) > input_limit:
+                removed_indices.add(index)
+                trial["texts"] = [
+                    row for i, row in enumerate(payload["texts"])
+                    if i not in removed_indices and i not in evicted_indices
+                ]
+            if _input_estimate(instruction, _request_prompt(trial)) > input_limit:
                 over_input.append(entry)
                 continue
             selected, context, admitted, used = trial, trial_context, trial_block, cost
-            evicted += len(removed_ids)
+            evicted_indices.update(removed_indices)
+            evicted += len(removed_indices)
         cross = sum(row[0] for row in removable[before_eviction:evicted])
         details[name] = _BlockFit(
             len(admitted), used, over_budget, over_input, cross, evicted - before_eviction - cross,
@@ -270,7 +294,7 @@ def macro_setting_preflight(plan, budget, file_status):
 
 def _target_texts(payload):
     wanted = set(payload["expected_ids"])
-    return [row for row in payload["texts"] if row["occurrence_id"] in wanted]
+    return [row for row in payload["texts"] if row.get("occurrence_id") in wanted]
 
 
 def _fit_project_context(payload, instruction, input_limit, glossary, glossary_budget, macro):
@@ -332,7 +356,7 @@ def _derive_request(
     baseline_texts=None,
     macro=None,
 ) -> dict[str, Any]:
-    """Narrow the frozen return set while retaining every scene row and reference."""
+    """Project a new child from frozen context without exposing demoted target IDs."""
     request = plans.TranslationRequest.from_dict(parent)
     payload = json.loads(request.user_prompt)
     selected = set(expected_ids)
@@ -340,6 +364,10 @@ def _derive_request(
         item for item in request.expected_ids if item in selected
     ]:
         raise ValueError("sugarcube.sync.invalid_retry_scope")
+    if "targets" in payload:
+        payload["texts"] = sorted(
+            [*payload.pop("targets"), *payload.pop("context")], key=lambda row: row["source_order"],
+        )
     payload["expected_ids"] = list(expected_ids)
     if "project_context" in payload and glossary is None and macro is None:
         # Retries can only use entries present in the immutable parent prompt.
@@ -365,7 +393,7 @@ def _derive_request(
         payload, _ = _fit_project_context(
             payload, request.system_instruction, input_limit, glossary, glossary_budget, macro or _MacroSetting("", 0),
         )
-    prompt = plans.canonical_json(payload)
+    prompt = _request_prompt(payload)
     return _fingerprint(replace(
         request,
         request_id=request.request_id + suffix,
@@ -451,10 +479,12 @@ class SugarCubeSync:
             raise ValueError("sugarcube.sync.no_targets")
         instruction = (
             f"Translate the SugarCube text into {self.project.target_language}. Return a JSON "
-            "object with a translations array, one id and translation for each expected_ids "
-            "entry. All other rows and references are read-only. Use the branch paths, "
-            "trigger labels and literal assignments to keep each choice consistent with its own "
-            "outcome. Preserve every placeholder and its exact spelling. Do not add markup."
+            "object with a translations array, one id and translation for each row in targets. "
+            "Copy its occurrence_id into id; the IDs must match expected_ids. Use context and "
+            "references as read-only guidance. Translate a choice label using its own text; use "
+            "destination prose only to understand the choice. Use branch paths, trigger labels "
+            "and literal assignments to keep choices consistent with their outcomes. "
+            "Preserve every placeholder and its exact spelling. Do not add markup."
         )
         policy = {
             "prompt_version": _PROMPT_VERSION,
@@ -478,8 +508,6 @@ class SugarCubeSync:
             payload = scene.to_dict()
             for key in ("request_id", "retry_of", "context_omitted"):
                 payload.pop(key)
-            # The ID list alone determines which rows can be returned. This lets
-            # a durable child change its targets without altering frozen rows.
             for row in payload["texts"]:
                 row.pop("role")
             for selected, output_estimate in _fit_request(
@@ -489,7 +517,7 @@ class SugarCubeSync:
                 units = [self.occurrences[item].unit for item in expected]
                 chunk_index = len(chunks) + 1
                 chunk_id = plans.build_chunk_id(doc.file_rel_path, chunk_index)
-                prompt = plans.canonical_json(selected)
+                prompt = _request_prompt(selected)
                 input_estimate = _input_estimate(instruction, prompt)
                 request = _fingerprint(plans.TranslationRequest(
                     plans.build_request_id(plan_id, chunk_id, expected), plan_id, chunk_id,
@@ -511,7 +539,7 @@ class SugarCubeSync:
                 if selected is not baseline:
                     if selected["texts"] != baseline["texts"]:
                         baseline_texts[request.request_id] = baseline["texts"]
-                    prompt = plans.canonical_json(selected)
+                    prompt = _request_prompt(selected)
                     input_estimate = _input_estimate(instruction, prompt)
                     hits = selected.get("project_context", {}).get("glossary", [])
                     glossary_metadata = {}
@@ -574,7 +602,7 @@ class SugarCubeSync:
         plans.validate_plan_fingerprint(plan)
         if (
             plan["execution_strategy"] != plans.STRATEGY_SYNC
-            or plan["context_policy"].get("prompt_version") != _PROMPT_VERSION
+            or plan["context_policy"].get("prompt_version") not in (1, _PROMPT_VERSION)
         ):
             raise ValueError("sugarcube.sync.incompatible_plan")
         if not self.matches_source_identity(plan["source_identity"], allow_output_change=allow_output_change):

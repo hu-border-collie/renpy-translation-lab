@@ -34,6 +34,7 @@ REASON_LABELS = {
     translation_quality.REASON_ASCII_ELLIPSIS: "ASCII 省略号",
     translation_quality.REASON_GLOSSARY_TERM_NOT_APPLIED: "glossary 译法未满足",
     translation_quality.REASON_SPEAKER_LABEL_UNTRANSLATED: "说话人标签未翻译",
+    translation_quality.REASON_CHOICE_LABEL_PARAGRAPH: "短选项疑似填入段落正文",
     translation_quality.REASON_INTERJECTION_UNTRANSLATED: "短感叹词/拟声词未翻译",
     translation_quality.REASON_KNOWN_GARBLED_PHRASE: "已知错乱词",
     translation_quality.REASON_UNMATCHED_QUALITY_SUBJECT: "质量采集无法匹配",

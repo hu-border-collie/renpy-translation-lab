@@ -238,6 +238,7 @@ QUALITY_POLICY_SETTING_COPY = (
     "language_allowed_latin_tokens 仅豁免英文残留、英文后缀和说话人标签；"
     "typography_exempt_latin_tokens 仅豁免中英文间距；"
     "旧 allowed_latin_tokens 仍同时豁免两类规则。"
+    "choice_label_paragraph 检查 SugarCube 短选项是否疑似填入段落正文。"
     "garbled_phrases 是错乱词黑名单；修改后需重新运行 check。"
 )
 QUALITY_REPORT_EXPORT_LABEL = "导出 HTML 报告"

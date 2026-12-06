@@ -133,6 +133,9 @@ def _evaluate(store, snapshot, *, quality_policy, glossary_file):
             "line": row.occurrence.unit.line,
             "source": row.occurrence.unit.text,
             "translation": row.translated_text,
+            "unit_role": "choice_label"
+            if row.occurrence.locator.locator["kind"] in {"wiki_label", "wiki_bare", "macro_label"}
+            else "body",
             "source_placeholder_spans": quality_placeholder_spans(row.occurrence.unit.text),
             "translation_placeholder_spans": quality_placeholder_spans(row.translated_text),
         }

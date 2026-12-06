@@ -206,7 +206,7 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 如果 `<<link>>` 内的 `<<replace>>` 使用单个静态 `#id`，其内容仅为一次对已知 passage 的字面 `<<include>>`，适配器可以保留无法定位的替换块，并继续提取周围的静态正文和选项。覆盖报告仍列出保留的替换块。动态选择器、复杂载荷及运行时拼接的文案仍需复核。采用这些提取规则后，先重新生成并审阅覆盖清单，再创建新运行。
 
-新建运行默认按原始 HTML 的文件顺序切块（`sugarcube.request_grouping` 为 `file_order`），一个请求可以包含多个 passage。将该设置改为 `scene` 可使用场景分组。两种方式都会保留原文的条件分支、选项触发关系和有预算上限的只读参考。已有运行在续跑时使用它保存的请求。
+新建运行默认按原始 HTML 的文件顺序切块（`sugarcube.request_grouping` 为 `file_order`），一个请求可以包含多个 passage。将该设置改为 `scene` 可使用场景分组。两种方式都会保留原文的条件分支、选项触发关系和有预算上限的只读参考。新请求将待译条目放在 `targets`，对应的 `occurrence_id` 是允许回传的目标。邻接文字和跳转预览放在只读区。已有运行续跑时使用保存的请求，缩小目标的子请求会将不再待译的原目标保留为只读参考。
 
 请使用资源已内嵌的单文件导出。检查会拦截搬移后会失效的静态 HTML 和 CSS 相对资源路径，例如 `href="theme.css"`。运行前可以用 `doctor` 查看拦截原因。模型配置的 `context_budget_tokens` 限制每个请求的输入估算，请求还要在模型总窗口内留出输出空间。单条文本仍超限时，启动会在调用模型前报错。
 
@@ -249,7 +249,9 @@ python gemini_translate_batch.py sugarcube-batch-verify <NEW_DIR>/manifest.json
 
 预检和封包都可加 `--profile <GEMINI_PROFILE_ID>`，省略时沿用项目 Batch 路由。分包命令使用 SugarCube 项目及其显式清单；`check` 和 `apply` 也接受该项目的耐久 Sync 运行。GUI 在「翻译」页的 Gemini Batch 模式及「诊断与运行日志」提供同一组操作。
 
-`sugarcube.batch_max_requests` 和 `sugarcube.batch_max_enqueued_tokens` 默认分别为 600 和 10,000,000。预检按冻结输入估算每 2.4 个序列化字符为 1 个排队 token，实际以项目配额为准。费用区间用输入估算和冻结输出上限计算。分包沿用冻结请求顺序，保留原提示词、schema 和生成限制。构包需要已确认的覆盖审阅，清单记录源、范围、上下文指纹和分包摘要。源 HTML 或审阅范围改变后重新构包。
+`sugarcube.batch_max_requests` 和 `sugarcube.batch_max_enqueued_tokens` 默认分别为 600 和 10,000,000。预检按冻结输入估算每 2.4 个序列化字符为 1 个排队 token，实际以项目配额为准。费用区间用输入估算和冻结输出上限计算。分包沿用冻结请求顺序，保留原提示词、schema 和生成限制。旧包继续使用原提示词、请求键和目标集合验证与导入。构包需要已确认的覆盖审阅，清单记录源、范围、上下文指纹和分包摘要。源 HTML 或审阅范围改变后重新构包。
+
+短按钮的译文同时出现显著扩张和段落句式时，`check` 会报告 `quality.choice.label_paragraph`。CLI 与工作台显示同一报警。默认允许审阅后写回，可把 `batch.quality_gate.rules.choice_label_paragraph` 设为 `blocker` 阻断正式导出。
 
 使用同一父清单逐包操作，编号从 1 开始。每个父任务允许一个活动分包。上包进入终态后可提交下一包。远端操作使用冻结 Gemini 配置的凭据，接续时应保留原上传凭据和包目录。
 

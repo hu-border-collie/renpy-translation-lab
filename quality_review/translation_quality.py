@@ -80,6 +80,7 @@ REASON_HALFWIDTH_PUNCTUATION = 'quality.typography.halfwidth_punctuation'
 REASON_ASCII_ELLIPSIS = 'quality.typography.ascii_ellipsis'
 REASON_GLOSSARY_TERM_NOT_APPLIED = 'quality.glossary.term_not_applied'
 REASON_SPEAKER_LABEL_UNTRANSLATED = 'quality.speaker.label_untranslated'
+REASON_CHOICE_LABEL_PARAGRAPH = 'quality.choice.label_paragraph'
 REASON_INTERJECTION_UNTRANSLATED = 'quality.completeness.interjection_untranslated'
 REASON_KNOWN_GARBLED_PHRASE = 'quality.garbled.known_bad_phrase'
 # Collection diagnostic emitted by check when a validated writeback action
@@ -125,6 +126,7 @@ ALL_REASON_CODES: tuple[str, ...] = (
     REASON_ASCII_ELLIPSIS,
     REASON_GLOSSARY_TERM_NOT_APPLIED,
     REASON_SPEAKER_LABEL_UNTRANSLATED,
+    REASON_CHOICE_LABEL_PARAGRAPH,
     REASON_INTERJECTION_UNTRANSLATED,
     REASON_KNOWN_GARBLED_PHRASE,
 )
@@ -139,6 +141,7 @@ RULE_KEYS: dict[str, str] = {
     'ascii_ellipsis': REASON_ASCII_ELLIPSIS,
     'glossary_term_not_applied': REASON_GLOSSARY_TERM_NOT_APPLIED,
     'speaker_label_untranslated': REASON_SPEAKER_LABEL_UNTRANSLATED,
+    'choice_label_paragraph': REASON_CHOICE_LABEL_PARAGRAPH,
     'interjection_untranslated': REASON_INTERJECTION_UNTRANSLATED,
     'known_garbled_phrase': REASON_KNOWN_GARBLED_PHRASE,
 }
@@ -378,10 +381,14 @@ def policy_digest(policy: Mapping[str, Any] | None) -> str:
         if policy is not None and any(key in policy for key in scoped_keys)
         else dict(policy or normalize_policy(None))
     )
+    rules = source.get('rules')
+    if isinstance(rules, Mapping) and rules.get('choice_label_paragraph') == DISPOSITION_WARNING:
+        # The implicit warning adds no change to a legacy policy's digest.
+        rules = {key: value for key, value in rules.items() if key != 'choice_label_paragraph'}
     payload = {
         'schema_version': source.get('schema_version'),
         'enabled': source.get('enabled'),
-        'rules': source.get('rules'),
+        'rules': rules,
         'allowed_latin_tokens': source.get('allowed_latin_tokens'),
         'garbled_phrases': source.get('garbled_phrases'),
     }
@@ -919,6 +926,23 @@ def check_interjection_untranslated(subject: Mapping[str, Any]) -> list[dict[str
     return []
 
 
+def check_choice_label_paragraph(subject: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Admit a finding only for short choices with a sentence-shaped expansion."""
+    if subject.get('unit_role') != 'choice_label':
+        return []
+    source = visible_text_without_placeholders(subject, 'source')
+    target = visible_text_without_placeholders(subject, 'translation').strip()
+    source_chars = sum(not char.isspace() for char in source)
+    target_chars = sum(not char.isspace() for char in target)
+    if not 0 < source_chars <= 40 or target_chars < 40 or 2 * target_chars < 5 * source_chars:
+        return []
+    sentence_ends = re.findall(r'[。！？!?]+|(?<!\d)\.(?=\s|$)', target)
+    clause = re.search(r'[，,；;].+[。！？!?.][”’"\']?$', target)
+    if len(sentence_ends) >= 2 or clause:
+        return [{'source_chars': source_chars, 'translation_chars': target_chars}]
+    return []
+
+
 def check_known_garbled_phrase(
     subject: Mapping[str, Any],
     policy: Mapping[str, Any],
@@ -952,6 +976,7 @@ RULE_CHECKERS = {
     REASON_SPEAKER_LABEL_UNTRANSLATED: (
         lambda subject, policy, glossary_map: check_speaker_label_untranslated(subject, policy)
     ),
+    REASON_CHOICE_LABEL_PARAGRAPH: lambda subject, policy, glossary_map: check_choice_label_paragraph(subject),
     REASON_INTERJECTION_UNTRANSLATED: (
         lambda subject, policy, glossary_map: check_interjection_untranslated(subject)
     ),
@@ -970,6 +995,7 @@ SUGGESTIONS: dict[str, str] = {
     REASON_ASCII_ELLIPSIS: 'Use the project Chinese ellipsis instead of ASCII dots.',
     REASON_GLOSSARY_TERM_NOT_APPLIED: 'Apply the glossary target translation.',
     REASON_SPEAKER_LABEL_UNTRANSLATED: 'Translate or localize the speaker label.',
+    REASON_CHOICE_LABEL_PARAGRAPH: 'Check whether destination prose was used as the choice label.',
     REASON_INTERJECTION_UNTRANSLATED: 'Translate the short interjection or onomatopoeia.',
     REASON_KNOWN_GARBLED_PHRASE: 'Repair or retranslate the known garbled phrase.',
 }
