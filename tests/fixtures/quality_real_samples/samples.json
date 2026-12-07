@@ -323,6 +323,32 @@
       }
     },
     {
+      "rule_id": "choice_label_paragraph",
+      "reason_code": "quality.choice.label_paragraph",
+      "positive": {
+        "name": "destination paragraph pasted into a short choice",
+        "subject": {
+          "item_id": "choice-label/positive",
+          "file_rel_path": "story.html",
+          "line_number": 9,
+          "unit_role": "choice_label",
+          "source": "Inspect the log",
+          "translation": "工作台旁的提灯照亮了装满零件的木箱，两名工匠放下手里的工具，把桌面上刚绘好的图纸推到门口以便大家一起核对。"
+        }
+      },
+      "negative": {
+        "name": "long descriptive expansion without paragraph structure",
+        "subject": {
+          "item_id": "choice-label/negative",
+          "file_rel_path": "story.html",
+          "line_number": 10,
+          "unit_role": "choice_label",
+          "source": "View cargo status",
+          "translation": "查看今晚所有货运泊位的待办工作清单以及主站仓库和各个中转仓库的同步进度与待交接事项"
+        }
+      }
+    },
+    {
       "rule_id": "interjection_untranslated",
       "reason_code": "quality.completeness.interjection_untranslated",
       "positive": {

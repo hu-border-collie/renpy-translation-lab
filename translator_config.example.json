@@ -239,6 +239,7 @@
         "ascii_ellipsis": "warning",
         "glossary_term_not_applied": "warning",
         "speaker_label_untranslated": "warning",
+        "choice_label_paragraph": "warning",
         "interjection_untranslated": "warning",
         "known_garbled_phrase": "warning"
       },

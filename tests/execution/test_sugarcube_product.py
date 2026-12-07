@@ -553,6 +553,35 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertTrue(built['ok'], built)
         return package
 
+    def test_frozen_v1_batch_still_verifies_and_imports_without_rewriting_requests(self):
+        from quality_review.translation_plan import canonical_json
+
+        with (
+            mock.patch('execution.sugarcube_sync._PROMPT_VERSION', 1),
+            mock.patch('execution.sugarcube_sync._request_prompt', side_effect=canonical_json),
+        ):
+            package = self.build_fake_batch(max_requests=10)
+        target = str(package / 'manifest.json')
+        part_file = package / 'part-0001.jsonl'
+        original_requests = part_file.read_bytes()
+        first_row = json.loads(original_requests.splitlines()[0])
+        legacy_prompt = json.loads(first_row['request']['contents'][0]['parts'][0]['text'])
+        self.assertIn('texts', legacy_prompt)
+        self.assertNotIn('targets', legacy_prompt)
+        _, verified = self.cli('sugarcube-batch-verify', target)
+        self.assertEqual(verified['status'], 'verified', verified)
+        remote = FakeGeminiBatch()
+        with mock.patch.object(batch, 'create_batch_client', return_value=remote):
+            _, sent = self.cli('submit', target, '--part', '1')
+            remote.complete(sent['result']['parts'][0]['job_name'])
+            _, imported = self.cli('download', target, '--part', '1')
+            self.assertEqual(imported['status'], 'complete', imported)
+        preview = self.check(target)
+        self.assertEqual(self.cli('apply', target)[1]['status'], 'applied')
+        self.assertEqual(self.output.read_bytes(), preview.read_bytes())
+        self.assertEqual(part_file.read_bytes(), original_requests)
+        self.model.assert_not_called()
+
     def test_batch_receipt_loss_and_checked_parent_output(self):
         package = self.build_fake_batch()
         target = str(package / 'manifest.json')
@@ -743,7 +772,7 @@ class SugarCubeProductTests(unittest.TestCase):
         failed_prompt = json.loads(next(row for row in rows if row['key'] == failed['key'])
                                    ['request']['contents'][0]['parts'][0]['text'])
         sync_tail = failed['expected_ids'][0]
-        source = next(row['text'] for row in failed_prompt['texts'] if row['occurrence_id'] == sync_tail)
+        source = next(row['text'] for row in failed_prompt['targets'] if row['occurrence_id'] == sync_tail)
         term = re.search(r'[A-Za-z]{3,}', source).group()
         remote = FakeGeminiBatch()
 
@@ -913,10 +942,9 @@ class SugarCubeProductTests(unittest.TestCase):
     @staticmethod
     def respond(payload, *_args, **_kwargs):
         prompt = json.loads(payload['contents'])
-        wanted = set(prompt['expected_ids'])
         return {'parsed': {'translations': [
             {'id': row['occurrence_id'], 'translation': '译文 ' + row['text']}
-            for row in prompt['texts'] if row['occurrence_id'] in wanted
+            for row in prompt['targets']
         ]}}
 
     def completed(self):
@@ -1115,7 +1143,7 @@ class SugarCubeProductTests(unittest.TestCase):
 
         run = self.completed()
         payload = json.loads(self.model.call_args.args[0]['contents'])
-        targets = [row for row in payload['texts'] if row['occurrence_id'] in payload['expected_ids']]
+        targets = payload['targets']
         (sentence,) = [row for row in targets if row['text'].startswith('Keep ')]
         self.assertEqual(sentence['text'], 'Keep {{sc:1:open}}both{{sc:2:close}} gates closed.')
         self.assertEqual(sentence['placeholders'], ['{{sc:1:open}}', '{{sc:2:close}}'])
@@ -1145,8 +1173,7 @@ class SugarCubeProductTests(unittest.TestCase):
         target_texts = set()
         for call in self.model.call_args_list:
             payload = json.loads(call.args[0]['contents'])
-            expected_ids = set(payload['expected_ids'])
-            target_texts.update(row['text'] for row in payload['texts'] if row['occurrence_id'] in expected_ids)
+            target_texts.update(row['text'] for row in payload['targets'])
         self.assertTrue({'Go back!', 'View log', 'Leave', '"Status" mode'} <= target_texts)
         self.assertNotIn('$Destination', target_texts)
 
@@ -1531,7 +1558,9 @@ class SugarCubeProductTests(unittest.TestCase):
         self.model.assert_called_once()
         prompt = json.loads(self.model.call_args.args[0]['contents'])
         self.assertEqual(len(prompt['expected_ids']), 1)
-        self.assertGreater(len(prompt['texts']), 1)
+        self.assertEqual(len(prompt['targets']), 1)
+        self.assertTrue(prompt['context'])
+        self.assertTrue(all('occurrence_id' not in row for row in prompt['context']))
         self.assertEqual(prompt['project_context']['glossary'], [
             {'source': 'earned', 'target': '获得', 'kind': 'normalize'},
         ])
@@ -1577,6 +1606,42 @@ class SugarCubeProductTests(unittest.TestCase):
         for key in ('estimated_units', 'cross_passage_rows_evicted', 'same_passage_rows_evicted'):
             self.assertEqual(result['priority_context'][key], result['glossary'][key] + result['macro_setting'][key])
         self.model.assert_not_called()
+
+    def test_choice_label_paragraph_warns_or_blocks_without_flagging_legitimate_expansion(self):
+        from quality_review.translation_quality import REASON_CHOICE_LABEL_PARAGRAPH
+
+        self.source.write_bytes(self.original.replace(
+            b'The ferry is ready to leave.', b'The ferry is ready to leave.\n[[Inspect the log-&gt;Trip Record]]', 1,
+        ).replace(b'Ignore the ramp', b'View cargo status', 1))
+        paragraph = '工作台旁的提灯照亮了装满零件的木箱，两名工匠放下手里的工具，把桌面上刚绘好的图纸推到门口以便大家一起核对。'
+        expanded_label = '查看今晚所有货运泊位的待办工作清单以及主站仓库和各个中转仓库的同步进度与待交接事项'
+        self.assertGreater(len(expanded_label), 40)
+        replacements = {
+            'Inspect the log': paragraph, 'View cargo status': expanded_label, 'The log is updated.': paragraph,
+        }
+
+        def respond(payload, *_args, **_kwargs):
+            targets = json.loads(payload['contents'])['targets']
+            return {'parsed': {'translations': [
+                {'id': row['occurrence_id'], 'translation': replacements.get(row['text'], '译文 ' + row['text'])}
+                for row in targets
+            ]}}
+
+        self.model.side_effect = respond
+        run = self.completed()
+        _, checked = self.cli('check', run)
+        self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'allow', checked)
+        findings = Path(checked['artifacts']['quality_findings']).read_text(encoding='utf-8').splitlines()
+        reasons = [finding for raw in findings if (finding := json.loads(raw))['reason_code'] == REASON_CHOICE_LABEL_PARAGRAPH]
+        self.assertEqual([(item['source'], item['disposition']) for item in reasons], [('Inspect the log', 'warning')])
+
+        self.config['batch'] = {'quality_gate': {'rules': {'choice_label_paragraph': 'blocker'}}}
+        self.save_config()
+        _, blocked = self.cli('check', run)
+        self.assertEqual(blocked['result']['check']['writeback_gate']['decision'], 'deny', blocked)
+        self.assertEqual(blocked['result']['check']['quality_gate']['blocker_count'], 1)
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        self.assertFalse(self.output.exists())
 
     def test_configured_quality_blockers_prevent_apply(self):
         self.config['batch'] = {'quality_gate': {'rules': {'ascii_ellipsis': 'blocker'}}}

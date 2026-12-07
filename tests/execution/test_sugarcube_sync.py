@@ -8,10 +8,11 @@ import unittest
 from unittest import mock
 
 from engine_adapters import InventoryPolicy, ProjectDiscoveryRequest, SugarCubeAdapter
+from engine_adapters.sugarcube_requests import SugarCubeRequestBudget
 from execution.durable_sync_executor import ProviderFailure
 from execution.sugarcube_sync import (
-    SugarCubeSync, _MacroSetting, _fit_project_context, _input_estimate, glossary_preflight,
-    macro_setting_preflight,
+    SugarCubeSync, _MacroSetting, _fit_project_context, _input_estimate, _request_prompt,
+    glossary_preflight, macro_setting_preflight,
 )
 from execution.sync_run_contracts import ErrorCategory, ErrorCode, RunStatus, SyncRunError
 from execution.sync_run_store import SyncRunStore
@@ -48,9 +49,7 @@ class SugarCubeSyncTests(unittest.TestCase):
     @staticmethod
     def target_rows(request):
         payload = json.loads(request["user_prompt"])
-        return [
-            row for row in payload["texts"] if row["occurrence_id"] in request["expected_ids"]
-        ]
+        return payload["targets"]
 
     def response(self, request, replace_translations=None):
         overrides = replace_translations or {}
@@ -105,6 +104,64 @@ class SugarCubeSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_token_budget"):
             self.plan(sync, context=2_000, output=2_000)
 
+    def test_model_payload_contains_only_explicit_target_ids(self):
+        from execution.sugarcube_batch_offline import make_row
+
+        sync = self.fixture("scene_hub.html")
+        for grouping in ("scene", "file_order"):
+            with self.subTest(grouping=grouping):
+                build = self.plan(sync, request_grouping=grouping, scene_budget=SugarCubeRequestBudget(max_items=3))
+                context_rows, linked_rows = [], []
+                for request in build.requests:
+                    wire = json.loads(make_row(request).encoded)
+                    prompt = json.loads(wire["request"]["contents"][0]["parts"][0]["text"])
+                    self.assertNotIn("texts", prompt)
+                    self.assertEqual([row["occurrence_id"] for row in prompt["targets"]], request.expected_ids)
+                    self.assertEqual(prompt["expected_ids"], request.expected_ids)
+                    context_rows.extend(prompt["context"])
+                    for reference in prompt["references"]:
+                        self.assertNotIn("trigger_id", reference)
+                        linked_rows.extend(reference["texts"])
+                for row in [*context_rows, *linked_rows]:
+                    self.assertNotIn("occurrence_id", row)
+                    self.assertNotIn("id", row)
+                self.assertTrue(any(row["text"] for row in context_rows))
+                self.assertTrue(any(row["text"] for row in linked_rows))
+
+    def test_batch_rejects_echoed_read_only_id_and_duplicate_targets(self):
+        from execution.sugarcube_batch_remote import validate_part_results
+
+        sync = self.fixture("scene_hub.html")
+        for request in self.plan(sync).requests:
+            prompt = json.loads(request.user_prompt)
+            if prompt["context"]:
+                break
+        else:
+            self.fail("Expected ordinary context in the fixture")
+        read_only = prompt["context"][0]
+        old_id = next(item for item, row in sync.occurrences.items() if row.unit.text == read_only["text"])
+        self.assertNotIn(old_id, request.expected_ids)
+        self.assertNotIn(old_id, request.user_prompt)
+
+        expected = request.expected_ids
+        good = [{"id": item, "translation": "译 " + sync.occurrences[item].unit.text} for item in expected]
+        part = {"requests": [{"key": request.request_id, "expected_ids": expected}]}
+
+        def parse(translations):
+            row = {"key": request.request_id, "response": {"text": json.dumps({"translations": translations})}}
+            return validate_part_results(json.dumps(row).encode(), part, sync)[:2]
+
+        accepted, unresolved = parse(list(reversed(good)))
+        self.assertEqual(set(accepted), set(expected))
+        self.assertFalse(unresolved)
+        for extra in ({"id": old_id, "translation": "参考回显"}, good[0], {**good[0], "translation": "重复冲突"}):
+            with self.subTest(extra=extra):
+                accepted, unresolved = parse([*good, extra])
+                self.assertFalse(accepted)
+                self.assertEqual(unresolved, [{
+                    "key": request.request_id, "expected_ids": expected, "reason": "unexpected_or_duplicate_target_id",
+                }])
+
     def test_input_budget_is_separate_from_the_reserved_output(self):
         sync = self.fixture("short_event.html")
         build = sync.build_plan(
@@ -156,7 +213,7 @@ class SugarCubeSyncTests(unittest.TestCase):
             "references": [{"kind": "caller"}],
         }
         instruction = "Translate."
-        limit = _input_estimate(instruction, translation_plan.canonical_json(payload))
+        limit = _input_estimate(instruction, _request_prompt(payload))
         glossary = {"normalize_map": {"hatch": "舱门", "ordinary": "普通"}}
         fitted, diagnostics = _fit_project_context(
             payload, instruction, limit, glossary, 512, _MacroSetting("", 512),
@@ -170,7 +227,7 @@ class SugarCubeSyncTests(unittest.TestCase):
         ])
         self.assertEqual(detail["cross_passage_rows_evicted"], 1)
         self.assertEqual(detail["matched"], 1)
-        self.assertLessEqual(_input_estimate(instruction, translation_plan.canonical_json(fitted)), limit)
+        self.assertLessEqual(_input_estimate(instruction, _request_prompt(fitted)), limit)
         macro = _MacroSetting("Keep narration plain. " * 19, 512)
         stacked, diagnostics = _fit_project_context(payload, instruction, limit, glossary, 512, macro)
         self.assertEqual(stacked["texts"], payload["texts"][2:])
@@ -178,10 +235,10 @@ class SugarCubeSyncTests(unittest.TestCase):
         self.assertEqual(stacked["project_context"]["setting"], [macro.text])
         self.assertEqual(diagnostics["glossary"]["cross_passage_rows_evicted"], 1)
         self.assertEqual(diagnostics["macro_setting"]["cross_passage_rows_evicted"], 1)
-        self.assertLessEqual(_input_estimate(instruction, translation_plan.canonical_json(stacked)), limit)
+        self.assertLessEqual(_input_estimate(instruction, _request_prompt(stacked)), limit)
 
         protected = {**payload, "texts": payload["texts"][2:]}
-        tight_limit = _input_estimate(instruction, translation_plan.canonical_json(protected))
+        tight_limit = _input_estimate(instruction, _request_prompt(protected))
         unchanged, diagnostics = _fit_project_context(protected, instruction, tight_limit, {}, 512, macro)
         self.assertEqual(unchanged, protected)
         self.assertEqual(diagnostics["macro_setting"]["over_input_requests"], 1)
@@ -246,7 +303,15 @@ class SugarCubeSyncTests(unittest.TestCase):
         self.assertEqual(len(first_calls), 3)
         child = first_calls[-1]
         self.assertEqual(child["expected_ids"], [failed])
-        self.assertEqual(json.loads(child["user_prompt"]), {**settlement_payload, "expected_ids": [failed]})
+        child_prompt = json.loads(child["user_prompt"])
+        self.assertEqual([row["occurrence_id"] for row in child_prompt["targets"]], [failed])
+        self.assertEqual(child_prompt["references"], settlement_payload["references"])
+        demoted = [
+            {key: value for key, value in row.items() if key != "occurrence_id"}
+            for row in settlement_payload["targets"] if row["occurrence_id"] != failed
+        ]
+        self.assertCountEqual(child_prompt["context"], settlement_payload["context"] + demoted)
+        self.assertTrue(all("occurrence_id" not in row for row in child_prompt["context"]))
         self.assertEqual(child["transport_metadata"]["retry_parent_request_id"], settlement.request_id)
         with self.assertRaisesRegex(ValueError, "run_incomplete"):
             sync.render_preview(store)

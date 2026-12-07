@@ -204,6 +204,7 @@ def verify_offline_batch(manifest_path, snapshot, *, retry_of=None, allow_output
     validate_plan_fingerprint(plan)
     if plan["source_identity"] != manifest["source_identity"]:
         raise ValueError("SugarCube Batch plan source changed; rebuild the offline package.")
+    separated_targets = plan["context_policy"].get("prompt_version") == 2
     remaining = iter(zip(plan["request_summaries"], plan["chunks"], strict=True))
     keys, ids = set(), set()
     for ordinal, part in enumerate(manifest["parts"], start=1):
@@ -227,6 +228,13 @@ def verify_offline_batch(manifest_path, snapshot, *, retry_of=None, allow_output
                     or row["key"] != summary.get("request_id") or expected != chunk.get("unit_ids")
                     or prompt["expected_ids"] != expected or not expected
                     or len(expected) != len(set(expected)) or ids.intersection(expected)):
+                raise ValueError("SugarCube Batch request or target mapping changed; rebuild the offline package.")
+            if separated_targets and (
+                "texts" in prompt or [target.get("occurrence_id") for target in prompt.get("targets", [])] != expected
+                or any({"id", "occurrence_id"}.intersection(context) for context in prompt.get("context", []))
+                or any("trigger_id" in ref or any({"id", "occurrence_id"}.intersection(text) for text in ref["texts"])
+                       for ref in prompt.get("references", []))
+            ):
                 raise ValueError("SugarCube Batch request or target mapping changed; rebuild the offline package.")
             keys.add(row["key"])
             ids.update(expected)

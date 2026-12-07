@@ -53,9 +53,10 @@ class FakeGeminiBatch:
             request = json.loads(line)
             prompt = json.loads(request["request"]["contents"][0]["parts"][0]["text"])
             wanted = set(prompt["expected_ids"])
+            targets = prompt["targets"] if "targets" in prompt else prompt["texts"]
             translated = {"translations": [
                 {"id": row["occurrence_id"], "translation": translate(row) if translate else "译文 " + row["text"]}
-                for row in prompt["texts"] if row["occurrence_id"] in wanted
+                for row in targets if row["occurrence_id"] in wanted
             ]}
             row = {"key": request["key"], "response": {
                 "candidates": [{"content": {"parts": [{"text": json.dumps(translated, ensure_ascii=False)}]},

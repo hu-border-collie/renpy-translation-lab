@@ -532,6 +532,23 @@ def _speaker_label(speaker_id='', speaker_name=''):
     return speaker_name or speaker_id
 
 
+def partition_prompt_rows(rows, expected_ids, *, output_id_key):
+    """Produce explicitly ordered targets and remove output IDs from read-only rows."""
+    expected = set(expected_ids)
+    targets, context = {}, []
+    for row in rows:
+        item_id = row.get(output_id_key)
+        if item_id in expected:
+            if item_id in targets:
+                raise ValueError("Duplicate translation target row.")
+            targets[item_id] = row
+        else:
+            context.append({key: value for key, value in row.items() if key != output_id_key})
+    if targets.keys() != expected or len(expected) != len(expected_ids):
+        raise ValueError("Translation target rows do not match the expected IDs.")
+    return [targets[item_id] for item_id in expected_ids], context
+
+
 def _format_context_line(line):
     speaker_id = ''
     speaker_name = ''

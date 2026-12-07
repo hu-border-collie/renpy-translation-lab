@@ -79,6 +79,20 @@ class QualityFindingsReportTests(unittest.TestCase):
         self.assertEqual(report.reason_counts["quality.renpy.wait_tag_inside_cjk"], 1)
         self.assertIn("其中 1 条已被项目配置提升为 blocker", report.message)
 
+    def test_choice_label_paragraph_uses_localized_shared_reason(self):
+        from quality_review import translation_quality
+
+        reason = translation_quality.REASON_CHOICE_LABEL_PARAGRAPH
+        items = translation_quality.check_quality([{
+            "unit_role": "choice_label", "source": "Inspect the log", "file": "story.html",
+            "translation": "工作台旁的提灯照亮了装满零件的木箱，两名工匠放下手里的工具，把桌面上刚绘好的图纸推到门口以便大家一起核对。",
+        }])
+        report = build_quality_findings_report(
+            {}, report_text="\n".join(json.dumps(item) for item in items),
+        )
+        self.assertEqual(report.reason_counts[reason], 1)
+        self.assertIn("短选项疑似填入段落正文", "\n".join(report.detail_lines))
+
     def test_quality_issues_report_ready_uses_manifest_gate(self):
         self.assertTrue(
             quality_issues_report_ready(
