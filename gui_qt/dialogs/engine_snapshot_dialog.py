@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.motion import attach_tab_transition
 from gui_qt.workbench.engine_snapshot_actions import (
     MAX_REUSE_CANDIDATES,
     collect_engine_snapshot_overview,
@@ -111,6 +112,7 @@ class EngineSnapshotDialog(QDialog):
 
         index = max(0, min(int(start_tab or 0), self.tabs.count() - 1))
         self.tabs.setCurrentIndex(index if self.tabs.isTabEnabled(index) else 0)
+        self._tab_transition = attach_tab_transition(self.tabs, host=self)
         self.refresh_overview()
 
     # -- construction ----------------------------------------------------

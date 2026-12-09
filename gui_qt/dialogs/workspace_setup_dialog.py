@@ -34,6 +34,7 @@ from execution.renpy_sdk_install import (
 )
 from translator_runtime import discover_renpy_sdk_candidates, is_renpy_sdk_dir
 
+from gui_qt.appearance.motion import attach_stack_transition
 from gui_qt.reports.p2_progress_adapters import sdk_install_progress_snapshot
 from gui_qt.reports.progress_display import format_progress_bar_text
 from gui_qt.widgets.progress_renderer import apply_progress_to_widgets
@@ -136,6 +137,7 @@ class WorkspaceSetupDialog(QDialog):
         self._page_sdk = QWidget()
         self._build_sdk_page(self._page_sdk)
         self._stack.addWidget(self._page_sdk)
+        self._stack_transition = attach_stack_transition(self._stack, host=self)
 
         self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel

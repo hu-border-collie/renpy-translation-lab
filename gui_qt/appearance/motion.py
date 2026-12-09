@@ -19,7 +19,13 @@ try:
         Qt,
     )
     from PySide6.QtGui import QColor, QPainter, QPalette
-    from PySide6.QtWidgets import QApplication, QGraphicsEffect, QWidget
+    from PySide6.QtWidgets import (
+        QApplication,
+        QGraphicsEffect,
+        QStackedWidget,
+        QTabWidget,
+        QWidget,
+    )
 except ImportError:
     QEasingCurve = None  # type: ignore[assignment,misc]
     QObject = None  # type: ignore[assignment,misc]
@@ -33,6 +39,8 @@ except ImportError:
     QPalette = None  # type: ignore[assignment,misc]
     QApplication = None  # type: ignore[assignment,misc]
     QGraphicsEffect = None  # type: ignore[assignment,misc]
+    QStackedWidget = None  # type: ignore[assignment,misc]
+    QTabWidget = None  # type: ignore[assignment,misc]
     QWidget = None  # type: ignore[assignment,misc]
 
 
@@ -397,6 +405,49 @@ if QGraphicsEffect is not None:
                         target.setGraphicsEffect(None)
                     target.update()
 
+
+    def _attach_indexed_transition(
+        container: QTabWidget | QStackedWidget,
+        *,
+        host: QWidget | None = None,
+        controller: PageTransitionController | None = None,
+    ) -> PageTransitionController:
+        """Attach a PageTransitionController to a QTabWidget or QStackedWidget."""
+        resolved_host = host if host is not None else container
+        ctrl = controller if controller is not None else PageTransitionController(resolved_host)
+
+        def _on_changed(index: int) -> None:
+            page = container.widget(index)
+            if page is not None:
+                ctrl.play(page, host=resolved_host)
+
+        container.currentChanged.connect(_on_changed)
+        finished_signal = getattr(resolved_host, "finished", None)
+        if finished_signal is not None:
+            with suppress(RuntimeError, TypeError, AttributeError):
+                finished_signal.connect(ctrl.stop)
+        return ctrl
+
+
+    def attach_tab_transition(
+        tab_widget: QTabWidget,
+        *,
+        host: QWidget | None = None,
+        controller: PageTransitionController | None = None,
+    ) -> PageTransitionController:
+        """Play Fluent entrance transitions when switching tabs in *tab_widget*."""
+        return _attach_indexed_transition(tab_widget, host=host, controller=controller)
+
+
+    def attach_stack_transition(
+        stack: QStackedWidget,
+        *,
+        host: QWidget | None = None,
+        controller: PageTransitionController | None = None,
+    ) -> PageTransitionController:
+        """Play Fluent entrance transitions when switching pages in *stack*."""
+        return _attach_indexed_transition(stack, host=host, controller=controller)
+
 else:
 
     class PageEntranceEffect:  # type: ignore[no-redef]
@@ -411,3 +462,17 @@ else:
 
         def __init__(self, *args: object, **kwargs: object) -> None:
             raise RuntimeError("PySide6 is required for PageTransitionController")
+
+
+    def attach_tab_transition(  # type: ignore[no-redef]
+        *args: object, **kwargs: object
+    ) -> PageTransitionController:
+        """Unavailable placeholder when PySide6 is not installed."""
+        raise RuntimeError("PySide6 is required for attach_tab_transition")
+
+
+    def attach_stack_transition(  # type: ignore[no-redef]
+        *args: object, **kwargs: object
+    ) -> PageTransitionController:
+        """Unavailable placeholder when PySide6 is not installed."""
+        raise RuntimeError("PySide6 is required for attach_stack_transition")

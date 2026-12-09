@@ -847,6 +847,7 @@ class MainWindow(QMainWindow):
         self._sidebar_animation_duration_ms = _SIDEBAR_ANIMATION_DURATION_MS
         self._page_transition = PageTransitionController(self)
         self._last_shell_route: str | None = None
+        self._pending_config_tab_entrance_replay: bool = False
         self._shell_special_route: str | None = None
         self._shell_task_status_index: int | None = None
         self._last_main_tab_index = 0
@@ -1408,15 +1409,26 @@ class MainWindow(QMainWindow):
             self._finalize_sidebar_width(self._sidebar_compact)
 
     def _stop_page_transition(self) -> None:
+        self._pending_config_tab_entrance_replay = False
         controller = getattr(self, "_page_transition", None)
         if controller is not None:
             controller.stop()
 
     def _finish_page_transition(self) -> None:
         """Complete any in-flight page entrance transition immediately (used in tests)."""
+        self._pending_config_tab_entrance_replay = False
         controller = getattr(self, "_page_transition", None)
         if controller is not None:
             controller.finish()
+
+    def _active_settings_section_key(self) -> str | None:
+        """Return the Settings page key matching the current settings_nav row."""
+        nav = getattr(self, "settings_nav", None)
+        row = nav.currentRow() if nav is not None else 0
+        for page_key, index in getattr(self, "_settings_nav_rows", {}).items():
+            if index == row:
+                return page_key
+        return None
 
     def _page_transition_target_for_route(
         self,
@@ -1433,9 +1445,15 @@ class MainWindow(QMainWindow):
         if _route_tab_kind(previous_route) != _route_tab_kind(route):
             tab_widget = getattr(self, "tab_widget", None)
             return tab_widget.currentWidget() if tab_widget is not None else None
-        if route == _SHELL_ROUTE_PROJECT_PREPARE:
-            return getattr(self, "workbench_status_tabs", None)
-        return getattr(self, "workbench_stack", None)
+        if (
+            route == _SHELL_ROUTE_PROJECT_PREPARE
+            or previous_route == _SHELL_ROUTE_PROJECT_PREPARE
+        ):
+            return getattr(self, "workbench_primary", None)
+        return (
+            getattr(self, "workbench_body", None)
+            or getattr(self, "workbench_stack", None)
+        )
 
     def _animate_shell_route_entrance(
         self,
@@ -1444,17 +1462,28 @@ class MainWindow(QMainWindow):
         *,
         animate: bool | None = None,
     ) -> bool:
+        self._pending_config_tab_entrance_replay = False
         controller = getattr(self, "_page_transition", None)
         if controller is None:
             return False
         target = self._page_transition_target_for_route(previous_route, route)
-        return bool(controller.play(target, host=self, animate=animate))
+        started = bool(controller.play(target, host=self, animate=animate))
+        if started and target is getattr(self, "_config_tab", None):
+            active_key = self._active_settings_section_key()
+            if (
+                active_key is not None
+                and active_key not in getattr(self, "_settings_pages_built", set())
+            ):
+                self._pending_config_tab_entrance_replay = True
+        return started
 
     def _animate_settings_section_entrance(
         self,
         *,
         animate: bool | None = None,
     ) -> bool:
+        if getattr(self, "_defer_shell_route_transition", False):
+            return False
         controller = getattr(self, "_page_transition", None)
         stack = getattr(self, "settings_stack", None)
         if controller is None or stack is None or not self._is_config_tab_active():
@@ -1464,6 +1493,25 @@ class MainWindow(QMainWindow):
         ):
             return False
         return bool(controller.play(stack, host=self, animate=animate))
+
+    def _animate_subpage_entrance(
+        self,
+        target: QWidget | None,
+        *,
+        outer_targets: tuple[QWidget | None, ...] = (),
+        animate: bool | None = None,
+    ) -> bool:
+        """Animate an inner page switch unless an enclosing route transition is active."""
+        if getattr(self, "_defer_shell_route_transition", False):
+            return False
+        controller = getattr(self, "_page_transition", None)
+        if controller is None or target is None:
+            return False
+        if controller.is_running and controller.active_target is not None:
+            for outer in outer_targets:
+                if outer is not None and controller.active_target is outer:
+                    return False
+        return bool(controller.play(target, host=self, animate=animate))
 
     def _set_sidebar_compact(
         self,
@@ -2114,6 +2162,10 @@ class MainWindow(QMainWindow):
         card.setVisible(project_route or batch_status_visible)
         tabs.setVisible(project_route or batch_status_visible)
         card.updateGeometry()
+        body = getattr(self, "workbench_body", None)
+        if body is not None and body.layout() is not None:
+            body.layout().invalidate()
+            body.layout().activate()
         primary = getattr(self, "workbench_primary", None)
         if primary is not None and primary.layout() is not None:
             primary.layout().invalidate()
@@ -2443,13 +2495,20 @@ class MainWindow(QMainWindow):
         primary_layout.setSpacing(14)
         self.project_environment_bar = self._build_global_project_bar()
         primary_layout.addWidget(self.project_environment_bar)
+        self.workbench_body = QWidget()
+        self.workbench_body.setObjectName("workbench_body")
+        self._style_themed_surface(self.workbench_body)
+        body_layout = QVBoxLayout(self.workbench_body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(14)
         # The coordinator clears this top alignment only while a project gate
         # owns the page and should fill the remaining workbench height.
-        primary_layout.addWidget(
+        body_layout.addWidget(
             self.workbench_stack,
             0,
             Qt.AlignmentFlag.AlignTop,
         )
+        primary_layout.addWidget(self.workbench_body, 1)
         layout.addWidget(self.workbench_primary, 1)
 
         # Keep redirect notice near the project/workflow content.
@@ -3021,7 +3080,7 @@ class MainWindow(QMainWindow):
         self.workbench_status_tabs.currentChanged.connect(
             self._on_workbench_status_tab_changed
         )
-        primary_layout.addWidget(self.workbench_status_card)
+        body_layout.addWidget(self.workbench_status_card)
 
         # Real pages own all visible task actions. The old action widgets remain
         # internal readiness adapters until their workflow state is made widget-free.
@@ -4283,6 +4342,7 @@ class MainWindow(QMainWindow):
             return existing
         page = ProfilesSettingsPage(self)
         self.__dict__["_profiles_settings_page"] = page
+        page.section_tabs.currentChanged.connect(self._on_profiles_section_tab_changed)
         bodies = getattr(self, "_settings_page_bodies", None)
         if isinstance(bodies, dict):
             bodies["settings_profiles"] = page.body
@@ -4290,6 +4350,27 @@ class MainWindow(QMainWindow):
             if surface is not None:
                 self._style_themed_surface(surface)
         return page
+
+    def _on_profiles_section_tab_changed(self, index: int) -> None:
+        page = self._profiles_page()
+        stack = getattr(self, "settings_stack", None)
+        if (
+            page is None
+            or stack is None
+            or not self._is_config_tab_active()
+            or stack.currentWidget() is not page.widget
+        ):
+            return
+        sections = getattr(page, "_sections", ())
+        if not (0 <= index < len(sections)):
+            return
+        section = sections[index]
+        if section.isHidden():
+            return
+        self._animate_subpage_entrance(
+            section,
+            outer_targets=(getattr(self, "_config_tab", None), stack),
+        )
 
     def _profiles_page(self):
         """Return the built Model Profiles page without materializing it."""
@@ -5418,6 +5499,9 @@ class MainWindow(QMainWindow):
         self.diagnostics_manifest_preview.setObjectName("diagnostics_manifest_preview")
         manifest_layout.addWidget(self.diagnostics_manifest_preview, 1)
         self.diagnostics_inner_tabs.addTab(manifest_tab, "任务记录")
+        self.diagnostics_inner_tabs.currentChanged.connect(
+            self._on_diagnostics_inner_tab_changed
+        )
 
         splitter.addWidget(self.diagnostics_inner_tabs)
 
@@ -5464,6 +5548,21 @@ class MainWindow(QMainWindow):
         layout.addWidget(splitter, 1)
         self.tab_widget.addTab(tab, DIAGNOSTICS_LOG_COPY["tab_title"])
         self._update_diagnostics_log_content_state()
+
+    def _on_diagnostics_inner_tab_changed(self, index: int) -> None:
+        tabs = getattr(self, "diagnostics_inner_tabs", None)
+        diag_tab = getattr(self, "_diagnostics_tab", None)
+        if (
+            tabs is None
+            or diag_tab is None
+            or not hasattr(self, "tab_widget")
+            or self.tab_widget.currentWidget() is not diag_tab
+        ):
+            return
+        self._animate_subpage_entrance(
+            tabs.widget(index),
+            outer_targets=(diag_tab,),
+        )
 
     def _scroll_log_views_to_end(self) -> None:
         view = getattr(self, "log_view", None)
@@ -5718,6 +5817,21 @@ class MainWindow(QMainWindow):
 
     def _on_workbench_status_tab_changed(self, index: int) -> None:
         self._sync_workbench_status_chrome(stage_index=index)
+        tabs = getattr(self, "workbench_status_tabs", None)
+        if (
+            tabs is not None
+            and tabs.isVisible()
+            and self._current_shell_route().startswith(_SHELL_WORKBENCH_PREFIX)
+        ):
+            self._animate_subpage_entrance(
+                tabs.widget(index),
+                outer_targets=(
+                    getattr(self, "_workbench_tab", None),
+                    getattr(self, "workbench_primary", None),
+                    getattr(self, "workbench_body", None),
+                    getattr(self, "workbench_stack", None),
+                ),
+            )
 
     def _batch_stage_mode_active(self) -> bool:
         return self._current_work_mode() == WorkMode.BATCH_TRANSLATION
@@ -8695,6 +8809,22 @@ class MainWindow(QMainWindow):
             self._restore_mode_session(self._mode_sessions[mode])
 
         self._apply_work_mode_ui(refresh_manifest_writeback=refresh_manifest_writeback)
+        if (
+            not reset_session
+            and previous is not None
+            and previous != mode
+            and workbench_nav_for_work_mode(previous)
+            == workbench_nav_for_work_mode(mode)
+            and self._current_shell_route().startswith(_SHELL_WORKBENCH_PREFIX)
+        ):
+            self._animate_subpage_entrance(
+                getattr(self, "workbench_body", None)
+                or getattr(self, "workbench_stack", None),
+                outer_targets=(
+                    getattr(self, "_workbench_tab", None),
+                    getattr(self, "workbench_primary", None),
+                ),
+            )
 
     def _update_resume_btn_text(self) -> None:
         if not hasattr(self, "resume_btn") or not hasattr(self, "workflow_status_label"):
@@ -11017,23 +11147,29 @@ class MainWindow(QMainWindow):
         return True
 
     def _focus_settings_section(self, key: str) -> None:
-        if hasattr(self, "_config_tab") and hasattr(self, "tab_widget"):
-            settings_index = self.tab_widget.indexOf(self._config_tab)
-            if settings_index >= 0:
-                self.tab_widget.setCurrentIndex(settings_index)
-        self._ensure_settings_page(key)
-        row = getattr(self, "_settings_nav_rows", {}).get(key)
-        nav = getattr(self, "settings_nav", None)
-        if nav is not None and row is not None:
-            nav.setCurrentRow(row)
-            stack = getattr(self, "settings_stack", None)
-            if stack is not None:
-                stack.setCurrentIndex(row)
+        was_on_config = self._is_config_tab_active()
+        previous_defer = getattr(self, "_defer_shell_route_transition", False)
+        self._defer_shell_route_transition = not was_on_config
+        try:
+            self._ensure_settings_page(key)
+            if hasattr(self, "_config_tab") and hasattr(self, "tab_widget"):
+                settings_index = self.tab_widget.indexOf(self._config_tab)
+                if settings_index >= 0:
+                    self.tab_widget.setCurrentIndex(settings_index)
+            row = getattr(self, "_settings_nav_rows", {}).get(key)
+            nav = getattr(self, "settings_nav", None)
+            if nav is not None and row is not None:
+                nav.setCurrentRow(row)
+                stack = getattr(self, "settings_stack", None)
+                if stack is not None:
+                    stack.setCurrentIndex(row)
+        finally:
+            self._defer_shell_route_transition = previous_defer
         self._sync_shell_nav_selection()
 
         if key == "profiles":
             page = self._profiles_page()
-            if page.default_profile_combo.isEnabled():
+            if page is not None and page.default_profile_combo.isEnabled():
                 page.focus_defaults()
 
     def _on_go_to_workspace_for_project_switch(self) -> None:
@@ -11917,21 +12053,28 @@ class MainWindow(QMainWindow):
             return
 
         if widget is self._config_tab:
-            nav = getattr(self, "settings_nav", None)
-            row = nav.currentRow() if nav is not None else 0
-            key = None
-            for page_key, index in getattr(self, "_settings_nav_rows", {}).items():
-                if index == row:
-                    key = page_key
-                    break
+            key = self._active_settings_section_key()
+            was_built = (
+                key is not None
+                and key in getattr(self, "_settings_pages_built", set())
+            )
             if key is not None:
                 self._ensure_settings_page(key)
             self._refresh_api_status()
+            nav = getattr(self, "settings_nav", None)
             if (
                 nav is not None
                 and self._settings_nav_rows.get("workspace") == nav.currentRow()
             ):
                 self._activate_workspace_registry_section()
+            should_replay = bool(
+                getattr(self, "_pending_config_tab_entrance_replay", False)
+            )
+            self._pending_config_tab_entrance_replay = False
+            if should_replay and not was_built and self._is_config_tab_active():
+                controller = getattr(self, "_page_transition", None)
+                if controller is not None:
+                    controller.play(self._config_tab, host=self)
             return
 
         if widget is getattr(self, "_diagnostics_tab", None):

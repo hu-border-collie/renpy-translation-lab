@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 
 from execution.sugarcube_macro import preview_macro_draft, publish_macro_draft, review_macro_text, save_macro_draft
 from foundation.atomic_io import AtomicWriteTransactionError
+from gui_qt.appearance.motion import attach_tab_transition
 from gui_qt.dialogs.project_analysis_review_dialog import UnifiedDiffHighlighter
 from gui_qt.user_copy import SUGARCUBE_MACRO_COPY as COPY
 from gui_qt.widgets.widget_helpers import message_box_information, message_box_question, message_box_warning
@@ -65,6 +66,7 @@ class SugarCubeMacroDialog(QDialog):
         self._diff_highlighter = UnifiedDiffHighlighter(self.diff.document(), theme_widget=self)
         self.tabs.addTab(self.diff, COPY['diff'])
         self.tabs.setCurrentWidget(self.diff)
+        self._tab_transition = attach_tab_transition(self.tabs, host=self)
         layout.addWidget(self.tabs, 1)
 
         actions = QHBoxLayout()

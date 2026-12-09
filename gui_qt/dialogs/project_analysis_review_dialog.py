@@ -39,6 +39,7 @@ from quality_review.project_analysis import (
     normalize_lineage,
     resolve_project_analysis_store,
 )
+from gui_qt.appearance.motion import attach_tab_transition
 from gui_qt.appearance.theme import current_theme_tokens
 from gui_qt.widgets.widget_helpers import message_box_information, message_box_question, message_box_warning
 from gui_qt.user_copy import (
@@ -188,6 +189,7 @@ class ProjectAnalysisReviewDialog(QDialog):
         self.tabs.addTab(self._build_evidence_tab(), "证据与定位")
         self.tabs.addTab(self._build_injection_tab(), "翻译使用预览")
         root.addWidget(self.tabs, 1)
+        self._tab_transition = attach_tab_transition(self.tabs, host=self)
 
         footer = QHBoxLayout()
         self.review_btn = QPushButton(PROJECT_ANALYSIS_COPY["review_confirm"])

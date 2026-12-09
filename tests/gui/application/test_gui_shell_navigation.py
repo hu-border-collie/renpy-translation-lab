@@ -679,14 +679,18 @@ class GuiShellNavigationTests(unittest.TestCase):
             self.assertIs(self.window._page_transition.active_target, self.window._config_tab)
             self.assertIsNone(self.window.settings_stack.graphicsEffect())
 
-            # In-workbench task and prepare transitions target the inner stacks.
+            # In-workbench task and prepare transitions target workbench_body /
+            # workbench_primary so shared header and status cards stay aligned.
             self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.KEYWORDS))
             self.window._finish_page_transition()
             self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.REVISION))
-            self.assertIs(self.window._page_transition.active_target, self.window.workbench_stack)
+            self.assertIs(self.window._page_transition.active_target, self.window.workbench_body)
             self.window._activate_shell_route("project_prepare")
-            self.assertIsNone(self.window.workbench_stack.graphicsEffect())
-            self.assertIs(self.window._page_transition.active_target, self.window.workbench_status_tabs)
+            self.assertIsNone(self.window.workbench_body.graphicsEffect())
+            self.assertIs(self.window._page_transition.active_target, self.window.workbench_primary)
+            self.window._finish_page_transition()
+            self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.TRANSLATION))
+            self.assertIs(self.window._page_transition.active_target, self.window.workbench_primary)
 
             self.window._finish_page_transition()
             for widget in (
@@ -694,10 +698,145 @@ class GuiShellNavigationTests(unittest.TestCase):
                 self.window._diagnostics_tab,
                 self.window._workbench_tab,
                 self.window.settings_stack,
+                self.window.workbench_primary,
+                self.window.workbench_body,
                 self.window.workbench_stack,
                 self.window.workbench_status_tabs,
             ):
                 self.assertIsNone(widget.graphicsEffect())
+
+    def test_first_visit_settings_replays_entrance_after_lazy_build(self) -> None:
+        self.assertNotIn("workspace", self.window._settings_pages_built)
+        self.window.show()
+        self._app.processEvents()
+
+        with patch("gui_qt.appearance.motion.system_animations_enabled", return_value=True):
+            self.window._activate_shell_route("settings")
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(self.window._page_transition.active_target, self.window._config_tab)
+            self.assertTrue(self.window._pending_config_tab_entrance_replay)
+
+            # Deferred tab-enter builds the default section and replays _config_tab entrance.
+            self._app.processEvents()
+            self.assertIn("workspace", self.window._settings_pages_built)
+            self.assertFalse(self.window._pending_config_tab_entrance_replay)
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(self.window._page_transition.active_target, self.window._config_tab)
+
+            # Second visit finds the page already built and does not schedule replay.
+            self.window._finish_page_transition()
+            self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.TRANSLATION))
+            self.window._finish_page_transition()
+            self.window._activate_shell_route("settings")
+            self.assertFalse(self.window._pending_config_tab_entrance_replay)
+            self.window._finish_page_transition()
+            self._app.processEvents()
+            self.assertFalse(self.window._page_transition.is_running)
+
+    def test_focus_settings_section_from_workbench_builds_before_single_entrance(self) -> None:
+        self.assertNotIn("appearance", self.window._settings_pages_built)
+        self.window.show()
+        self._app.processEvents()
+
+        with patch("gui_qt.appearance.motion.system_animations_enabled", return_value=True):
+            self.window._focus_settings_section("appearance")
+            self.assertIn("appearance", self.window._settings_pages_built)
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(self.window._page_transition.active_target, self.window._config_tab)
+            self.assertIsNone(self.window.settings_stack.graphicsEffect())
+            self.assertFalse(self.window._pending_config_tab_entrance_replay)
+            self.window._finish_page_transition()
+
+    def test_work_mode_switch_within_translation_animates_workbench_body(self) -> None:
+        self.window.show()
+        self._app.processEvents()
+
+        with patch("gui_qt.appearance.motion.system_animations_enabled", return_value=True):
+            self.assertEqual(self.window._current_work_mode(), WorkMode.BATCH_TRANSLATION)
+            self.window._set_work_mode(
+                WorkMode.SYNC_TRANSLATION,
+                refresh_manifest_writeback=False,
+            )
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(self.window._page_transition.active_target, self.window.workbench_body)
+
+            self.window._finish_page_transition()
+            self.window._set_work_mode(
+                WorkMode.BATCH_TRANSLATION,
+                refresh_manifest_writeback=False,
+                reset_session=True,
+            )
+            self.assertFalse(self.window._page_transition.is_running)
+
+    def test_workbench_status_tabs_animate_without_overriding_outer_route(self) -> None:
+        self.window.show()
+        self._app.processEvents()
+        self.window._workflow = MagicMock(manifest_path="")
+        self.window.batch_translation_page.set_project_ready(True)
+        self.window._sync_workbench_status_surface(_workbench_route(WorkbenchNavItem.TRANSLATION))
+
+        with patch("gui_qt.appearance.motion.system_animations_enabled", return_value=True):
+            self.window.workbench_status_tabs.setCurrentIndex(2)
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(
+                self.window._page_transition.active_target,
+                self.window.workbench_status_tabs.widget(2),
+            )
+
+            self.window._finish_page_transition()
+            self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.KEYWORDS))
+            self.window._finish_page_transition()
+            self.window._activate_shell_route(_workbench_route(WorkbenchNavItem.REVISION))
+            self.assertIs(self.window._page_transition.active_target, self.window.workbench_body)
+            # Outer workbench transition must not be replaced by status tab callbacks.
+            self.window._on_workbench_status_tab_changed(1)
+            self.assertIs(self.window._page_transition.active_target, self.window.workbench_body)
+            self.window._finish_page_transition()
+
+    def test_diagnostics_inner_tabs_animate_without_overriding_outer_route(self) -> None:
+        self.window.show()
+        self._app.processEvents()
+
+        with patch("gui_qt.appearance.motion.system_animations_enabled", return_value=True):
+            self.window._activate_shell_route("diagnostics")
+            self.assertIs(self.window._page_transition.active_target, self.window._diagnostics_tab)
+
+            # While outer diagnostics entrance is running, inner tab sync keeps it intact.
+            self.window.diagnostics_inner_tabs.setCurrentIndex(1)
+            self.assertIs(self.window._page_transition.active_target, self.window._diagnostics_tab)
+
+            self.window._finish_page_transition()
+            self.window.diagnostics_inner_tabs.setCurrentIndex(2)
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(
+                self.window._page_transition.active_target,
+                self.window.diagnostics_inner_tabs.widget(2),
+            )
+            self.window._finish_page_transition()
+
+    def test_profiles_section_tabs_animate_without_overriding_outer_transitions(self) -> None:
+        self.window.show()
+        self._app.processEvents()
+
+        with patch("gui_qt.appearance.motion.system_animations_enabled", return_value=True):
+            self.window._activate_shell_route("settings")
+            self.window._finish_page_transition()
+            self.window._focus_settings_section("profiles")
+            page = self.window._profiles_page()
+            self.assertIsNotNone(page)
+            assert page is not None
+            page._on_create_section()
+            self.assertIs(self.window._page_transition.active_target, self.window.settings_stack)
+
+            # While settings_stack transition is running, inner sub-tab keeps it intact.
+            page.section_tabs.setCurrentIndex(1)
+            self.assertIs(self.window._page_transition.active_target, self.window.settings_stack)
+
+            self.window._finish_page_transition()
+            page.section_tabs.setCurrentIndex(2)
+            self.assertTrue(self.window._page_transition.is_running)
+            self.assertIs(self.window._page_transition.active_target, page._sections[2])
+            self.window._finish_page_transition()
 
 
 if __name__ == "__main__":

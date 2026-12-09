@@ -11,14 +11,25 @@ from gui_qt.appearance import motion as motion_mod
 
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QVariantAnimation
-    from PySide6.QtWidgets import QApplication, QGraphicsOpacityEffect, QLabel, QWidget
+    from PySide6.QtWidgets import (
+        QApplication,
+        QDialog,
+        QGraphicsOpacityEffect,
+        QLabel,
+        QStackedWidget,
+        QTabWidget,
+        QWidget,
+    )
 except ImportError as exc:
     QCoreApplication = None  # type: ignore[assignment,misc]
     QEvent = None  # type: ignore[assignment,misc]
     QVariantAnimation = None  # type: ignore[assignment,misc]
     QApplication = None  # type: ignore[assignment,misc]
+    QDialog = None  # type: ignore[assignment,misc]
     QGraphicsOpacityEffect = None  # type: ignore[assignment,misc]
     QLabel = None  # type: ignore[assignment,misc]
+    QStackedWidget = None  # type: ignore[assignment,misc]
+    QTabWidget = None  # type: ignore[assignment,misc]
     QWidget = None  # type: ignore[assignment,misc]
     IMPORT_ERROR = exc
 else:
@@ -113,6 +124,27 @@ class SystemAnimationsEnabledTests(unittest.TestCase):
 
             kdeglobals.write_text("[KDE]\nAnimationDurationFactor=1\n", encoding="utf-8")
             self.assertFalse(motion_mod._read_linux_animations_disabled(cfg))
+
+
+class SettingsSurfaceSelectorTests(unittest.TestCase):
+    def test_all_settings_pages_have_qss_scroll_surface_selectors(self) -> None:
+        from gui_qt.settings.registry import SETTINGS_PAGE_SPEC_OBJECTS
+
+        qss_path = (
+            Path(__file__).resolve().parents[3]
+            / "gui_qt"
+            / "resources"
+            / "app_template.qss"
+        )
+        qss_text = qss_path.read_text(encoding="utf-8")
+        for spec in SETTINGS_PAGE_SPEC_OBJECTS:
+            for suffix in (
+                f"QScrollArea#settings_{spec.key}_scroll",
+                f"QWidget#settings_{spec.key}_viewport",
+                f"QWidget#settings_{spec.key}_content",
+            ):
+                with self.subTest(page=spec.key, selector=suffix):
+                    self.assertIn(suffix, qss_text)
 
 
 @gui_test_support.skip_unless_gui(QApplication is None, IMPORT_ERROR)
@@ -226,6 +258,87 @@ class PageTransitionControllerTests(unittest.TestCase):
         controller.stop()
 
         host.deleteLater()
+        self._app.processEvents()
+
+    def test_attach_tab_transition_animates_visible_host_and_stops_on_dialog_finish(
+        self,
+    ) -> None:
+        dialog = QDialog()
+        tabs = QTabWidget(dialog)
+        first = QLabel("Tab 1", tabs)
+        second = QLabel("Tab 2", tabs)
+        tabs.addTab(first, "One")
+        tabs.addTab(second, "Two")
+        controller = motion_mod.attach_tab_transition(tabs, host=dialog)
+
+        with patch.object(motion_mod, "system_animations_enabled", return_value=True):
+            # Hidden dialog skips animation.
+            tabs.setCurrentIndex(1)
+            self.assertFalse(controller.is_running)
+            self.assertIsNone(second.graphicsEffect())
+
+            dialog.show()
+            self._app.processEvents()
+
+            tabs.setCurrentIndex(0)
+            self.assertTrue(controller.is_running)
+            self.assertIs(controller.active_target, first)
+            self.assertIsInstance(first.graphicsEffect(), motion_mod.PageEntranceEffect)
+
+            # Rapid switch settles the first page before starting the next.
+            tabs.setCurrentIndex(1)
+            self.assertIsNone(first.graphicsEffect())
+            self.assertIs(controller.active_target, second)
+            self.assertIsInstance(second.graphicsEffect(), motion_mod.PageEntranceEffect)
+
+        with patch.object(motion_mod, "system_animations_enabled", return_value=False):
+            controller.finish()
+            tabs.setCurrentIndex(0)
+            self.assertFalse(controller.is_running)
+            self.assertIsNone(first.graphicsEffect())
+
+        with patch.object(motion_mod, "system_animations_enabled", return_value=True):
+            tabs.setCurrentIndex(1)
+            self.assertTrue(controller.is_running)
+            dialog.accept()
+            self._app.processEvents()
+            self.assertFalse(controller.is_running)
+            self.assertIsNone(second.graphicsEffect())
+
+        dialog.deleteLater()
+        self._app.processEvents()
+
+    def test_attach_stack_transition_animates_switched_pages_and_cleans_up(
+        self,
+    ) -> None:
+        dialog = QDialog()
+        stack = QStackedWidget(dialog)
+        first = QLabel("Page 1", stack)
+        second = QLabel("Page 2", stack)
+        stack.addWidget(first)
+        stack.addWidget(second)
+        controller = motion_mod.attach_stack_transition(stack, host=dialog)
+
+        dialog.show()
+        self._app.processEvents()
+
+        with patch.object(motion_mod, "system_animations_enabled", return_value=True):
+            stack.setCurrentIndex(1)
+            self.assertTrue(controller.is_running)
+            self.assertIs(controller.active_target, second)
+            self.assertIsInstance(second.graphicsEffect(), motion_mod.PageEntranceEffect)
+
+            stack.setCurrentIndex(0)
+            self.assertIsNone(second.graphicsEffect())
+            self.assertIs(controller.active_target, first)
+            self.assertIsInstance(first.graphicsEffect(), motion_mod.PageEntranceEffect)
+
+            dialog.reject()
+            self._app.processEvents()
+            self.assertFalse(controller.is_running)
+            self.assertIsNone(first.graphicsEffect())
+
+        dialog.deleteLater()
         self._app.processEvents()
 
 
