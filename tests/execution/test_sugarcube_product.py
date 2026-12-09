@@ -16,6 +16,7 @@ from unittest import mock
 
 import gemini_translate_batch as batch
 import translator_runtime as runtime
+from engine_adapters import SugarCubeAdapter
 from execution.durable_sync_executor import ProviderFailure
 from execution.sync_run_contracts import ErrorCategory
 from execution.sync_run_store import SyncRunStore
@@ -1404,6 +1405,68 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(repeated['status'], 'already_applied', repeated)
         _, rechecked = self.cli('check', run)
         self.assertEqual(rechecked['status'], 'already_applied', rechecked)
+
+    def test_quote_entity_translations_reach_checked_sync_and_batch_exports(self):
+        sample = self.original.replace(
+            b'The ferry is ready to leave.', b'The ferryman&#39;s &quot;note&quot; is //on the crate//.',
+        )
+        self.source.write_bytes(sample)
+        self.approve()
+
+        def translate(row):
+            if not row['text'].startswith('The ferryman'):
+                return row['text']
+            self.assertEqual(row['text'], 'The ferryman\'s "note" is {{sc:1:open}}on the crate{{sc:2:close}}.')
+            return '船夫的“便条”在{{sc:1:open}}箱子上{{sc:2:close}}。'
+
+        def respond(payload, *_args, **_kwargs):
+            self.assertIn('Adapt ordinary body punctuation', payload['system_instruction'])
+            return {'parsed': {'translations': [
+                {'id': row['occurrence_id'], 'translation': translate(row)}
+                for row in json.loads(payload['contents'])['targets']
+            ]}}
+
+        with mock.patch.object(self.model, 'side_effect', respond):
+            _, started = self.cli('sync-start')
+        self.assertEqual(started['status'], 'completed', started)
+        run = started['result']['run_id']
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        preview = self.check(run)
+        expected = sample.replace(
+            b'The ferryman&#39;s &quot;note&quot; is //on the crate//.', '船夫的“便条”在//箱子上//。'.encode(),
+        )
+        self.assertEqual(preview.read_bytes(), expected)
+        self.assertTrue(self.cli('apply', run)[1]['ok'])
+        self.assertEqual(self.output.read_bytes(), expected)
+
+        self.output = self.root / 'build' / 'batch.html'
+        self.config['sugarcube']['output_html'] = str(self.output)
+        self.save_config()
+        target = str(self.build_fake_batch(max_requests=10) / 'manifest.json')
+        remote = FakeGeminiBatch()
+        with mock.patch.object(batch, 'create_batch_client', return_value=remote):
+            _, sent = self.cli('submit', target, '--part', '1')
+            self.assertTrue(sent['ok'], sent)
+            remote.complete(sent['result']['parts'][0]['job_name'], translate=translate)
+            _, imported = self.cli('download', target, '--part', '1')
+        self.assertEqual(imported['status'], 'complete', imported)
+        self.assertEqual(self.check(target).read_bytes(), expected)
+        self.assertTrue(self.cli('apply', target)[1]['ok'])
+        self.assertEqual(self.output.read_bytes(), expected)
+        self.assertEqual(self.source.read_bytes(), sample)
+
+    def test_stale_body_extraction_binding_requires_new_coverage_and_run(self):
+        with mock.patch.object(SugarCubeAdapter, 'behavior_digest', return_value='previous-extraction'):
+            run = self.completed()
+            self.check(run)
+        self.model.reset_mock()
+        _, status = self.cli('coverage-status')
+        self.assertEqual(status['result']['gate']['review_status'], 'stale', status)
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        self.approve()
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        self.assertFalse(self.output.exists())
+        self.model.assert_not_called()
 
     def test_preflight_sync_and_check_share_case_and_boundary_rules(self):
         self.source.write_bytes(self.original.replace(

@@ -252,6 +252,66 @@ class SugarCubeTests(unittest.TestCase):
         expected = "  &#47;&#47; \t寒冷 &amp; 多风\t //  \r\n".encode("utf-8")
         self.assertEqual(preview, self.original.replace(marker, marker + expected))
 
+    def test_quote_entities_are_editable_only_as_formatted_prose(self):
+        marker = b"Salt &amp; wind.\r\n"
+        source_rows = (
+            "The baker&#39;s &quot;note&quot; is on the bench.",
+            "The baker&apos;s &#34;note&#x22; is &#47;&#47;under the cup&#47;&#47; &#38; dry.",
+            "&#39;&#39;The potter&#x27;s &quot;mark&quot;&#x27;&#x27;",
+            "\\&gt; Read the keeper&apos;s &#34;note&#34;.",
+            "Keep &#39;&#39;the baker&#39;s note&#39;&#39; dry.",
+        )
+        expected = {
+            'The baker\'s "note" is on the bench.': "面包师的“便条”在工作台上。",
+            'The baker\'s "note" is {{sc:1:open}}under the cup{{sc:2:close}} {{sc:3:entity:&}} dry.':
+                "面包师的“便条”在{{sc:1:open}}杯子下面{{sc:2:close}} {{sc:3:entity:&}} 没有受潮。",
+            'The potter\'s "mark"': "陶工的“印记”",
+            'Read the keeper\'s "note".': "阅读看守人的“便条”。",
+            "Keep {{sc:1:open}}the baker's note{{sc:2:close}} dry.":
+                "保持{{sc:1:open}}面包师的'便条' {{sc:2:close}}干燥。",
+        }
+        source = self.original.replace(marker, marker + ("\r\n".join(source_rows) + "\r\n").encode())
+        self.path.write_bytes(source)
+        self.project = self.discover()
+        self.inventory = self.adapter.inventory_candidates(self.project, InventoryPolicy())
+        live = self.adapter.read_live_documents(self.project)
+        occurrences = self.occurrences(*expected)
+        self.assertEqual([row.unit.text for row in occurrences], list(expected))
+        self.assertEqual(self.adapter.render_html(self.project, [
+            self.translated(row, row.unit.text) for row in occurrences
+        ], live), source)
+        results = [self.translated(row, expected[row.unit.text]) for row in occurrences]
+        self.assertTrue(all(result.validation.status == "pass" for result in results))
+        output = self.adapter.render_html(self.project, results, live)
+        self.assertIn((
+            "面包师的“便条”在工作台上。\r\n"
+            "面包师的“便条”在&#47;&#47;杯子下面&#47;&#47; &#38; 没有受潮。\r\n"
+            "&#39;&#39;陶工的“印记”&#x27;&#x27;\r\n"
+            "\\&gt; 阅读看守人的“便条”。\r\n"
+            "保持&#39;&#39;面包师的'便条' &#39;&#39;干燥。\r\n"
+        ).encode(), output)
+        self.assertEqual(self.path.read_bytes(), source)
+
+        _, italic, bold, _, inline_bold = occurrences
+        for row, unsafe in (
+            (italic, "在{{sc:1:open}}杯子下面{{sc:2:close}} {{sc:3:entity:&}}apos;旁边。"),
+            (italic, "在{{sc:1:open}}杯子下面{{sc:2:close}} &apos;旁边。"),
+            (bold, "'陶工的印记"),
+            (bold, "陶工的印记'"),
+            (inline_bold, "保持'{{sc:1:open}}便条{{sc:2:close}}干燥。"),
+            (inline_bold, "保持{{sc:1:open}}'便条{{sc:2:close}}干燥。"),
+        ):
+            with self.subTest(unsafe=unsafe):
+                self.assertEqual(self.translated(row, unsafe).validation.status, "block")
+
+        # Frozen occurrences still derive required tokens from their own text.
+        legacy_mark = "The potter{{sc:1:entity:'}}s mark"
+        legacy = replace(bold, unit=replace(bold.unit, text=legacy_mark), locator=replace(
+            bold.locator, locator={**bold.locator.locator, "protected_raw": ["&#x27;"]},
+        ))
+        self.assertEqual(self.translated(legacy, "陶工的印记").validation.status, "block")
+        self.assertEqual(self.translated(legacy, "陶工{{sc:1:entity:'}}的印记").validation.status, "pass")
+
     def test_escaped_translation_prose_does_not_change_inline_format_structure(self):
         marker = b"Salt &amp; wind.\r\n"
         original_row = b"Keep //both// doors closed &#38; locked.\r\n"
