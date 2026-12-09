@@ -149,6 +149,7 @@ _PROTECTED_LITERAL = (
 )
 _PROTECTED_TOKEN = re.compile(_PROTECTED_LITERAL)
 _FORMAT_TOKEN_SUFFIXES = (":open}}", ":close}}")
+_PROSE_QUOTE_CHARACTERS = {"'", '"'}
 _SOURCE_PLACEHOLDER = re.compile(
     r"(?<![A-Za-z0-9_$?])\$[A-Za-z][A-Za-z0-9_]*+(?![$\[]|\.[A-Za-z_$])"
     r"|(?<!\?)\?[A-Za-z][A-Za-z0-9_-]*+(?!\[|\.[A-Za-z_])"
@@ -376,13 +377,14 @@ def safe_translation(
         decoded = unescape(rendered)
         if _SOURCE_PLACEHOLDER.findall(decoded) != expected_references:
             return False
-    pair = [token for token in tokens if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)]
-    if not pair:
-        return True
-    if len(pair) != 2:
-        return False
-    inner = _PROTECTED_TOKEN.sub(lambda token: token["entity"] or " ", text[pair[0].end():pair[1].start()])
-    return any(character.isalpha() for character in _PLACEHOLDER.sub(" ", inner))
+        # A movable apostrophe can merge with a restored bold delimiter. Check
+        # the joined text with the same grammar used for source extraction.
+        if format_wrapper or any(token[0].endswith(_FORMAT_TOKEN_SUFFIXES) for token in tokens):
+            return _MarkupScan(decoded, set()).formatted_body(0, decoded)
+        # A protected ampersand and translated prose can form an entity only
+        # after their raw spans are joined.
+        return not _literal_issue(_SOURCE_PLACEHOLDER.sub(" ", decoded))
+    return True
 
 
 def render_protected_body(text: str, protected_raw: tuple[str, ...]) -> str:
@@ -766,7 +768,8 @@ def scan_passage(
         intervals = sorted((*protected, *(
             (end - 1, end, f"entity:{text[end - 1]}")
             for end in entity_ends
-            if not any(start < end <= stop for start, stop, _ in protected)
+            if text[end - 1] not in _PROSE_QUOTE_CHARACTERS
+            and not any(start < end <= stop for start, stop, _ in protected)
         )))
         pieces, protected, cursor = [], [], region.start
         for index, (start, end, role) in enumerate(intervals, 1):

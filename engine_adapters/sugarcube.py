@@ -124,7 +124,7 @@ class SugarCubeAdapter:
                 "protocol_version": self.protocol_version,
                 "adapter_version": self.adapter_version,
                 "format_version": FORMAT_VERSION,
-                "inline_body_revision": 1,
+                "inline_body_revision": 2,
                 "link_label_revision": 4,
                 "opaque_replace_include_revision": 1,
                 "wiki_literal_review_revision": 1,
@@ -295,10 +295,13 @@ class SugarCubeAdapter:
                         "destination": region.destination,
                         "nearby_raw_html": passage.raw[max(0, left - 100):right + 100],
                     }
-                if region.standalone_format and placeholders(region.text):
+                if region.standalone_format:
                     before, after = region.standalone_format
                     opening = passage.raw[before:region.start]
-                    if unescape(opening).startswith("__"):
+                    decoded_opening = unescape(opening)
+                    if decoded_opening.startswith("''") or (
+                        decoded_opening.startswith("__") and placeholders(region.text)
+                    ):
                         format_wrapper = (opening, passage.raw[region.end:after])
                 add(
                     pid,

@@ -29,7 +29,7 @@ from quality_review import translation_plan as plans
 from quality_review.translation_core import build_response_json_schema, partition_prompt_rows
 
 
-_PROMPT_VERSION = 2
+_PROMPT_VERSION = 3
 _RESPONSE_SCHEMA = build_response_json_schema()
 _RESPONSE_SCHEMA_CHARS = len(plans.canonical_json(_RESPONSE_SCHEMA))
 _BASE_REQUEST_DIGEST = "sugarcube_request_before_project_context_sha256"
@@ -484,7 +484,8 @@ class SugarCubeSync:
             "references as read-only guidance. Translate a choice label using its own text; use "
             "destination prose only to understand the choice. Use branch paths, trigger labels "
             "and literal assignments to keep choices consistent with their outcomes. "
-            "Preserve every placeholder and its exact spelling. Do not add markup."
+            "Preserve all placeholders verbatim and in order. Do not add markup. "
+            "Adapt ordinary body punctuation naturally, e.g. the baker's \"note\" → 面包师的“便条”."
         )
         policy = {
             "prompt_version": _PROMPT_VERSION,
@@ -602,7 +603,7 @@ class SugarCubeSync:
         plans.validate_plan_fingerprint(plan)
         if (
             plan["execution_strategy"] != plans.STRATEGY_SYNC
-            or plan["context_policy"].get("prompt_version") not in (1, _PROMPT_VERSION)
+            or plan["context_policy"].get("prompt_version") not in (1, 2, _PROMPT_VERSION)
         ):
             raise ValueError("sugarcube.sync.incompatible_plan")
         if not self.matches_source_identity(plan["source_identity"], allow_output_change=allow_output_change):
