@@ -170,6 +170,9 @@ _MACRO = re.compile(
     rf"<<(?P<closing>/)?(?P<name>[a-zA-Z][\w-]*|[=-])"
     rf"(?P<args>(?:{_DQ}|{_SQ}|[^'\"<>\x60]|>(?!>)|<(?!<))*)>>"
 )
+_REPLACE_ARGUMENT_BOUNDARY = re.compile(
+    rf"{_DQ}|{_SQ}|(?P<ambiguous>/[/*]|\[(?:[<>]?img)?\[)", re.IGNORECASE,
+)
 _LINK_TARGET_REFERENCE = r"[$_][A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 _QUALITY_VARIABLE = re.compile(rf"(?<![A-Za-z0-9_$]){_LINK_TARGET_REFERENCE}", re.ASCII)
 _LINK_MACRO_ARGS = re.compile(
@@ -227,6 +230,8 @@ _PLAIN_TAGS = set(
 )
 _OPAQUE_TAGS = {"code", "nowiki", "pre", "script", "style", "textarea"}
 _CONTAINERS = {"if", "link", "nobr", "replace"}
+_SCRIPT_CONTAINERS = {"script", "widget"}
+_REPLACE_NESTED_CONTAINERS = _CONTAINERS | _SCRIPT_CONTAINERS
 _CONTROL = {"-", "=", "goto", "include", "print", "run", "set", "unset"}
 _OUTPUT_MACROS = {"-", "=", "print"}
 
@@ -285,6 +290,29 @@ class _Frame:
     offset: int
     branch: BranchArm | None = None
     selector: str = ""
+
+
+def _container_frame(match: re.Match[str]) -> _Frame:
+    name, args = match["name"], match["args"].strip()
+    if (name == "if" and not args) or (name == "nobr" and args):
+        raise ValueError("sugarcube.markup.invalid_macro_args")
+    branch = BranchArm(match.start(), 0, name, args) if name == "if" else None
+    return _Frame(name, match.start(), branch)
+
+
+def _next_if_arm(previous: BranchArm | None, name: str, args: str) -> BranchArm:
+    condition = args.strip()
+    if previous is None or previous.kind == "else" or bool(condition) != (name == "elseif"):
+        raise ValueError("sugarcube.markup.unbalanced_macro")
+    return BranchArm(previous.group, previous.arm + 1, name, condition,
+                     (*previous.earlier_conditions, previous.condition))
+
+
+def _check_replace_tag_boundary(tag: re.Match[str]) -> None:
+    # A comment or bracketed argument can legally contain >> in SugarCube.
+    # The narrower tag lexer cannot certify where those arguments end.
+    if any(token["ambiguous"] for token in _REPLACE_ARGUMENT_BOUNDARY.finditer(tag["args"])):
+        raise ValueError("sugarcube.markup.unsupported_syntax")
 
 
 def placeholders(text: str) -> tuple[str, ...]:
@@ -604,32 +632,20 @@ class _MarkupScan:
             if args.strip() or not self.stack or self.stack.pop().name != name:
                 raise ValueError("sugarcube.markup.unbalanced_macro")
         elif name in {"elseif", "else"}:
-            previous = self.stack[-1].branch if self.stack else None
-            if (
-                previous is None
-                or previous.kind == "else"
-                or bool(args.strip()) != (name == "elseif")
-            ):
+            if not self.stack:
                 raise ValueError("sugarcube.markup.unbalanced_macro")
-            self.stack[-1].branch = BranchArm(
-                previous.group,
-                previous.arm + 1,
-                name,
-                args.strip(),
-                (*previous.earlier_conditions, previous.condition),
-            )
+            frame = self.stack[-1]
+            frame.branch = _next_if_arm(frame.branch, name, args)
         elif name in _CONTAINERS:
-            if name == "if" and not args.strip() or name == "nobr" and args.strip():
-                raise ValueError("sugarcube.markup.invalid_macro_args")
-            frame = _Frame(name, match.start())
-            if name == "if":
-                frame.branch = BranchArm(match.start(), 0, name, args.strip())
+            frame = _container_frame(match)
             if name == "replace":
+                context = self.context()
+                if context[1] is None:
+                    return self.isolate_replace(match, frame)
                 argument = args.strip()
                 quoted = _QUOTED_ARGUMENT.fullmatch(argument)
                 selector = quoted[2] if quoted else argument
-                context = self.context()
-                if not _STATIC_SELECTOR.fullmatch(selector) or context[1] is None:
+                if not _STATIC_SELECTOR.fullmatch(selector):
                     raise ValueError("sugarcube.markup.unsupported_replace")
                 if self.opaque_replace_includes and (payload := _STATIC_REPLACE_INCLUDE.match(self.text, match.end())):
                     if payload[2] in self.names:
@@ -645,7 +661,7 @@ class _MarkupScan:
             self.stack.append(frame)
             if name == "link":
                 self.link_label(match, args)
-        elif name in {"script", "widget"}:
+        elif name in _SCRIPT_CONTAINERS:
             self.events.append(MarkupEvent(match.start(), "opaque", "", *self.context()))
             return self.opaque(match.end(), f"<</{name}>>", match.start())
         elif name in _OUTPUT_MACROS:
@@ -656,6 +672,41 @@ class _MarkupScan:
         else:
             self.events.append(MarkupEvent(match.start(), name, args.strip(), *self.context()))
         return match.end()
+
+    def isolate_replace(self, opening: re.Match[str], frame: _Frame) -> int:
+        """Consume a noninteractive replace span without extracting or resolving its payload."""
+        if not opening["args"].strip():
+            raise ValueError("sugarcube.markup.invalid_macro_args")
+        _check_replace_tag_boundary(opening)
+        stack = [frame]
+        cursor = opening.end()
+        # SugarCube searches macro tags inside container bodies, including
+        # those inside raw HTML. A valid tag consumes its whole argument list.
+        while (start := self.text.find("<<", cursor)) >= 0:
+            tag = _MACRO.match(self.text, start)
+            if not tag:
+                raise ValueError("sugarcube.markup.unsupported_syntax")
+            _check_replace_tag_boundary(tag)
+            cursor = tag.end()
+            name, args = tag["name"], tag["args"]
+            if tag["closing"]:
+                if args.strip() or stack.pop().name != name:
+                    raise ValueError("sugarcube.markup.unbalanced_macro")
+                if not stack:
+                    self.add(Region(opening.start(), cursor, "unsupported",
+                                    detail="sugarcube.markup.opaque_replace"))
+                    self.events.append(MarkupEvent(opening.start(), "opaque", "", *self.context()))
+                    return cursor
+            elif name in _REPLACE_NESTED_CONTAINERS:
+                stack.append(_container_frame(tag))
+            elif name in {"elseif", "else"}:
+                current = stack[-1]
+                current.branch = _next_if_arm(current.branch, name, args)
+            elif name.startswith("end") and name[3:] in _REPLACE_NESTED_CONTAINERS:
+                # The runtime also recognizes legacy end tags. Do not look
+                # past one for a slash closer and accidentally extend the span.
+                raise ValueError("sugarcube.markup.unbalanced_macro")
+        raise ValueError("sugarcube.markup.unbalanced_macro")
 
     def link_label(self, match: re.Match[str], args: str) -> None:
         if not (label_args := _LINK_MACRO_ARGS.fullmatch(args)):

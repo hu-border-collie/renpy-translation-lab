@@ -127,6 +127,7 @@ class SugarCubeAdapter:
                 "inline_body_revision": 2,
                 "link_label_revision": 4,
                 "opaque_replace_include_revision": 1,
+                "noninteractive_replace_revision": 1,
                 "wiki_literal_review_revision": 1,
             }
         )

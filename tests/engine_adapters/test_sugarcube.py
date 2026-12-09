@@ -15,7 +15,7 @@ from engine_adapters import (
     build_coverage_report,
     validate_coverage_report_freshness,
 )
-from engine_adapters.sugarcube_markup import placeholders, read_story
+from engine_adapters.sugarcube_markup import placeholders, read_story, scan_passage
 from engine_adapters.sugarcube_resources import relative_resource_kinds
 from engine_adapters.writeback import render_writeback_plan
 
@@ -680,6 +680,92 @@ class SugarCubeTests(unittest.TestCase):
         with patch("engine_adapters.sugarcube.render_writeback_plan", side_effect=change_existing_quote):
             with self.assertRaisesRegex(ValueError, "structure_changed"):
                 self.adapter.render_html(project, [result], live)
+
+    def test_noninteractive_replace_keeps_the_entire_block_outside_writeback(self):
+        marker = b"Salt &amp; wind.\r\n"
+        markup = (
+            '<<replace "#badge">>Read the hidden label.\r\n'
+            '<<if $flag>><<replace $panel>>Nested content.<</replace>>'
+            '<<else>><<include "Quiet Room">><</if>>\r\n'
+            '<<set $bookmark to "<</replace>>">>\r\n<</replace  >>'
+        )
+        block = escape(markup).encode()
+        insertion = (b"The courier reached the gate.\r\n" + block + b"\r\n"
+                     b'The lamp is lit.\r\n&lt;&lt;link &quot;Follow the light&quot; &quot;Quiet Room&quot;&gt;&gt;'
+                     b'&lt;&lt;set $route to 3&gt;&gt;&lt;&lt;/link&gt;&gt;\r\n')
+        source = self.original.replace(marker, marker + insertion)
+        self.path.write_bytes(source)
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        translations = {'The courier reached the gate.': '信使到了门口。', 'The lamp is lit.': '灯亮了。',
+                        'Follow the light': '跟着灯光走'}
+        selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text in translations]
+        occurrences = self.adapter.extract_occurrences(project, inventory, selected)
+        self.assertEqual([row.unit.text for row in occurrences], list(translations))
+        opaque, = [row for row in inventory.candidates
+                   if row.evidence.get('detail') == 'sugarcube.markup.opaque_replace']
+        address = opaque.locator.locator
+        self.assertEqual(source.decode('utf-8-sig')[address['start']:address['end']].encode(), block)
+        self.assertIsNone(opaque.unit)
+        live = self.adapter.read_live_documents(project)
+        self.assertEqual(self.adapter.render_html(project, [
+            self.translated(row, row.unit.text) for row in occurrences
+        ], live), source)
+        results = [self.translated(row, translations[row.unit.text]) for row in occurrences]
+        expected = source
+        for before, after in translations.items():
+            expected = expected.replace(before.encode(), after.encode())
+        self.assertEqual(self.adapter.render_html(project, results, live), expected)
+        self.assertEqual(self.path.read_bytes(), source)
+
+        def change_payload(plan, sources):
+            return {path: [part.replace('Read the hidden label.', 'Changed payload.') for part in parts]
+                    for path, parts in render_writeback_plan(plan, sources).items()}
+
+        with patch('engine_adapters.sugarcube.render_writeback_plan', side_effect=change_payload):
+            with self.assertRaisesRegex(ValueError, 'sugarcube.writeback.structure_changed'):
+                self.adapter.render_html(project, results, live)
+
+    def test_noninteractive_replace_rejects_unbalanced_and_crossed_macro_boundaries(self):
+        story = read_story(self.original.decode('utf-8-sig'))
+        names = {passage.attributes['name'] for passage in story.passages}
+        for markup in (
+            '<<replace "#badge">>Unclosed content.',
+            '<<replace "#badge">><<replace "#panel">>Only the inner block closes.<</replace>>',
+            '<<replace "#badge">>Malformed close.<</replace extra>>',
+            '<<if $flag>><<replace "#badge">>Crossed close.<</if>><</replace>>',
+            '<<if $flag>><<replace "#badge">><<else>>Crossed arm.<</replace>><</if>>',
+            '<<replace "#badge">><<if $flag>>Unclosed child.<</replace>>',
+            '<<replace "#badge">>Legacy closer.<<endreplace>>Outside text.<</replace>>',
+        ):
+            with self.subTest(markup=markup):
+                raw = escape(f'Before the block.\n{markup}\nAfter the block.')
+                scan = scan_passage(replace(story.passages[0], raw=raw), names)
+                region, = scan.regions
+                self.assertEqual((region.kind, region.detail), ('unsupported', 'sugarcube.markup.unbalanced_macro'))
+                self.assertEqual((region.start, region.end), (0, len(raw)))
+
+    def test_noninteractive_replace_stops_at_ambiguous_macro_arguments(self):
+        story = read_story(self.original.decode('utf-8-sig'))
+        names = {passage.attributes['name'] for passage in story.passages}
+        for nested in ('<<run 1 // >> <</replace>>\n>>', '<<include [[Log >> <</replace>>]]>>'):
+            with self.subTest(nested=nested):
+                raw = escape(f'Before. <<replace "#badge">>{nested} Still inside.')
+                scan = scan_passage(replace(story.passages[0], raw=raw), names)
+                region, = scan.regions
+                self.assertEqual((region.kind, region.detail), ('unsupported', 'sugarcube.markup.unsupported_syntax'))
+                self.assertEqual((region.start, region.end), (0, len(raw)))
+
+    def test_noninteractive_replace_retains_surrounding_branch_context(self):
+        story = read_story(self.original.decode('utf-8-sig'))
+        names = {passage.attributes['name'] for passage in story.passages}
+        raw = escape('<<if $signal>>Before the update.\n<<replace $badge>>Counter text.<</replace>>\n'
+                     'After the update.<<else>>No update was sent.<</if>>')
+        scan = scan_passage(replace(story.passages[0], raw=raw), names)
+        visible = [(region.text, region.branches[0].kind) for region in scan.regions if region.translatable]
+        self.assertEqual(visible, [('Before the update.', 'if'), ('After the update.', 'if'),
+                                   ('No update was sent.', 'else')])
+        self.assertEqual([event.kind for event in scan.events], ['opaque'])
 
     def test_literal_prose_around_link_replace_including_known_passage(self):
         marker = b"Salt &amp; wind.\r\n"
