@@ -388,7 +388,6 @@ class ProjectAnalysisAppGlueTests(unittest.TestCase):
                 )
                 self.window._workflow = workflow
                 self.window._active_command = "project_analysis_workflow"
-                self.window._workflow_step_output_lines = []
                 self.window._on_workflow_step_finished(0)
 
         review_callbacks = [

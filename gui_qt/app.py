@@ -154,6 +154,12 @@ from gui_qt.reports.check_report import (
     summarize_check_output,
     summarize_manifest_writeback,
 )
+from .command_dispatch import (
+    CommandDispatcher,
+    CommandKind,
+    CommandOutputBuffer,
+    CommandSpec,
+)
 from .diagnostics_context import (
     DiagnosticsContext,
     build_diagnostics_context,
@@ -734,7 +740,8 @@ class MainWindow(QMainWindow):
         self._runner_terminal_generation = 0
         self._loading_config_to_ui = False
         self._loading_theme_to_ui = False
-        self._active_command = ""
+        self._active_command: CommandKind | str = ""
+        self._command_dispatcher_instance = self._build_command_dispatcher()
         self._workflow = None
         self._split_status_entries: list[SplitManifestEntry] = []
         self._split_status_selected_manifest_path = ""
@@ -760,19 +767,10 @@ class MainWindow(QMainWindow):
         self._resolved_stage_fact_cache: dict[tuple[WorkMode, str, str], str] = {}
         self._translation_supported_strategies: dict[str, tuple[str, ...]] = {}
         self._translation_profile_models: dict[str, str] = {}
-        self._workflow_step_output_lines: list[str] = []
         self._final_review_findings_cache_key: tuple[str, int, bool] | None = None
         self._final_review_findings_cache: tuple[str, dict[str, object] | None] | None = None
-        self._apply_output_lines: list[str] = []
-        self._recheck_output_lines: list[str] = []
-        self._probe_output_lines: list[str] = []
-        self._profile_probe_output_lines: list[str] = []
-        self._profile_models_output_lines: list[str] = []
         self._profile_models_profile_id = ""
         self._profile_models_connection_id = ""
-        self._translate_preflight_output_lines: list[str] = []
-        self._sugarcube_batch_output_lines: list[str] = []
-        self._sugarcube_keyword_output_lines: list[str] = []
         self._sugarcube_batch_manifest = ""
         self._sugarcube_batch_identity: tuple | None = None
         self._sugarcube_macro_draft_path = ''
@@ -796,7 +794,6 @@ class MainWindow(QMainWindow):
         self._durable_status_poll_timer = QTimer(self)
         self._durable_status_poll_timer.setSingleShot(False)
         self._durable_status_poll_timer.timeout.connect(self._poll_durable_status)
-        self._compare_variants_output_lines: list[str] = []
         self._compare_variants_names = ""
         self._compare_variants_temp_file = ""
         self._keyword_merge_candidates_path = ""
@@ -810,11 +807,6 @@ class MainWindow(QMainWindow):
         self._keyword_candidate_generation = 0
         self._revision_corpus_export_result: RevisionCorpusExportResult | None = None
         self._revision_proposal_stage_result: dict[str, object] | None = None
-        self._split_output_lines: list[str] = []
-        self._repair_output_lines: list[str] = []
-        self._apply_revision_output_lines: list[str] = []
-        self._apply_revision_stdout_lines: list[str] = []
-        self._bootstrap_output_lines: list[str] = []
         self._bootstrap_progress: BootstrapProgressState | None = None
         self._bootstrap_progress_tracker: BootstrapProgressTracker | None = None
         self._workflow_progress: WorkflowProgressState | None = None
@@ -826,13 +818,10 @@ class MainWindow(QMainWindow):
         self._bootstrap_progress_eta_timer.timeout.connect(
             self._on_bootstrap_progress_eta_tick
         )
-        self._work_bootstrap_output_lines: list[str] = []
-        self._template_generation_output_lines: list[str] = []
         self._doctor_summary_mode = ""
         self._doctor_summary_status = ""
         self._doctor_check_completed = False
         self._doctor_run_identity: str | None = None
-        self._doctor_stdout_lines: list[str] = []
         self._doctor_process_error = ""
         self._doctor_stop_reason = ""
         self._doctor_timeout_timer = QTimer(self)
@@ -842,7 +831,6 @@ class MainWindow(QMainWindow):
         self._last_doctor_report: dict | None = None
         self._last_doctor_report_game_root = ""
         self._revision_corpus_doctor_report_stale = False
-        self._build_retry_output_lines: list[str] = []
         self._retry_followup_confirmed: set[str] = set()
         self._writeback_manifest_path = ""
         self._active_apply_export_mode = ""
@@ -1866,7 +1854,7 @@ class MainWindow(QMainWindow):
 
     def _is_doctor_active(self) -> bool:
         """True while an environment check owns the global task slot."""
-        return getattr(self, "_active_command", "") == "doctor"
+        return getattr(self, "_active_command", "") == CommandKind.DOCTOR
 
     def _context_switching_locked(self) -> bool:
         """Whether a running job should freeze workbench context switches.
@@ -1894,29 +1882,16 @@ class MainWindow(QMainWindow):
 
     def _is_bootstrap_work_active(self) -> bool:
         """True while 准备工作目录 owns the global task slot."""
-        return getattr(self, "_active_command", "") == "bootstrap_work"
+        return getattr(self, "_active_command", "") == CommandKind.BOOTSTRAP_WORK
 
     def _is_generate_template_active(self) -> bool:
-        return getattr(self, "_active_command", "") == "generate_template"
+        return getattr(self, "_active_command", "") == CommandKind.GENERATE_TEMPLATE
 
     def _task_stop_button_label(self) -> str:
         """Contextual stop label for page-local and legacy kill controls."""
-        command = getattr(self, "_active_command", "")
-        if command == "generate_template":
-            return "停止生成"
-        if command in {"bootstrap_rag", "bootstrap_source_index"}:
-            return "停止预建"
-        if command == "project_analysis_build_structure":
-            return "停止构建"
-        if command == "project_analysis_generate":
-            return "停止生成"
-        if command == "project_analysis_workflow":
-            return "停止分析"
-        if command == "bootstrap_work":
-            return "停止准备"
-        if command == "doctor":
-            return "停止检查"
-        return "停止"
+        return self._command_dispatcher().stop_label(
+            getattr(self, "_active_command", "")
+        )
 
     def _sync_doctor_prep_button_chrome(self) -> None:
         """Project-bar doctor control: run check / cancel doctor or template gen."""
@@ -2169,19 +2144,10 @@ class MainWindow(QMainWindow):
         if header_status is not None:
             if not running:
                 status_text = "待命"
-            elif self._is_doctor_active():
-                status_text = "环境检查中"
-            elif self._is_bootstrap_work_active():
-                status_text = "准备工作目录中"
-            elif self._is_generate_template_active():
-                status_text = "生成模板中"
-            elif getattr(self, "_active_command", "") in {
-                "bootstrap_rag",
-                "bootstrap_source_index",
-            }:
-                status_text = "预建中"
             else:
-                status_text = "任务运行中"
+                status_text = self._command_dispatcher().shell_status(
+                    getattr(self, "_active_command", "")
+                )
             header_status.setText(status_text)
             header_status.setProperty("status", "running" if running else "idle")
             self._repolish_widget(header_status)
@@ -3165,7 +3131,7 @@ class MainWindow(QMainWindow):
             ) != "yes":
                 return
             self._run_project_analysis_command(
-                "project_analysis_unpublish",
+                CommandKind.PROJECT_ANALYSIS_UNPUBLISH,
                 ["project-analysis-unpublish"],
                 "gemini_translate_batch.py project-analysis-unpublish",
             )
@@ -3202,7 +3168,11 @@ class MainWindow(QMainWindow):
                     for passage in passages:
                         args.extend(['--passage', passage])
                     self._sugarcube_macro_draft_path = str(workspace.draft)
-                    self._run_project_analysis_command('sugarcube_macro_draft', args, SUGARCUBE_MACRO_COPY['entry'])
+                    self._run_project_analysis_command(
+                        CommandKind.SUGARCUBE_MACRO_DRAFT,
+                        args,
+                        SUGARCUBE_MACRO_COPY['entry'],
+                    )
                     return
                 if passages:
                     raise ValueError(SUGARCUBE_MACRO_COPY['existing_draft'])
@@ -3303,7 +3273,7 @@ class MainWindow(QMainWindow):
         self._update_project_analysis_timeline(workflow)
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._active_command = "project_analysis_workflow"
+        self._active_command = CommandKind.PROJECT_ANALYSIS_WORKFLOW
         self._begin_translation_workflow(
             workflow,
             log_heading="正在运行：项目分析",
@@ -3312,7 +3282,7 @@ class MainWindow(QMainWindow):
 
     def _run_project_analysis_command(
         self,
-        command: str,
+        command: CommandKind | str,
         args: list[str],
         log_heading: str,
     ) -> None:
@@ -3409,13 +3379,13 @@ class MainWindow(QMainWindow):
                 return
             args = ["project-analysis-publish", "--source-fingerprint", live_fp]
             self._run_project_analysis_command(
-                "project_analysis_publish",
+                CommandKind.PROJECT_ANALYSIS_PUBLISH,
                 args,
                 "gemini_translate_batch.py project-analysis-publish --source-fingerprint <live>",
             )
         elif dialog.requested_action == "unpublish":
             self._run_project_analysis_command(
-                "project_analysis_unpublish",
+                CommandKind.PROJECT_ANALYSIS_UNPUBLISH,
                 ["project-analysis-unpublish"],
                 "gemini_translate_batch.py project-analysis-unpublish",
             )
@@ -4538,12 +4508,11 @@ class MainWindow(QMainWindow):
             return True
         if page is not None:
             page.set_model_catalog_running(True)
-        self._profile_models_output_lines = []
         self._profile_models_profile_id = profile_id
         self._profile_models_connection_id = identity
         self._append_log(f"=== 正在拉取模型目录：{profile_id} ===\n")
         self._start_cli_command(
-            "profile_models",
+            CommandKind.PROFILE_MODELS,
             self.state.get_batch_script_path(),
             [
                 "profiles-list-models",
@@ -4578,13 +4547,12 @@ class MainWindow(QMainWindow):
 
         from providers.model_capability_probe import BILLABLE_ACK_TOKEN
 
-        self._profile_probe_output_lines = []
         page = self._profiles_page()
         if page is not None:
             page.set_probe_running(True)
         self._append_log(f"=== 正在探测 ModelProfile 能力：{profile_id} ===\n")
         self._start_cli_command(
-            "profile_probe",
+            CommandKind.PROFILE_PROBE,
             self.state.get_batch_script_path(),
             [
                 "profiles-probe",
@@ -6531,7 +6499,7 @@ class MainWindow(QMainWindow):
             message_box_warning(self, "无法选择拆分包", str(exc))
             return
         self._workflow = None
-        self._workflow_step_output_lines = []
+        self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
         self._split_status_selected_manifest_path = manifest_path
         if self._split_status_entries:
             self._update_split_status_selection_ui(manifest_path)
@@ -7221,13 +7189,12 @@ class MainWindow(QMainWindow):
             return
 
         self._show_workbench_log_drawer()
-        self._build_retry_output_lines = []
         self._append_log(
             "\n=== 正在生成补译包："
             f"gemini_translate_batch.py {' '.join(build_retry_cli_args(self._writeback_manifest_path))} ===\n"
         )
         self._start_cli_command(
-            "build_retry",
+            CommandKind.BUILD_RETRY,
             self.state.get_batch_script_path(),
             build_retry_cli_args(self._writeback_manifest_path),
         )
@@ -8513,7 +8480,9 @@ class MainWindow(QMainWindow):
         return WorkbenchModeSession(
             workflow=getattr(self, "_workflow", None),
             workflow_step_output_lines=list(
-                getattr(self, "_workflow_step_output_lines", []) or []
+                self._command_dispatcher()
+                .buffer_for(CommandKind.TRANSLATION_WORKFLOW)
+                .stdout_lines
             ),
             writeback_manifest_path=str(
                 getattr(self, "_writeback_manifest_path", "") or ""
@@ -8543,7 +8512,9 @@ class MainWindow(QMainWindow):
 
     def _restore_mode_session(self, session: WorkbenchModeSession) -> None:
         self._workflow = session.workflow
-        self._workflow_step_output_lines = list(session.workflow_step_output_lines)
+        self._command_dispatcher().buffer_for(
+            CommandKind.TRANSLATION_WORKFLOW
+        ).stdout_lines[:] = list(session.workflow_step_output_lines)
         self._writeback_manifest_path = session.writeback_manifest_path
         self._completed_manifest_snapshot = session.completed_manifest_snapshot
         self._viewing_completed_manifest = session.viewing_completed_manifest
@@ -8710,7 +8681,7 @@ class MainWindow(QMainWindow):
         if reset_session or mode not in self._mode_sessions:
             self._mode_sessions[mode] = WorkbenchModeSession()
             self._workflow = None
-            self._workflow_step_output_lines = []
+            self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
             self._writeback_manifest_path = ""
             self._revision_corpus_export_result = None
             self._revision_proposal_stage_result = None
@@ -10481,16 +10452,16 @@ class MainWindow(QMainWindow):
         )
         active_cmd = getattr(self, "_active_command", "")
         stopping = bool(getattr(self, "_progress_stopping", False)) and active_cmd in {
-            "translation_workflow",
-            "project_analysis_workflow",
-            "bootstrap_work",
+            CommandKind.TRANSLATION_WORKFLOW,
+            CommandKind.PROJECT_ANALYSIS_WORKFLOW,
+            CommandKind.BOOTSTRAP_WORK,
         }
         if getattr(state, "kind", "") == "sync_keywords":
             return sync_keyword_progress_snapshot(
                 state,
                 project_key=project_key,
                 run_id=run_id,
-                stopping=stopping and active_cmd == "translation_workflow",
+                stopping=stopping and active_cmd == CommandKind.TRANSLATION_WORKFLOW,
             )
         if isinstance(state, WorkflowProgressState):
             return workflow_progress_snapshot(
@@ -10653,7 +10624,7 @@ class MainWindow(QMainWindow):
 
     def _on_bootstrap_progress_eta_tick(self) -> None:
         if (
-            self._active_command == "bootstrap_source_index"
+            self._active_command == CommandKind.BOOTSTRAP_SOURCE_INDEX
             and self._bootstrap_progress is not None
         ):
             self._apply_bootstrap_progress_ui()
@@ -10695,7 +10666,7 @@ class MainWindow(QMainWindow):
 
         label_widget = getattr(self, "workflow_progress_label", None)
         state = self._bootstrap_progress
-        if self._active_command == "bootstrap_rag" and (
+        if self._active_command == CommandKind.BOOTSTRAP_RAG and (
             self.kill_btn.isEnabled() or bool(getattr(self, "_progress_stopping", False))
         ):
             workflow_state = getattr(self, "_workflow_progress", None)
@@ -10889,7 +10860,7 @@ class MainWindow(QMainWindow):
             # callback can interpret an old report as current evidence.
             self._doctor_timeout_timer.stop()
             self._doctor_run_identity = None
-            self._doctor_stdout_lines.clear()
+            self._command_dispatcher().clear_buffer(CommandKind.DOCTOR)
             self._doctor_stop_reason = "discarded" if runner_active else ""
             self._active_command = ""
             self._set_doctor_summary(stale_summary())
@@ -10943,7 +10914,7 @@ class MainWindow(QMainWindow):
         if revision_page is not None:
             revision_page.reset_project()
         self._workflow = None
-        self._workflow_step_output_lines = []
+        self._command_dispatcher().clear_all_buffers()
         self._revision_corpus_export_result = None
         self._revision_proposal_stage_result = None
         self._clear_completed_manifest_snapshot()
@@ -12162,7 +12133,6 @@ class MainWindow(QMainWindow):
         self._focus_workbench_status_tab(_BATCH_STAGE_PREPARE)
         self._show_workbench_log_drawer()
         self._doctor_run_identity = self._readiness_project_identity()
-        self._doctor_stdout_lines = []
         self._doctor_process_error = ""
         self._doctor_stop_reason = ""
         self._doctor_check_completed = False
@@ -12172,7 +12142,7 @@ class MainWindow(QMainWindow):
         self._set_doctor_summary(running_summary())
         self._append_log(DOCTOR_RUN_COPY["starting"])
         started = self._start_cli_command(
-            "doctor",
+            CommandKind.DOCTOR,
             self.state.get_batch_script_path(),
             doctor_cli_args(self.state.config_path),
         )
@@ -12196,7 +12166,7 @@ class MainWindow(QMainWindow):
         """Consume only this invocation's stdout envelope after the process settles."""
         self._doctor_timeout_timer.stop()
         identity, self._doctor_run_identity = self._doctor_run_identity, None
-        stdout, self._doctor_stdout_lines = "\n".join(self._doctor_stdout_lines), []
+        stdout = self._command_dispatcher().buffer_for(CommandKind.DOCTOR).take_stdout_text()
         self._active_command = ""
         self._set_task_running(False)
         if getattr(self, "_shutdown_requested", False):
@@ -12478,7 +12448,6 @@ class MainWindow(QMainWindow):
         self._focus_workbench_main_tab(special_route=_SHELL_ROUTE_PROJECT_PREPARE)
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._work_bootstrap_output_lines = []
         self._workflow_progress = create_workflow_progress_state("work_bootstrap")
         self._workflow_progress_base_facts = []
         # 项目与环境只有环境检查页；准备进度折叠进同一项目状态摘要。
@@ -12494,7 +12463,7 @@ class MainWindow(QMainWindow):
         self._apply_workflow_progress_ui()
         self._append_log("=== 正在运行：gemini_translate_batch.py bootstrap-work ===\n")
         self._start_cli_command(
-            "bootstrap_work",
+            CommandKind.BOOTSTRAP_WORK,
             self.state.get_batch_script_path(),
             ["bootstrap-work"],
         )
@@ -12542,7 +12511,6 @@ class MainWindow(QMainWindow):
         self._focus_workbench_main_tab(special_route=_SHELL_ROUTE_PROJECT_PREPARE)
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._template_generation_output_lines = []
         self._focus_workbench_status_tab(_BATCH_STAGE_PREPARE)
         running_summary = running_template_generation_summary()
         doctor_summary = template_generation_to_doctor_summary(running_summary)
@@ -12555,7 +12523,7 @@ class MainWindow(QMainWindow):
         )
         self._append_log("=== 正在运行：gemini_translate_batch.py generate-template ===\n")
         self._start_cli_command(
-            "generate_template",
+            CommandKind.GENERATE_TEMPLATE,
             self.state.get_batch_script_path(),
             ["generate-template"],
         )
@@ -12636,7 +12604,7 @@ class MainWindow(QMainWindow):
                     bootstrap_disabled_message("rag"),
                 )
                 return False
-            command = "bootstrap_rag"
+            command = CommandKind.BOOTSTRAP_RAG
             args = ["bootstrap-rag", "--skip-prepare"]
             log_heading = "gemini_translate_batch.py bootstrap-rag --skip-prepare"
             running_summary = running_bootstrap_summary("rag")
@@ -12648,7 +12616,7 @@ class MainWindow(QMainWindow):
                     bootstrap_disabled_message("source_index"),
                 )
                 return False
-            command = "bootstrap_source_index"
+            command = CommandKind.BOOTSTRAP_SOURCE_INDEX
             args = ["bootstrap-source-index", "--skip-prepare"]
             log_heading = "gemini_translate_batch.py bootstrap-source-index --skip-prepare"
             running_summary = running_bootstrap_summary("source_index")
@@ -12662,7 +12630,6 @@ class MainWindow(QMainWindow):
             log_heading += ' --strategy gemini_batch'
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._bootstrap_output_lines = []
         self._progress_stopping = False
         self._workflow_progress_run_id = ""
         progress = create_bootstrap_progress_state(kind)
@@ -12819,14 +12786,13 @@ class MainWindow(QMainWindow):
         self._readiness_preflight_identity = self._readiness_task_identity()
         self._readiness_preflight_status = "running"
         self._readiness_preflight_payload = None
-        self._translate_preflight_output_lines = []
         self._clear_log_view()
         self._show_workbench_log_drawer()
         self._append_log(
             "=== 正在生成启动前预检摘要（不调用 Provider） ===\n"
         )
         started = self._start_cli_command(
-            "translate_preflight",
+            CommandKind.TRANSLATE_PREFLIGHT,
             self.state.get_batch_script_path(),
             args,
         )
@@ -12845,14 +12811,19 @@ class MainWindow(QMainWindow):
         if not ready:
             message_box_information(self, KEYWORD_CANDIDATE_COPY['unavailable_title'], reason)
             return
-        self._sugarcube_keyword_output_lines = []
-        self._start_cli_command('sugarcube_keywords', self.state.get_batch_script_path(),
-                                ['sugarcube-keywords', '--output', 'json', '--non-interactive'])
+        self._start_cli_command(
+            CommandKind.SUGARCUBE_KEYWORDS,
+            self.state.get_batch_script_path(),
+            ['sugarcube-keywords', '--output', 'json', '--non-interactive'],
+        )
 
     def _finish_sugarcube_keyword_screen(self):
         copy = KEYWORD_CANDIDATE_COPY
+        output = self._command_dispatcher().buffer_for(
+            CommandKind.SUGARCUBE_KEYWORDS
+        ).stdout_text()
         try:
-            envelope = cli_contract.parse_result_envelope('\n'.join(self._sugarcube_keyword_output_lines)) or {}
+            envelope = cli_contract.parse_result_envelope(output) or {}
         except ValueError:
             envelope = {}
         self._active_command = ''
@@ -12909,9 +12880,9 @@ class MainWindow(QMainWindow):
         self._pending_translation_start = {
             "offline_batch": True, "readiness_identity": self._readiness_task_identity(),
         }
-        self._translate_preflight_output_lines = []
         if not self._start_cli_command(
-            "translate_preflight", self.state.get_batch_script_path(),
+            CommandKind.TRANSLATE_PREFLIGHT,
+            self.state.get_batch_script_path(),
             [*args, "--output", "json", "--non-interactive"],
         ):
             self._pending_translation_start = None
@@ -12973,14 +12944,19 @@ class MainWindow(QMainWindow):
                 return
         if command == "submit" and (limit := self._submit_max_cost_from_config()) is not None:
             args.extend(["--max-cost", str(limit)])
-        self._sugarcube_batch_output_lines = []
-        self._start_cli_command("sugarcube_batch", self.state.get_batch_script_path(),
-                                [*args, "--output", "json", "--non-interactive"])
+        self._start_cli_command(
+            CommandKind.SUGARCUBE_BATCH,
+            self.state.get_batch_script_path(),
+            [*args, "--output", "json", "--non-interactive"],
+        )
 
     def _finish_sugarcube_batch_operation(self):
         copy = SUGARCUBE_BATCH_COPY
+        output = self._command_dispatcher().buffer_for(
+            CommandKind.SUGARCUBE_BATCH
+        ).stdout_text()
         try:
-            envelope = cli_contract.parse_result_envelope("\n".join(self._sugarcube_batch_output_lines)) or {}
+            envelope = cli_contract.parse_result_envelope(output) or {}
         except ValueError:
             envelope = {}
         result = envelope.get("result") or {}
@@ -13208,11 +13184,11 @@ class MainWindow(QMainWindow):
     ) -> None:
         self._workflow = workflow
         self._active_command = (
-            "project_analysis_workflow"
+            CommandKind.PROJECT_ANALYSIS_WORKFLOW
             if self._current_work_mode() == WorkMode.PROJECT_ANALYSIS
-            else "translation_workflow"
+            else CommandKind.TRANSLATION_WORKFLOW
         )
-        self._workflow_step_output_lines = []
+        self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
         self._focus_workbench_status_tab(status_tab)
         self._append_log(f"=== {log_heading} ===\n")
         self._run_workflow_current_step()
@@ -13411,8 +13387,8 @@ class MainWindow(QMainWindow):
                 self._show_workbench_log_drawer()
                 self._workflow = split_workflow
                 self._refresh_diagnostics_context()
-                self._active_command = "translation_workflow"
-                self._workflow_step_output_lines = []
+                self._active_command = CommandKind.TRANSLATION_WORKFLOW
+                self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
                 self._focus_workbench_status_tab(_BATCH_STAGE_EXECUTE)
                 self._append_log("=== 正在刷新全部拆分包状态 ===\n")
                 self._run_workflow_current_step()
@@ -13471,8 +13447,8 @@ class MainWindow(QMainWindow):
         self._show_workbench_log_drawer()
         self._workflow = workflow
         self._refresh_diagnostics_context()
-        self._active_command = "translation_workflow"
-        self._workflow_step_output_lines = []
+        self._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
         self._focus_workbench_status_tab(_BATCH_STAGE_EXECUTE)
         self._append_log(f"=== 正在继续最新 {spec.label} 任务 ===\n")
         self._run_workflow_current_step()
@@ -13515,14 +13491,16 @@ class MainWindow(QMainWindow):
         self._show_workbench_log_drawer()
         self._workflow = workflow
         self._refresh_diagnostics_context()
-        self._active_command = "translation_workflow"
-        self._workflow_step_output_lines = []
+        self._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
         self._focus_workbench_status_tab(_BATCH_STAGE_EXECUTE)
         self._append_log(f"=== 正在批量提交剩余拆分包（{pending_count} 个） ===\n")
         self._run_workflow_current_step()
 
     def _on_kill(self):
-        self._stop_durable_status_poll(preserve_identity=self._active_command == "translation_workflow")
+        self._stop_durable_status_poll(
+            preserve_identity=self._active_command == CommandKind.TRANSLATION_WORKFLOW
+        )
         if self._is_doctor_active():
             self._stop_doctor_command("cancelled")
             return
@@ -13535,12 +13513,19 @@ class MainWindow(QMainWindow):
             eta_timer = getattr(self, "_bootstrap_progress_eta_timer", None)
             if eta_timer is not None:
                 eta_timer.stop()
-            if active_cmd in {"bootstrap_source_index", "bootstrap_rag"} and getattr(
+            if active_cmd in {
+                CommandKind.BOOTSTRAP_SOURCE_INDEX,
+                CommandKind.BOOTSTRAP_RAG,
+            } and getattr(
                 self, "_bootstrap_progress", None
             ) is not None:
                 self._apply_bootstrap_progress_ui()
-            elif active_cmd in {"translation_workflow", "project_analysis_workflow", "bootstrap_work"}:
-                if active_cmd == "translation_workflow" and isinstance(
+            elif active_cmd in {
+                CommandKind.TRANSLATION_WORKFLOW,
+                CommandKind.PROJECT_ANALYSIS_WORKFLOW,
+                CommandKind.BOOTSTRAP_WORK,
+            }:
+                if active_cmd == CommandKind.TRANSLATION_WORKFLOW and isinstance(
                     getattr(self, "_workflow", None), SyncTranslationWorkflow
                 ):
                     sync_page = getattr(self, "sync_translation_page", None)
@@ -13778,7 +13763,6 @@ class MainWindow(QMainWindow):
         self._clear_log_view()
         # Workbench entry (P2a): keep user on batch · 执行 with drawer logs.
         self._show_workbench_log_drawer()
-        self._probe_output_lines = []
         base_context = build_diagnostics_context(
             engine=self._active_project_engine(),
             latest_manifest_path=manifest_path,
@@ -13804,7 +13788,7 @@ class MainWindow(QMainWindow):
         self._append_log(
             f"=== 正在试跑样本请求：gemini_translate_batch.py {' '.join(args)} ===\n"
         )
-        self._start_cli_command("probe", self.state.get_batch_script_path(), args)
+        self._start_cli_command(CommandKind.PROBE, self.state.get_batch_script_path(), args)
 
     def _cleanup_compare_variants_temp_file(self) -> None:
         temp_file = self._compare_variants_temp_file
@@ -13828,7 +13812,6 @@ class MainWindow(QMainWindow):
 
         self._clear_log_view()
         self._expand_diagnostics_log()
-        self._compare_variants_output_lines = []
         variants = list(options["variants"])
         variant_names = format_variant_names(variants)
         self._compare_variants_names = variant_names
@@ -13868,7 +13851,7 @@ class MainWindow(QMainWindow):
             f"=== 正在运行翻译 A/B 对比：gemini_translate_batch.py {' '.join(args)} ===\n"
         )
         self._start_cli_command(
-            "compare_variants",
+            CommandKind.COMPARE_VARIANTS,
             self.state.get_batch_script_path(),
             args,
         )
@@ -13887,7 +13870,6 @@ class MainWindow(QMainWindow):
         self._clear_log_view()
         # Workbench entry (P2a): keep user on batch · 执行 with drawer logs.
         self._show_workbench_log_drawer()
-        self._split_output_lines = []
         base_context = build_diagnostics_context(
             engine=self._active_project_engine(),
             latest_manifest_path=manifest_path,
@@ -13913,7 +13895,7 @@ class MainWindow(QMainWindow):
         self._append_log(
             f"=== 正在拆分翻译包：gemini_translate_batch.py {' '.join(args)} ===\n"
         )
-        self._start_cli_command("split", self.state.get_batch_script_path(), args)
+        self._start_cli_command(CommandKind.SPLIT, self.state.get_batch_script_path(), args)
 
     def _repair_search_roots(self) -> list[str]:
         roots: list[str] = []
@@ -14112,7 +14094,6 @@ class MainWindow(QMainWindow):
         self._mark_revision_corpus_doctor_report_stale()
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._repair_output_lines = []
         base_context = build_diagnostics_context(
             engine=self._active_project_engine(),
             latest_manifest_path=manifest_path,
@@ -14144,7 +14125,7 @@ class MainWindow(QMainWindow):
         self._append_log(
             f"=== 正在同步修补：gemini_translate_batch.py {' '.join(args)} ===\n"
         )
-        self._start_cli_command("repair", self.state.get_batch_script_path(), args)
+        self._start_cli_command(CommandKind.REPAIR, self.state.get_batch_script_path(), args)
 
     def _on_recheck_writeback(self) -> None:
         spec = work_mode_spec(self._current_work_mode())
@@ -14178,7 +14159,6 @@ class MainWindow(QMainWindow):
         manifest_path = self._writeback_manifest_path
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._recheck_output_lines = []
         self._focus_workbench_status_tab(_BATCH_STAGE_RESULT)
         self._set_writeback_summary(
             running_writeback_summary(
@@ -14192,7 +14172,7 @@ class MainWindow(QMainWindow):
             f"=== {BATCH_WRITEBACK_DIALOG_COPY['recheck_log_prefix']}："
             f"gemini_translate_batch.py {' '.join(args)} ===\n"
         )
-        self._start_cli_command("recheck", self.state.get_batch_script_path(), args)
+        self._start_cli_command(CommandKind.RECHECK, self.state.get_batch_script_path(), args)
 
     def _on_apply_writeback(self):
         if not work_mode_spec(self._current_work_mode()).supports_translation_writeback:
@@ -14242,7 +14222,6 @@ class MainWindow(QMainWindow):
         self._active_apply_export_mode = "apply"
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._apply_output_lines = []
         self._focus_workbench_status_tab(_BATCH_STAGE_RESULT)
         self._set_writeback_summary(running_writeback_summary(manifest_path=manifest_path))
         self._append_log(
@@ -14250,7 +14229,7 @@ class MainWindow(QMainWindow):
             f"gemini_translate_batch.py apply {manifest_path} ===\n"
         )
         self._start_cli_command(
-            "apply",
+            CommandKind.APPLY,
             self.state.get_batch_script_path(),
             ["apply", manifest_path, "--output", "json", "--non-interactive"],
         )
@@ -14383,7 +14362,6 @@ class MainWindow(QMainWindow):
         self._active_apply_export_mode = choice.mode
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._apply_output_lines = []
         self._focus_workbench_status_tab(_BATCH_STAGE_RESULT)
         self._set_writeback_summary(
             running_writeback_summary(manifest_path=manifest_snapshot)
@@ -14394,7 +14372,7 @@ class MainWindow(QMainWindow):
             + " ===\n"
         )
         self._start_cli_command(
-            "apply",
+            CommandKind.APPLY,
             self.state.get_batch_script_path(),
             args,
         )
@@ -14696,8 +14674,6 @@ class MainWindow(QMainWindow):
         self._mark_revision_corpus_doctor_report_stale()
         self._clear_log_view()
         self._show_workbench_log_drawer()
-        self._apply_revision_output_lines = []
-        self._apply_revision_stdout_lines = []
         self._focus_workbench_status_tab(_BATCH_STAGE_RESULT)
         self._set_writeback_summary(
             running_writeback_summary(
@@ -14713,7 +14689,7 @@ class MainWindow(QMainWindow):
             f"=== {REVISION_WRITEBACK_DIALOG_COPY['log_prefix']}：{command_label} ===\n"
         )
         self._start_cli_command(
-            "apply_revision",
+            CommandKind.APPLY_REVISION,
             self.state.get_batch_script_path(),
             args,
         )
@@ -14756,26 +14732,235 @@ class MainWindow(QMainWindow):
             return ""
         return str(Path(match.group(1).strip()) / "manifest.json")
 
-    # --- Runner callbacks ---
+    # --- Runner callbacks & command dispatch ---
+
+    def _command_dispatcher(self) -> CommandDispatcher:
+        """Return (lazily creating for test stubs) the MainWindow command registry."""
+        dispatcher = self.__dict__.get("_command_dispatcher_instance")
+        if dispatcher is None:
+            dispatcher = self._build_command_dispatcher()
+            self._command_dispatcher_instance = dispatcher
+        return dispatcher
+
+    def _on_workflow_progress_line(self, text: str) -> None:
+        self._workflow_progress = update_workflow_progress_from_line(
+            text,
+            self._workflow_progress,
+        )
+        self._schedule_progress_ui_flush()
+
+    def _on_bootstrap_progress_line(self, kind: CommandKind, text: str) -> None:
+        if self._bootstrap_progress is not None:
+            self._bootstrap_progress = update_bootstrap_progress_from_line(
+                text,
+                self._bootstrap_progress,
+            )
+        if kind == CommandKind.BOOTSTRAP_RAG:
+            self._workflow_progress = update_workflow_progress_from_line(
+                text,
+                self._workflow_progress,
+            )
+        self._schedule_progress_ui_flush()
+
+    def _on_doctor_runner_error(self, message: str) -> None:
+        self._doctor_process_error = message
+
+    def _build_command_dispatcher(self) -> CommandDispatcher:
+        """Build the declarative registry for all runner-backed MainWindow commands."""
+        return CommandDispatcher(
+            (
+                CommandSpec(
+                    kind=CommandKind.TRANSLATION_WORKFLOW,
+                    capture_stdout=True,
+                    error_channel="stdout",
+                    on_line=self._on_workflow_progress_line,
+                    on_flush_progress=self._apply_workflow_progress_ui,
+                    on_error=lambda _msg: self._stop_durable_status_poll(
+                        preserve_identity=True
+                    ),
+                    on_finished=lambda code, _buf: self._on_workflow_step_finished(code),
+                    stop_label="停止",
+                    shell_status="任务运行中",
+                ),
+                CommandSpec(
+                    kind=CommandKind.PROJECT_ANALYSIS_WORKFLOW,
+                    capture_stdout=True,
+                    error_channel="stdout",
+                    buffer_key=CommandKind.TRANSLATION_WORKFLOW,
+                    on_line=self._on_workflow_progress_line,
+                    on_flush_progress=self._apply_workflow_progress_ui,
+                    on_finished=lambda code, _buf: self._on_workflow_step_finished(code),
+                    stop_label="停止分析",
+                    shell_status="任务运行中",
+                ),
+                CommandSpec(
+                    kind=CommandKind.APPLY,
+                    capture_stdout=True,
+                    error_channel="stdout",
+                    on_finished=self._finish_apply_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.RECHECK,
+                    capture_stdout=True,
+                    error_channel="stdout",
+                    on_finished=self._finish_recheck_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.DOCTOR,
+                    capture_stdout=True,
+                    on_error=self._on_doctor_runner_error,
+                    on_finished=lambda code, _buf: self._finish_doctor_command(code),
+                    stop_label="停止检查",
+                    shell_status="环境检查中",
+                ),
+                CommandSpec(
+                    kind=CommandKind.TRANSLATE_PREFLIGHT,
+                    capture_stdout=True,
+                    on_finished=self._finish_translate_preflight_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.SUGARCUBE_BATCH,
+                    capture_stdout=True,
+                    on_finished=lambda _code, _buf: self._finish_sugarcube_batch_operation(),
+                ),
+                CommandSpec(
+                    kind=CommandKind.SUGARCUBE_KEYWORDS,
+                    capture_stdout=True,
+                    on_finished=lambda _code, _buf: self._finish_sugarcube_keyword_screen(),
+                ),
+                CommandSpec(
+                    kind=CommandKind.SUGARCUBE_MACRO_DRAFT,
+                    on_finished=self._finish_sugarcube_macro_draft_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.PROFILE_PROBE,
+                    capture_lines=True,
+                    on_finished=self._finish_profile_probe_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.PROFILE_MODELS,
+                    capture_lines=True,
+                    on_finished=self._finish_profile_models_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.PROBE,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_finished=self._finish_probe_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.COMPARE_VARIANTS,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_error=lambda _msg: self._cleanup_compare_variants_temp_file(),
+                    on_shutdown=self._cleanup_compare_variants_temp_file,
+                    on_finished=self._finish_compare_variants_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.SPLIT,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_finished=self._finish_split_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.REPAIR,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_finished=self._finish_repair_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.APPLY_REVISION,
+                    capture_stdout=True,
+                    capture_lines=True,
+                    on_finished=self._finish_apply_revision_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.BUILD_RETRY,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_finished=self._finish_build_retry_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.BOOTSTRAP_RAG,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_line=lambda text: self._on_bootstrap_progress_line(
+                        CommandKind.BOOTSTRAP_RAG, text
+                    ),
+                    on_flush_progress=self._apply_bootstrap_progress_ui,
+                    on_finished=lambda code, buf: self._finish_bootstrap_command(
+                        CommandKind.BOOTSTRAP_RAG, code, buf
+                    ),
+                    stop_label="停止预建",
+                    shell_status="预建中",
+                ),
+                CommandSpec(
+                    kind=CommandKind.BOOTSTRAP_SOURCE_INDEX,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_line=lambda text: self._on_bootstrap_progress_line(
+                        CommandKind.BOOTSTRAP_SOURCE_INDEX, text
+                    ),
+                    on_flush_progress=self._apply_bootstrap_progress_ui,
+                    on_finished=lambda code, buf: self._finish_bootstrap_command(
+                        CommandKind.BOOTSTRAP_SOURCE_INDEX, code, buf
+                    ),
+                    stop_label="停止预建",
+                    shell_status="预建中",
+                ),
+                CommandSpec(
+                    kind=CommandKind.BOOTSTRAP_WORK,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_line=self._on_workflow_progress_line,
+                    on_flush_progress=self._apply_workflow_progress_ui,
+                    on_finished=self._finish_bootstrap_work_command,
+                    stop_label="停止准备",
+                    shell_status="准备工作目录中",
+                ),
+                CommandSpec(
+                    kind=CommandKind.GENERATE_TEMPLATE,
+                    capture_lines=True,
+                    error_channel="lines",
+                    on_finished=self._finish_generate_template_command,
+                    stop_label="停止生成",
+                    shell_status="生成模板中",
+                ),
+                CommandSpec(
+                    kind=CommandKind.PROJECT_ANALYSIS_BUILD_STRUCTURE,
+                    on_finished=lambda code, buf: self._finish_project_analysis_action_command(
+                        "项目结构构建", code, buf
+                    ),
+                    stop_label="停止构建",
+                ),
+                CommandSpec(
+                    kind=CommandKind.PROJECT_ANALYSIS_GENERATE,
+                    on_finished=lambda code, buf: self._finish_project_analysis_action_command(
+                        "项目摘要生成", code, buf
+                    ),
+                    stop_label="停止生成",
+                ),
+                CommandSpec(
+                    kind=CommandKind.PROJECT_ANALYSIS_PUBLISH,
+                    on_finished=lambda code, buf: self._finish_project_analysis_action_command(
+                        "项目摘要启用", code, buf
+                    ),
+                ),
+                CommandSpec(
+                    kind=CommandKind.PROJECT_ANALYSIS_UNPUBLISH,
+                    on_finished=lambda code, buf: self._finish_project_analysis_action_command(
+                        "项目摘要停用", code, buf
+                    ),
+                ),
+            )
+        )
 
     def _on_cli_stdout_line_ready(self, text: str):
         """Collect command results without GUI startup or stderr diagnostics."""
-        if self._active_command in {"translation_workflow", "project_analysis_workflow"}:
-            self._workflow_step_output_lines.append(text)
-        elif self._active_command == "apply":
-            self._apply_output_lines.append(text)
-        elif self._active_command == "recheck":
-            self._recheck_output_lines.append(text)
-        elif self._active_command == "doctor":
-            self._doctor_stdout_lines.append(text)
-        elif self._active_command == "translate_preflight":
-            self._translate_preflight_output_lines.append(text)
-        elif self._active_command == "sugarcube_batch":
-            self._sugarcube_batch_output_lines.append(text)
-        elif self._active_command == 'sugarcube_keywords':
-            self._sugarcube_keyword_output_lines.append(text)
-        elif self._active_command == "apply_revision":
-            self._apply_revision_stdout_lines.append(text)
+        self._command_dispatcher().handle_stdout_line(
+            getattr(self, "_active_command", ""),
+            text,
+        )
 
     def _on_cli_stderr_line_ready(self, text: str) -> None:
         if self._is_doctor_active():
@@ -14785,52 +14970,10 @@ class MainWindow(QMainWindow):
         if self._is_doctor_active() or getattr(self, "_doctor_stop_reason", "") == "discarded":
             # Machine stdout can be large; show only stderr diagnostics.
             return
-        if self._active_command in {"translation_workflow", "project_analysis_workflow"}:
-            self._workflow_progress = update_workflow_progress_from_line(
-                text,
-                self._workflow_progress,
-            )
-            self._schedule_progress_ui_flush()
-        elif self._active_command in {"apply", "recheck"}:
-            pass
-        elif self._active_command == "probe":
-            self._probe_output_lines.append(text)
-        elif self._active_command == "profile_probe":
-            self._profile_probe_output_lines.append(text)
-        elif self._active_command == "profile_models":
-            self._profile_models_output_lines.append(text)
-        elif self._active_command == "compare_variants":
-            self._compare_variants_output_lines.append(text)
-        elif self._active_command == "split":
-            self._split_output_lines.append(text)
-        elif self._active_command == "repair":
-            self._repair_output_lines.append(text)
-        elif self._active_command == "apply_revision":
-            self._apply_revision_output_lines.append(text)
-        elif self._active_command == "build_retry":
-            self._build_retry_output_lines.append(text)
-        elif self._active_command in {"bootstrap_rag", "bootstrap_source_index"}:
-            self._bootstrap_output_lines.append(text)
-            if self._bootstrap_progress is not None:
-                self._bootstrap_progress = update_bootstrap_progress_from_line(
-                    text,
-                    self._bootstrap_progress,
-                )
-            if self._active_command == "bootstrap_rag":
-                self._workflow_progress = update_workflow_progress_from_line(
-                    text,
-                    self._workflow_progress,
-                )
-            self._schedule_progress_ui_flush()
-        elif self._active_command == "bootstrap_work":
-            self._work_bootstrap_output_lines.append(text)
-            self._workflow_progress = update_workflow_progress_from_line(
-                text,
-                self._workflow_progress,
-            )
-            self._schedule_progress_ui_flush()
-        elif self._active_command == "generate_template":
-            self._template_generation_output_lines.append(text)
+        self._command_dispatcher().handle_line(
+            getattr(self, "_active_command", ""),
+            text,
+        )
         self._append_log(text)
 
     def _schedule_progress_ui_flush(self) -> None:
@@ -14846,13 +14989,9 @@ class MainWindow(QMainWindow):
         if not self._workflow_progress_dirty:
             return
         self._workflow_progress_dirty = False
-        if self._active_command == "bootstrap_source_index":
-            self._apply_bootstrap_progress_ui()
-        elif self._active_command in {"bootstrap_rag", "bootstrap_work", "translation_workflow", "project_analysis_workflow"}:
-            if self._active_command == "bootstrap_rag":
-                self._apply_bootstrap_progress_ui()
-            else:
-                self._apply_workflow_progress_ui()
+        self._command_dispatcher().flush_progress(
+            getattr(self, "_active_command", "")
+        )
 
     def _clear_log_view(self) -> None:
         pending = getattr(self, "_pending_log_lines", None)
@@ -14938,7 +15077,7 @@ class MainWindow(QMainWindow):
 
     def _start_cli_command(
         self,
-        command: str,
+        command: CommandKind | str,
         script_path: str | Path,
         args: list[str],
     ) -> bool:
@@ -14957,7 +15096,8 @@ class MainWindow(QMainWindow):
         terminal_generation = int(
             getattr(self, "_runner_terminal_generation", 0)
         )
-        self._active_command = command
+        resolved = self._command_dispatcher().begin(command)
+        self._active_command = resolved if resolved is not None else command
         self._set_task_running(True)
         started = self.runner.run(script_path, args)
         if started is not False:
@@ -15267,7 +15407,7 @@ class MainWindow(QMainWindow):
             if progress_kind
             else None
         )
-        self._workflow_step_output_lines = []
+        self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
         self._set_workflow_summary("running", step.heading, step.message, facts)
         self._apply_workflow_progress_ui()
         if isinstance(self._workflow, SyncTranslationWorkflow) and step.key in {
@@ -15559,34 +15699,10 @@ class MainWindow(QMainWindow):
         if getattr(self, "_doctor_stop_reason", "") == "discarded":
             return
         self._append_log(message)
+        active_command = getattr(self, "_active_command", "")
+        self._command_dispatcher().handle_error(active_command, message)
         if self._is_doctor_active():
-            self._doctor_process_error = message
             return
-        if self._active_command in {"translation_workflow", "project_analysis_workflow"}:
-            self._workflow_step_output_lines.append(message)
-        elif self._active_command == "apply":
-            self._apply_output_lines.append(message)
-        elif self._active_command == "recheck":
-            self._recheck_output_lines.append(message)
-        elif self._active_command == "probe":
-            self._probe_output_lines.append(message)
-        elif self._active_command == "compare_variants":
-            self._compare_variants_output_lines.append(message)
-            self._cleanup_compare_variants_temp_file()
-        elif self._active_command == "split":
-            self._split_output_lines.append(message)
-        elif self._active_command == "repair":
-            self._repair_output_lines.append(message)
-        elif self._active_command == "build_retry":
-            self._build_retry_output_lines.append(message)
-        elif self._active_command in {"bootstrap_rag", "bootstrap_source_index"}:
-            self._bootstrap_output_lines.append(message)
-        elif self._active_command == "bootstrap_work":
-            self._work_bootstrap_output_lines.append(message)
-        elif self._active_command == "generate_template":
-            self._template_generation_output_lines.append(message)
-        if self._active_command == "translation_workflow":
-            self._stop_durable_status_poll(preserve_identity=True)
         self._reveal_log_for_active_context()
         self.statusBar().showMessage("任务运行失败，请查看运行日志。", 6000)
 
@@ -15601,612 +15717,623 @@ class MainWindow(QMainWindow):
         if self._is_doctor_active():
             self._finish_doctor_command(exit_code)
             return
+        active_command = getattr(self, "_active_command", "")
         if getattr(self, "_shutdown_requested", False):
-            if self._active_command == "compare_variants":
-                self._cleanup_compare_variants_temp_file()
+            self._command_dispatcher().handle_shutdown(active_command)
             self._durable_status_identity_dir = None
             self._active_command = ""
             self._workflow = None
             self._set_task_running(False)
             return
-        if self._active_command in {"translation_workflow", "project_analysis_workflow"}:
-            self._on_workflow_step_finished(exit_code)
-            return
-
-        if self._active_command == "apply":
-            self._invalidate_manifest_caches(self._writeback_manifest_path or None)
-            apply_output = "\n".join(self._apply_output_lines)
-            try:
-                envelope = cli_contract.parse_result_envelope(apply_output)
-            except ValueError:
-                envelope = None
-            if envelope is not None:
-                summary = summarize_apply_envelope(
-                    envelope,
-                    exit_code,
-                    manifest_path=self._writeback_manifest_path,
-                )
-            else:
-                summary = summarize_apply_output(
-                    apply_output,
-                    exit_code,
-                    manifest_path=self._writeback_manifest_path,
-                )
-            apply_export_mode = getattr(self, "_active_apply_export_mode", "apply")
-            self._set_writeback_summary(summary)
-            self._refresh_diagnostics_context()
-            if exit_code == 0:
-                self._refresh_workflow_from_latest_manifest()
-                if apply_export_mode != EXPORT_ONLY_MODE:
-                    self._handle_post_apply_registry_sync()
-            self._active_command = ""
-            self._active_apply_export_mode = ""
+        if not self._command_dispatcher().handle_finished(active_command, exit_code):
             self._set_task_running(False)
-            if exit_code == 0:
-                if apply_export_mode == EXPORT_ONLY_MODE:
-                    self.statusBar().showMessage("翻译文件导出完成。", 6000)
-                elif apply_export_mode == APPLY_EXPORT_MODE:
-                    self.statusBar().showMessage("写回并导出完成。", 6000)
-                else:
-                    self.statusBar().showMessage("翻译写回完成。", 6000)
-            else:
-                self.statusBar().showMessage("操作失败，请查看诊断日志。", 8000)
-            return
 
-        if self._active_command == "recheck":
-            manifest_path = self._writeback_manifest_path
-            self._invalidate_manifest_caches(manifest_path or None)
-            self._update_writeback_from_check(
-                "\n".join(self._recheck_output_lines),
+    def _finish_apply_command(self, exit_code: int, buf: CommandOutputBuffer) -> None:
+        self._invalidate_manifest_caches(self._writeback_manifest_path or None)
+        apply_output = buf.stdout_text()
+        try:
+            envelope = cli_contract.parse_result_envelope(apply_output)
+        except ValueError:
+            envelope = None
+        if envelope is not None:
+            summary = summarize_apply_envelope(
+                envelope,
                 exit_code,
-                manifest_path,
+                manifest_path=self._writeback_manifest_path,
             )
-            self._active_command = ""
-            self._set_task_running(False)
-            if exit_code == 0:
-                self._refresh_workflow_from_latest_manifest()
-            if exit_code != 0:
-                self.statusBar().showMessage("重新检查失败，请查看诊断日志。", 8000)
-            else:
-                summary = self._current_writeback_summary()
-                if summary.status == "safe":
-                    self.statusBar().showMessage("重新检查完成，当前可写回。", 6000)
-                elif summary.status == "warn":
-                    self.statusBar().showMessage("重新检查完成，仍需处理问题。", 6000)
-                elif summary.status == "block":
-                    self.statusBar().showMessage("重新检查完成，当前禁止写回。", 6000)
-                else:
-                    self.statusBar().showMessage("重新检查完成。", 6000)
-            return
-
-        if self._active_command == "sugarcube_batch":
-            self._finish_sugarcube_batch_operation()
-            return
-        if self._active_command == 'sugarcube_keywords':
-            self._finish_sugarcube_keyword_screen()
-            return
-        if self._active_command == 'sugarcube_macro_draft':
-            draft_path, self._sugarcube_macro_draft_path = self._sugarcube_macro_draft_path, ''
-            self._active_command = ''
-            self._set_task_running(False)
-            if exit_code == 0:
-                self._open_sugarcube_macro_draft(generate=False, draft_path=draft_path)
-            else:
-                message_box_warning(self, SUGARCUBE_MACRO_COPY['title'], SUGARCUBE_MACRO_COPY['generate_failed'])
-            return
-
-        if self._active_command == "translate_preflight":
-            pending = getattr(self, "_pending_translation_start", None) or {}
-            requested_identity = pending.get("readiness_identity")
-            if requested_identity is not None and requested_identity != self._readiness_task_identity():
-                self._pending_translation_start = None
-                self._active_command = ""
-                self._set_task_running(False)
-                self._sync_readiness_display()
-                return
-            output = "\n".join(self._translate_preflight_output_lines)
-            try:
-                envelope = cli_contract.parse_result_envelope(output)
-            except ValueError:
-                envelope = None
-            payload: dict[str, object] = {}
-            envelope_status = ""
-            if envelope is not None and envelope.get("ok"):
-                envelope_status = str(envelope.get("status") or "")
-                raw_result = envelope.get("result")
-                payload = dict(raw_result) if isinstance(raw_result, Mapping) else {}
-            if pending.get("offline_batch"):
-                self._pending_translation_start = None
-                self._active_command = ""
-                self._set_task_running(False)
-                message_box_information(
-                    self, TRANSLATION_PREFLIGHT_COPY["sugarcube_batch_title"],
-                    self._format_translation_preflight_facts(payload)
-                    if payload else TRANSLATION_PREFLIGHT_COPY["failed_message"],
-                )
-                return
-            self._readiness_preflight_identity = self._readiness_task_identity()
-            self._readiness_preflight_status = (
-                "failed" if exit_code != 0
-                else "blocked" if envelope_status == "blocked" or payload.get("status") == "blocked"
-                else str(payload.get("status") or envelope_status or "failed") if payload
-                else "failed"
-            )
-            self._readiness_preflight_payload = payload or None
-            self._active_command = ""
-            self._set_task_running(False)
-            if not payload:
-                self._pending_translation_start = None
-                message_box_information(
-                    self,
-                    TRANSLATION_PREFLIGHT_COPY["blocked_title"],
-                    TRANSLATION_PREFLIGHT_COPY["failed_message"],
-                )
-                return
-            facts = self._format_translation_preflight_facts(payload)
-            if (
-                envelope_status == "blocked"
-                or str(payload.get("status") or "") == "blocked"
-            ):
-                self._pending_translation_start = None
-                message_box_information(
-                    self,
-                    TRANSLATION_PREFLIGHT_COPY["blocked_title"],
-                    TRANSLATION_PREFLIGHT_COPY["blocked_message"].format(facts=facts),
-                )
-                return
-            reply = message_box_question(
-                self,
-                TRANSLATION_PREFLIGHT_COPY["title"],
-                facts + "\n\n" + TRANSLATION_PREFLIGHT_COPY["confirm_question"],
-                yes_text=TRANSLATION_PREFLIGHT_COPY["confirm_yes"],
-                no_text=TRANSLATION_PREFLIGHT_COPY["confirm_no"],
-                default="yes",
-            )
-            if reply != "yes":
-                self._pending_translation_start = None
-                self.statusBar().showMessage(
-                    TRANSLATION_PREFLIGHT_COPY["cancel_hint"],
-                    4000,
-                )
-                return
-            # Defer the next QProcess start until the runner's finished
-            # callback has returned; starting it re-entrantly inside that
-            # signal is not safe for every runner implementation.
-            expected_identity = pending.get("readiness_identity")
-            QTimer.singleShot(
-                0,
-                lambda: self._start_translation_workflow_now(expected_identity=expected_identity),
-            )
-            return
-
-        if self._active_command == "profile_probe":
-            output = "\n".join(self._profile_probe_output_lines)
-            try:
-                envelope = cli_contract.parse_result_envelope(output)
-            except ValueError:
-                envelope = None
-            page = self._profiles_page()
-            if envelope is not None and envelope.get("ok"):
-                raw_result = envelope.get("result")
-                report = dict(raw_result) if isinstance(raw_result, Mapping) else {}
-                report.setdefault("status", str(envelope.get("status") or ""))
-                if page is not None:
-                    page.set_probe_report(report)
-                self.statusBar().showMessage(
-                    f"能力探测完成：{report.get('status') or 'unknown'}",
-                    6000,
-                )
-            else:
-                code = ""
-                if envelope is not None:
-                    error = envelope.get("error")
-                    if isinstance(error, Mapping):
-                        code = str(error.get("code") or "")
-                if page is not None:
-                    page.set_probe_error(code or f"exit_{exit_code}")
-                self.statusBar().showMessage(
-                    "能力探测失败，请查看诊断与运行日志。",
-                    8000,
-                )
-            if page is not None:
-                page.set_probe_running(False)
-            self._active_command = ""
-            self._set_task_running(False)
-            self._refresh_diagnostics_context()
-            return
-
-        if self._active_command == "profile_models":
-            output = "\n".join(self._profile_models_output_lines)
-            try:
-                envelope = cli_contract.parse_result_envelope(output)
-            except ValueError:
-                envelope = None
-            page = self._profiles_page()
-            if envelope is not None and envelope.get("ok"):
-                raw_result = envelope.get("result")
-                result = dict(raw_result) if isinstance(raw_result, Mapping) else {}
-                if page is not None:
-                    source = str(result.get("source") or "")
-                    source_label = MODEL_CATALOG_SOURCE_LABELS.get(
-                        source, source or "供应商模型列表"
-                    )
-                    page.set_model_catalog(
-                        result.get("models") or (),
-                        source=source_label,
-                        profile_id=str(
-                            result.get("profile_id")
-                            or self._profile_models_profile_id
-                        ),
-                        connection_id=self._profile_models_connection_id,
-                    )
-                self.statusBar().showMessage(
-                    f"模型目录完成：{int(result.get('count') or 0)} 个模型",
-                    6000,
-                )
-            else:
-                code = ""
-                if envelope is not None:
-                    error = envelope.get("error")
-                    if isinstance(error, Mapping):
-                        code = str(error.get("code") or "")
-                if page is not None:
-                    page.set_model_catalog_error(
-                        code or f"exit_{exit_code}",
-                        profile_id=self._profile_models_profile_id,
-                        connection_id=self._profile_models_connection_id,
-                    )
-                self.statusBar().showMessage(
-                    "模型目录拉取失败，仍可手动输入模型 ID。",
-                    8000,
-                )
-            self._profile_models_profile_id = ""
-            self._profile_models_connection_id = ""
-            if page is not None:
-                page.set_model_catalog_running(False)
-            self._active_command = ""
-            self._set_task_running(False)
-            self._refresh_diagnostics_context()
-            return
-
-        if self._active_command == "probe":
-            manifest_path, manifest = self._current_diagnostics_manifest()
-            probe_summary = summarize_probe_output(
-                "\n".join(self._probe_output_lines),
+        else:
+            summary = summarize_apply_output(
+                apply_output,
                 exit_code,
-                manifest_path=manifest_path,
+                manifest_path=self._writeback_manifest_path,
             )
-            base_context = build_diagnostics_context(
-                engine=self._active_project_engine(),
-                latest_manifest_path=manifest_path or None,
-                manifest=manifest,
-                batch_script_path=str(self.state.get_batch_script_path()),
-                logs_dir=str(self.state.get_logs_dir()),
-                python_exe=sys.executable,
-                submit_max_cost=self._submit_max_cost_from_config(),
-                game_root=str(self.state.get_game_root() or ""),
-            )
-            self._set_diagnostics_context(
-                probe_summary_to_diagnostics_context(probe_summary, base_context)
-            )
-            self._active_command = ""
-            self._set_task_running(False)
-            if probe_summary.status == "ok":
-                self.statusBar().showMessage("样本试跑通过。", 6000)
-            elif probe_summary.status == "warn":
-                self.statusBar().showMessage("样本试跑完成，但需关注部分结果。", 6000)
-            elif probe_summary.status == "failed":
-                self.statusBar().showMessage("样本试跑失败，请查看诊断日志。", 8000)
-            else:
-                self.statusBar().showMessage("样本试跑已结束。", 6000)
-            return
-
-        if self._active_command == "compare_variants":
-            manifest_path, manifest = self._current_diagnostics_manifest()
-            ab_summary = summarize_compare_variants_output(
-                "\n".join(self._compare_variants_output_lines),
-                exit_code,
-                manifest_path=manifest_path,
-                variant_names=self._compare_variants_names,
-            )
-            base_context = build_diagnostics_context(
-                engine=self._active_project_engine(),
-                latest_manifest_path=manifest_path or None,
-                manifest=manifest,
-                batch_script_path=str(self.state.get_batch_script_path()),
-                logs_dir=str(self.state.get_logs_dir()),
-                python_exe=sys.executable,
-                submit_max_cost=self._submit_max_cost_from_config(),
-                game_root=str(self.state.get_game_root() or ""),
-            )
-            self._set_diagnostics_context(
-                ab_experiment_summary_to_diagnostics_context(ab_summary, base_context)
-            )
-            self._active_command = ""
-            self._set_task_running(False)
-            if ab_summary.status == "ok":
-                if ab_summary.dry_run:
-                    self.statusBar().showMessage("翻译 A/B 试跑完成。", 6000)
-                else:
-                    self.statusBar().showMessage("翻译 A/B 对比完成。", 6000)
-            elif ab_summary.status == "failed":
-                self.statusBar().showMessage("翻译 A/B 对比失败，请查看诊断日志。", 8000)
-            elif ab_summary.status == "warn":
-                self.statusBar().showMessage("翻译 A/B 对比完成，但需关注部分结果。", 6000)
-            else:
-                self.statusBar().showMessage("翻译 A/B 对比已结束。", 6000)
-            self._cleanup_compare_variants_temp_file()
-            return
-
-        if self._active_command == "split":
-            manifest_path, _manifest = self._current_diagnostics_manifest()
-            split_summary = summarize_split_output(
-                "\n".join(self._split_output_lines),
-                exit_code,
-                manifest_path=manifest_path,
-            )
-            latest_manifest_path = split_summary.latest_manifest_path or manifest_path
-            context_manifest_path = (
-                split_summary.source_manifest_path or manifest_path
-            )
-            context_manifest = self._load_diagnostics_manifest(
-                context_manifest_path or None
-            )
-            base_context = build_diagnostics_context(
-                engine=self._active_project_engine(),
-                latest_manifest_path=latest_manifest_path or None,
-                manifest=context_manifest,
-                batch_script_path=str(self.state.get_batch_script_path()),
-                logs_dir=str(self.state.get_logs_dir()),
-                python_exe=sys.executable,
-                submit_max_cost=self._submit_max_cost_from_config(),
-                game_root=str(self.state.get_game_root() or ""),
-            )
-            self._set_diagnostics_context(
-                split_summary_to_diagnostics_context(split_summary, base_context)
-            )
-            self._active_command = ""
-            self._set_task_running(False)
-            if split_summary.status == "ok":
-                latest_manifest = self._load_diagnostics_manifest(
-                    latest_manifest_path or None
-                )
-                self._refresh_workflow_from_latest_manifest(
-                    latest_manifest=latest_manifest_path or None,
-                    manifest=latest_manifest,
-                )
-                self._refresh_split_status_ui(
-                    manifest_path=context_manifest_path or manifest_path,
-                    manifest=context_manifest,
-                )
-                self.statusBar().showMessage(
-                    f"拆分完成，已生成 {len(split_summary.child_manifest_paths or [])} 个子包。",
-                    8000,
-                )
-            elif split_summary.status == "unchanged":
-                self.statusBar().showMessage("当前翻译包无需拆分。", 6000)
-            elif split_summary.status == "failed":
-                self.statusBar().showMessage("拆分翻译包失败，请查看诊断日志。", 8000)
-            else:
-                self.statusBar().showMessage("拆分翻译包已结束。", 6000)
-            return
-
-        if self._active_command == "repair":
-            manifest_path = self._writeback_manifest_path
-            manifest = self._load_diagnostics_manifest(manifest_path or None)
-            output_text = "\n".join(self._repair_output_lines)
-            parsed_output = parse_repair_output(output_text)
-            report_path = parsed_output.get("report_path")
-            parsed = summarize_repair_output(
-                output_text,
-                exit_code,
-                report_path=report_path if isinstance(report_path, str) else "",
-                manifest_path=manifest_path or "",
-            )
-            base_context = build_diagnostics_context(
-                engine=self._active_project_engine(),
-                latest_manifest_path=manifest_path or None,
-                manifest=manifest,
-                batch_script_path=str(self.state.get_batch_script_path()),
-                logs_dir=str(self.state.get_logs_dir()),
-                python_exe=sys.executable,
-                submit_max_cost=self._submit_max_cost_from_config(),
-                game_root=str(self.state.get_game_root() or ""),
-            )
-            self._set_diagnostics_context(
-                repair_summary_to_diagnostics_context(parsed, base_context)
-            )
-            self._active_command = ""
-            self._set_task_running(False)
-            if parsed.status == "ok":
-                self.statusBar().showMessage(
-                    "同步修补完成；建议点击「重新检查」。",
-                    8000,
-                )
-                message_box_information(
-                    self,
-                    "同步修补完成",
-                    "修补已写入翻译文件。请在「批量翻译 · 结果」的「问题处理」中"
-                    "点击「重新检查」更新检查结果，"
-                    "显示「可写回」后再决定是否写入项目。",
-                )
-            elif parsed.status == "warn":
-                self.statusBar().showMessage(
-                    "同步修补部分完成；请查看摘要并重新检查。",
-                    8000,
-                )
-            elif parsed.status == "failed":
-                self.statusBar().showMessage("同步修补失败，请查看诊断日志。", 8000)
-            else:
-                self.statusBar().showMessage("同步修补已结束。", 6000)
-            return
-
-        if self._active_command == "apply_revision":
-            revision_output = "\n".join(self._apply_revision_output_lines)
-            try:
-                envelope = cli_contract.parse_result_envelope(
-                    "\n".join(self._apply_revision_stdout_lines)
-                )
-            except ValueError:
-                envelope = None
-            if envelope is not None:
-                summary = summarize_revision_apply_envelope(
-                    envelope,
-                    exit_code,
-                    manifest_path=self._writeback_manifest_path,
-                    output=revision_output,
-                )
-            else:
-                summary = summarize_revision_apply_output(
-                    revision_output,
-                    exit_code,
-                    manifest_path=self._writeback_manifest_path,
-                )
-            self._set_writeback_summary(summary)
-            self._refresh_diagnostics_context()
-            self._active_command = ""
-            self._set_task_running(False)
-            if exit_code == 0:
-                self.statusBar().showMessage("订正写回完成。", 6000)
-            else:
-                self.statusBar().showMessage("订正写回失败，请查看诊断日志。", 8000)
-            return
-
-        if self._active_command == "build_retry":
-            result = parse_build_retry_output(
-                "\n".join(self._build_retry_output_lines),
-                exit_code,
-            )
-            self._active_command = ""
-            self._set_task_running(False)
-            self._refresh_diagnostics_context()
-            if result.status == "ok":
-                parent_manifest = self._load_writeback_manifest()
-                retry_path = ""
-                if parent_manifest is not None:
-                    retry_path = existing_retry_manifest_path(parent_manifest)
-                if not retry_path:
-                    retry_path = result.retry_manifest_path
-                preview_result = "cancelled"
-                if retry_path:
-                    preview_result = self._show_retry_preview(
-                        retry_path,
-                        start_followup_on_confirm=True,
-                    )
-                if preview_result == "cancelled":
-                    self.statusBar().showMessage("补译包已生成，请先确认预览范围。", 6000)
-            else:
-                message_box_warning(self, result.heading, result.message)
-                self.statusBar().showMessage(result.heading, 6000)
-            return
-
-        if self._active_command in {"bootstrap_rag", "bootstrap_source_index"}:
-            history = self._active_command == "bootstrap_rag"
-            summarize = summarize_rag_bootstrap_output if history else summarize_source_index_bootstrap_output
-            summary = summarize("\n".join(self._bootstrap_output_lines), exit_code)
-            self._set_workflow_from_bootstrap_summary(summary)
-            self._active_command = ""
-            self._set_task_running(False)
-            retry_title = "batch_history_retry_title" if history else "source_index_retry_title"
-            if (
-                summary.confirmation_token and not getattr(self.runner, "stop_requested", False)
-                and message_box_question(
-                    self, BOOTSTRAP_PROGRESS_COPY[retry_title],
-                    BOOTSTRAP_PROGRESS_COPY["batch_history_retry_message"],
-                    yes_text=DURABLE_SYNC_RUN_COPY["rag_retry_confirm"], no_text="取消", default="no",
-                ) == "yes"
-                and self._start_bootstrap_task(summary.kind, retry_token=summary.confirmation_token)
-            ):
-                return
-            name = "预建记忆库" if history else "原文索引预建"
-            if exit_code == 0 and summary.status == "ready":
-                self.statusBar().showMessage(f"{name}完成。", 6000)
-            elif exit_code == 0 or summary.status == "warning":
-                self.statusBar().showMessage(f"{name}已结束，请查看摘要。", 6000)
-            else:
-                self.statusBar().showMessage(f"{name}失败，请查看诊断日志。", 8000)
-            return
-
-        if self._active_command == "bootstrap_work":
-            summary = summarize_work_bootstrap_output(
-                "\n".join(self._work_bootstrap_output_lines),
-                exit_code,
-            )
-            game_root_update_failed = False
-            if summary.status == "ready" and summary.work_dir:
-                if not self._switch_game_root(summary.work_dir):
-                    game_root_update_failed = True
-                    summary = with_game_root_persist_warning(summary)
-            self._set_doctor_summary(work_bootstrap_to_doctor_summary(summary))
-            self._set_workflow_summary(
-                summary.status,
-                summary.heading,
-                summary.message,
-                summary.facts,
-            )
-            self._clear_workflow_progress_ui()
-            self._active_command = ""
-            self._set_task_running(False)
-            if game_root_update_failed:
-                self.statusBar().showMessage(
-                    "工作目录已复制，但项目路径未保存，请查看诊断日志。",
-                    8000,
-                )
-            elif exit_code == 0 and summary.status == "ready":
-                self.statusBar().showMessage("工作目录已准备完成。", 6000)
-            elif exit_code == 0:
-                self.statusBar().showMessage("准备工作目录已结束，请查看摘要。", 6000)
-            else:
-                self.statusBar().showMessage("准备工作目录失败，请查看诊断日志。", 8000)
-            return
-
-        project_analysis_commands = {
-            "project_analysis_build_structure": "项目结构构建",
-            "project_analysis_generate": "项目摘要生成",
-            "project_analysis_publish": "项目摘要启用",
-            "project_analysis_unpublish": "项目摘要停用",
-        }
-        if self._active_command in project_analysis_commands:
-            command = self._active_command
-            action_label = project_analysis_commands[command]
-            self._active_command = ""
-            self._set_task_running(False)
-            self._refresh_context_library_panel(running=False)
-            if exit_code == 0:
-                self.statusBar().showMessage(
-                    f"{action_label}完成；上下文库状态已更新。", 6000
-                )
-            else:
-                self.statusBar().showMessage(
-                    f"{action_label}失败，请查看运行日志。", 8000
-                )
-            return
-        if self._active_command == "generate_template":
-            summary = summarize_template_generation_output(
-                "\n".join(self._template_generation_output_lines),
-                exit_code,
-            )
-            self._set_doctor_summary(template_generation_to_doctor_summary(summary))
-            self._set_workflow_summary(
-                summary.status,
-                summary.heading,
-                summary.message,
-                summary.facts,
-            )
-            self._active_command = ""
-            self._set_task_running(False)
-            if exit_code == 0 and summary.status == "ready":
-                self.statusBar().showMessage(
-                    "翻译模板已生成，可以开始翻译。",
-                    6000,
-                )
-            elif exit_code == 0:
-                self.statusBar().showMessage("翻译模板生成已结束，请查看摘要。", 6000)
-            else:
-                self.statusBar().showMessage("翻译模板生成失败，请查看诊断日志。", 8000)
-            return
-
+        apply_export_mode = getattr(self, "_active_apply_export_mode", "apply")
+        self._set_writeback_summary(summary)
+        self._refresh_diagnostics_context()
+        if exit_code == 0:
+            self._refresh_workflow_from_latest_manifest()
+            if apply_export_mode != EXPORT_ONLY_MODE:
+                self._handle_post_apply_registry_sync()
+        self._active_command = ""
+        self._active_apply_export_mode = ""
         self._set_task_running(False)
+        if exit_code == 0:
+            if apply_export_mode == EXPORT_ONLY_MODE:
+                self.statusBar().showMessage("翻译文件导出完成。", 6000)
+            elif apply_export_mode == APPLY_EXPORT_MODE:
+                self.statusBar().showMessage("写回并导出完成。", 6000)
+            else:
+                self.statusBar().showMessage("翻译写回完成。", 6000)
+        else:
+            self.statusBar().showMessage("操作失败，请查看诊断日志。", 8000)
+
+    def _finish_recheck_command(self, exit_code: int, buf: CommandOutputBuffer) -> None:
+        manifest_path = self._writeback_manifest_path
+        self._invalidate_manifest_caches(manifest_path or None)
+        self._update_writeback_from_check(
+            buf.stdout_text(),
+            exit_code,
+            manifest_path,
+        )
+        self._active_command = ""
+        self._set_task_running(False)
+        if exit_code == 0:
+            self._refresh_workflow_from_latest_manifest()
+        if exit_code != 0:
+            self.statusBar().showMessage("重新检查失败，请查看诊断日志。", 8000)
+        else:
+            summary = self._current_writeback_summary()
+            if summary.status == "safe":
+                self.statusBar().showMessage("重新检查完成，当前可写回。", 6000)
+            elif summary.status == "warn":
+                self.statusBar().showMessage("重新检查完成，仍需处理问题。", 6000)
+            elif summary.status == "block":
+                self.statusBar().showMessage("重新检查完成，当前禁止写回。", 6000)
+            else:
+                self.statusBar().showMessage("重新检查完成。", 6000)
+
+    def _finish_sugarcube_macro_draft_command(
+        self,
+        exit_code: int,
+        _buf: CommandOutputBuffer,
+    ) -> None:
+        draft_path, self._sugarcube_macro_draft_path = self._sugarcube_macro_draft_path, ''
+        self._active_command = ''
+        self._set_task_running(False)
+        if exit_code == 0:
+            self._open_sugarcube_macro_draft(generate=False, draft_path=draft_path)
+        else:
+            message_box_warning(
+                self,
+                SUGARCUBE_MACRO_COPY['title'],
+                SUGARCUBE_MACRO_COPY['generate_failed'],
+            )
+
+    def _finish_translate_preflight_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        pending = getattr(self, "_pending_translation_start", None) or {}
+        requested_identity = pending.get("readiness_identity")
+        if requested_identity is not None and requested_identity != self._readiness_task_identity():
+            self._pending_translation_start = None
+            self._active_command = ""
+            self._set_task_running(False)
+            self._sync_readiness_display()
+            return
+        output = buf.stdout_text()
+        try:
+            envelope = cli_contract.parse_result_envelope(output)
+        except ValueError:
+            envelope = None
+        payload: dict[str, object] = {}
+        envelope_status = ""
+        if envelope is not None and envelope.get("ok"):
+            envelope_status = str(envelope.get("status") or "")
+            raw_result = envelope.get("result")
+            payload = dict(raw_result) if isinstance(raw_result, Mapping) else {}
+        if pending.get("offline_batch"):
+            self._pending_translation_start = None
+            self._active_command = ""
+            self._set_task_running(False)
+            message_box_information(
+                self, TRANSLATION_PREFLIGHT_COPY["sugarcube_batch_title"],
+                self._format_translation_preflight_facts(payload)
+                if payload else TRANSLATION_PREFLIGHT_COPY["failed_message"],
+            )
+            return
+        self._readiness_preflight_identity = self._readiness_task_identity()
+        self._readiness_preflight_status = (
+            "failed" if exit_code != 0
+            else "blocked" if envelope_status == "blocked" or payload.get("status") == "blocked"
+            else str(payload.get("status") or envelope_status or "failed") if payload
+            else "failed"
+        )
+        self._readiness_preflight_payload = payload or None
+        self._active_command = ""
+        self._set_task_running(False)
+        if not payload:
+            self._pending_translation_start = None
+            message_box_information(
+                self,
+                TRANSLATION_PREFLIGHT_COPY["blocked_title"],
+                TRANSLATION_PREFLIGHT_COPY["failed_message"],
+            )
+            return
+        facts = self._format_translation_preflight_facts(payload)
+        if (
+            envelope_status == "blocked"
+            or str(payload.get("status") or "") == "blocked"
+        ):
+            self._pending_translation_start = None
+            message_box_information(
+                self,
+                TRANSLATION_PREFLIGHT_COPY["blocked_title"],
+                TRANSLATION_PREFLIGHT_COPY["blocked_message"].format(facts=facts),
+            )
+            return
+        reply = message_box_question(
+            self,
+            TRANSLATION_PREFLIGHT_COPY["title"],
+            facts + "\n\n" + TRANSLATION_PREFLIGHT_COPY["confirm_question"],
+            yes_text=TRANSLATION_PREFLIGHT_COPY["confirm_yes"],
+            no_text=TRANSLATION_PREFLIGHT_COPY["confirm_no"],
+            default="yes",
+        )
+        if reply != "yes":
+            self._pending_translation_start = None
+            self.statusBar().showMessage(
+                TRANSLATION_PREFLIGHT_COPY["cancel_hint"],
+                4000,
+            )
+            return
+        # Defer the next QProcess start until the runner's finished
+        # callback has returned; starting it re-entrantly inside that
+        # signal is not safe for every runner implementation.
+        expected_identity = pending.get("readiness_identity")
+        QTimer.singleShot(
+            0,
+            lambda: self._start_translation_workflow_now(expected_identity=expected_identity),
+        )
+
+    def _finish_profile_probe_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        output = buf.lines_text()
+        try:
+            envelope = cli_contract.parse_result_envelope(output)
+        except ValueError:
+            envelope = None
+        page = self._profiles_page()
+        if envelope is not None and envelope.get("ok"):
+            raw_result = envelope.get("result")
+            report = dict(raw_result) if isinstance(raw_result, Mapping) else {}
+            report.setdefault("status", str(envelope.get("status") or ""))
+            if page is not None:
+                page.set_probe_report(report)
+            self.statusBar().showMessage(
+                f"能力探测完成：{report.get('status') or 'unknown'}",
+                6000,
+            )
+        else:
+            code = ""
+            if envelope is not None:
+                error = envelope.get("error")
+                if isinstance(error, Mapping):
+                    code = str(error.get("code") or "")
+            if page is not None:
+                page.set_probe_error(code or f"exit_{exit_code}")
+            self.statusBar().showMessage(
+                "能力探测失败，请查看诊断与运行日志。",
+                8000,
+            )
+        if page is not None:
+            page.set_probe_running(False)
+        self._active_command = ""
+        self._set_task_running(False)
+        self._refresh_diagnostics_context()
+
+    def _finish_profile_models_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        output = buf.lines_text()
+        try:
+            envelope = cli_contract.parse_result_envelope(output)
+        except ValueError:
+            envelope = None
+        page = self._profiles_page()
+        if envelope is not None and envelope.get("ok"):
+            raw_result = envelope.get("result")
+            result = dict(raw_result) if isinstance(raw_result, Mapping) else {}
+            if page is not None:
+                source = str(result.get("source") or "")
+                source_label = MODEL_CATALOG_SOURCE_LABELS.get(
+                    source, source or "供应商模型列表"
+                )
+                page.set_model_catalog(
+                    result.get("models") or (),
+                    source=source_label,
+                    profile_id=str(
+                        result.get("profile_id")
+                        or self._profile_models_profile_id
+                    ),
+                    connection_id=self._profile_models_connection_id,
+                )
+            self.statusBar().showMessage(
+                f"模型目录完成：{int(result.get('count') or 0)} 个模型",
+                6000,
+            )
+        else:
+            code = ""
+            if envelope is not None:
+                error = envelope.get("error")
+                if isinstance(error, Mapping):
+                    code = str(error.get("code") or "")
+            if page is not None:
+                page.set_model_catalog_error(
+                    code or f"exit_{exit_code}",
+                    profile_id=self._profile_models_profile_id,
+                    connection_id=self._profile_models_connection_id,
+                )
+            self.statusBar().showMessage(
+                "模型目录拉取失败，仍可手动输入模型 ID。",
+                8000,
+            )
+        self._profile_models_profile_id = ""
+        self._profile_models_connection_id = ""
+        if page is not None:
+            page.set_model_catalog_running(False)
+        self._active_command = ""
+        self._set_task_running(False)
+        self._refresh_diagnostics_context()
+
+    def _finish_probe_command(self, exit_code: int, buf: CommandOutputBuffer) -> None:
+        manifest_path, manifest = self._current_diagnostics_manifest()
+        probe_summary = summarize_probe_output(
+            buf.lines_text(),
+            exit_code,
+            manifest_path=manifest_path,
+        )
+        base_context = build_diagnostics_context(
+            engine=self._active_project_engine(),
+            latest_manifest_path=manifest_path or None,
+            manifest=manifest,
+            batch_script_path=str(self.state.get_batch_script_path()),
+            logs_dir=str(self.state.get_logs_dir()),
+            python_exe=sys.executable,
+            submit_max_cost=self._submit_max_cost_from_config(),
+            game_root=str(self.state.get_game_root() or ""),
+        )
+        self._set_diagnostics_context(
+            probe_summary_to_diagnostics_context(probe_summary, base_context)
+        )
+        self._active_command = ""
+        self._set_task_running(False)
+        if probe_summary.status == "ok":
+            self.statusBar().showMessage("样本试跑通过。", 6000)
+        elif probe_summary.status == "warn":
+            self.statusBar().showMessage("样本试跑完成，但需关注部分结果。", 6000)
+        elif probe_summary.status == "failed":
+            self.statusBar().showMessage("样本试跑失败，请查看诊断日志。", 8000)
+        else:
+            self.statusBar().showMessage("样本试跑已结束。", 6000)
+
+    def _finish_compare_variants_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        manifest_path, manifest = self._current_diagnostics_manifest()
+        ab_summary = summarize_compare_variants_output(
+            buf.lines_text(),
+            exit_code,
+            manifest_path=manifest_path,
+            variant_names=self._compare_variants_names,
+        )
+        base_context = build_diagnostics_context(
+            engine=self._active_project_engine(),
+            latest_manifest_path=manifest_path or None,
+            manifest=manifest,
+            batch_script_path=str(self.state.get_batch_script_path()),
+            logs_dir=str(self.state.get_logs_dir()),
+            python_exe=sys.executable,
+            submit_max_cost=self._submit_max_cost_from_config(),
+            game_root=str(self.state.get_game_root() or ""),
+        )
+        self._set_diagnostics_context(
+            ab_experiment_summary_to_diagnostics_context(ab_summary, base_context)
+        )
+        self._active_command = ""
+        self._set_task_running(False)
+        if ab_summary.status == "ok":
+            if ab_summary.dry_run:
+                self.statusBar().showMessage("翻译 A/B 试跑完成。", 6000)
+            else:
+                self.statusBar().showMessage("翻译 A/B 对比完成。", 6000)
+        elif ab_summary.status == "failed":
+            self.statusBar().showMessage("翻译 A/B 对比失败，请查看诊断日志。", 8000)
+        elif ab_summary.status == "warn":
+            self.statusBar().showMessage("翻译 A/B 对比完成，但需关注部分结果。", 6000)
+        else:
+            self.statusBar().showMessage("翻译 A/B 对比已结束。", 6000)
+        self._cleanup_compare_variants_temp_file()
+
+    def _finish_split_command(self, exit_code: int, buf: CommandOutputBuffer) -> None:
+        manifest_path, _manifest = self._current_diagnostics_manifest()
+        split_summary = summarize_split_output(
+            buf.lines_text(),
+            exit_code,
+            manifest_path=manifest_path,
+        )
+        latest_manifest_path = split_summary.latest_manifest_path or manifest_path
+        context_manifest_path = (
+            split_summary.source_manifest_path or manifest_path
+        )
+        context_manifest = self._load_diagnostics_manifest(
+            context_manifest_path or None
+        )
+        base_context = build_diagnostics_context(
+            engine=self._active_project_engine(),
+            latest_manifest_path=latest_manifest_path or None,
+            manifest=context_manifest,
+            batch_script_path=str(self.state.get_batch_script_path()),
+            logs_dir=str(self.state.get_logs_dir()),
+            python_exe=sys.executable,
+            submit_max_cost=self._submit_max_cost_from_config(),
+            game_root=str(self.state.get_game_root() or ""),
+        )
+        self._set_diagnostics_context(
+            split_summary_to_diagnostics_context(split_summary, base_context)
+        )
+        self._active_command = ""
+        self._set_task_running(False)
+        if split_summary.status == "ok":
+            latest_manifest = self._load_diagnostics_manifest(
+                latest_manifest_path or None
+            )
+            self._refresh_workflow_from_latest_manifest(
+                latest_manifest=latest_manifest_path or None,
+                manifest=latest_manifest,
+            )
+            self._refresh_split_status_ui(
+                manifest_path=context_manifest_path or manifest_path,
+                manifest=context_manifest,
+            )
+            self.statusBar().showMessage(
+                f"拆分完成，已生成 {len(split_summary.child_manifest_paths or [])} 个子包。",
+                8000,
+            )
+        elif split_summary.status == "unchanged":
+            self.statusBar().showMessage("当前翻译包无需拆分。", 6000)
+        elif split_summary.status == "failed":
+            self.statusBar().showMessage("拆分翻译包失败，请查看诊断日志。", 8000)
+        else:
+            self.statusBar().showMessage("拆分翻译包已结束。", 6000)
+
+    def _finish_repair_command(self, exit_code: int, buf: CommandOutputBuffer) -> None:
+        manifest_path = self._writeback_manifest_path
+        manifest = self._load_diagnostics_manifest(manifest_path or None)
+        output_text = buf.lines_text()
+        parsed_output = parse_repair_output(output_text)
+        report_path = parsed_output.get("report_path")
+        parsed = summarize_repair_output(
+            output_text,
+            exit_code,
+            report_path=report_path if isinstance(report_path, str) else "",
+            manifest_path=manifest_path or "",
+        )
+        base_context = build_diagnostics_context(
+            engine=self._active_project_engine(),
+            latest_manifest_path=manifest_path or None,
+            manifest=manifest,
+            batch_script_path=str(self.state.get_batch_script_path()),
+            logs_dir=str(self.state.get_logs_dir()),
+            python_exe=sys.executable,
+            submit_max_cost=self._submit_max_cost_from_config(),
+            game_root=str(self.state.get_game_root() or ""),
+        )
+        self._set_diagnostics_context(
+            repair_summary_to_diagnostics_context(parsed, base_context)
+        )
+        self._active_command = ""
+        self._set_task_running(False)
+        if parsed.status == "ok":
+            self.statusBar().showMessage(
+                "同步修补完成；建议点击「重新检查」。",
+                8000,
+            )
+            message_box_information(
+                self,
+                "同步修补完成",
+                "修补已写入翻译文件。请在「批量翻译 · 结果」的「问题处理」中"
+                "点击「重新检查」更新检查结果，"
+                "显示「可写回」后再决定是否写入项目。",
+            )
+        elif parsed.status == "warn":
+            self.statusBar().showMessage(
+                "同步修补部分完成；请查看摘要并重新检查。",
+                8000,
+            )
+        elif parsed.status == "failed":
+            self.statusBar().showMessage("同步修补失败，请查看诊断日志。", 8000)
+        else:
+            self.statusBar().showMessage("同步修补已结束。", 6000)
+
+    def _finish_apply_revision_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        revision_output = buf.lines_text()
+        try:
+            envelope = cli_contract.parse_result_envelope(buf.stdout_text())
+        except ValueError:
+            envelope = None
+        if envelope is not None:
+            summary = summarize_revision_apply_envelope(
+                envelope,
+                exit_code,
+                manifest_path=self._writeback_manifest_path,
+                output=revision_output,
+            )
+        else:
+            summary = summarize_revision_apply_output(
+                revision_output,
+                exit_code,
+                manifest_path=self._writeback_manifest_path,
+            )
+        self._set_writeback_summary(summary)
+        self._refresh_diagnostics_context()
+        self._active_command = ""
+        self._set_task_running(False)
+        if exit_code == 0:
+            self.statusBar().showMessage("订正写回完成。", 6000)
+        else:
+            self.statusBar().showMessage("订正写回失败，请查看诊断日志。", 8000)
+
+    def _finish_build_retry_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        result = parse_build_retry_output(buf.lines_text(), exit_code)
+        self._active_command = ""
+        self._set_task_running(False)
+        self._refresh_diagnostics_context()
+        if result.status == "ok":
+            parent_manifest = self._load_writeback_manifest()
+            retry_path = ""
+            if parent_manifest is not None:
+                retry_path = existing_retry_manifest_path(parent_manifest)
+            if not retry_path:
+                retry_path = result.retry_manifest_path
+            preview_result = "cancelled"
+            if retry_path:
+                preview_result = self._show_retry_preview(
+                    retry_path,
+                    start_followup_on_confirm=True,
+                )
+            if preview_result == "cancelled":
+                self.statusBar().showMessage("补译包已生成，请先确认预览范围。", 6000)
+        else:
+            message_box_warning(self, result.heading, result.message)
+            self.statusBar().showMessage(result.heading, 6000)
+
+    def _finish_bootstrap_command(
+        self,
+        kind: CommandKind,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        history = kind == CommandKind.BOOTSTRAP_RAG
+        summarize = (
+            summarize_rag_bootstrap_output
+            if history
+            else summarize_source_index_bootstrap_output
+        )
+        summary = summarize(buf.lines_text(), exit_code)
+        self._set_workflow_from_bootstrap_summary(summary)
+        self._active_command = ""
+        self._set_task_running(False)
+        retry_title = "batch_history_retry_title" if history else "source_index_retry_title"
+        if (
+            summary.confirmation_token and not getattr(self.runner, "stop_requested", False)
+            and message_box_question(
+                self, BOOTSTRAP_PROGRESS_COPY[retry_title],
+                BOOTSTRAP_PROGRESS_COPY["batch_history_retry_message"],
+                yes_text=DURABLE_SYNC_RUN_COPY["rag_retry_confirm"], no_text="取消", default="no",
+            ) == "yes"
+            and self._start_bootstrap_task(summary.kind, retry_token=summary.confirmation_token)
+        ):
+            return
+        name = "预建记忆库" if history else "原文索引预建"
+        if exit_code == 0 and summary.status == "ready":
+            self.statusBar().showMessage(f"{name}完成。", 6000)
+        elif exit_code == 0 or summary.status == "warning":
+            self.statusBar().showMessage(f"{name}已结束，请查看摘要。", 6000)
+        else:
+            self.statusBar().showMessage(f"{name}失败，请查看诊断日志。", 8000)
+
+    def _finish_bootstrap_work_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        summary = summarize_work_bootstrap_output(buf.lines_text(), exit_code)
+        game_root_update_failed = False
+        if summary.status == "ready" and summary.work_dir:
+            if not self._switch_game_root(summary.work_dir):
+                game_root_update_failed = True
+                summary = with_game_root_persist_warning(summary)
+        self._set_doctor_summary(work_bootstrap_to_doctor_summary(summary))
+        self._set_workflow_summary(
+            summary.status,
+            summary.heading,
+            summary.message,
+            summary.facts,
+        )
+        self._clear_workflow_progress_ui()
+        self._active_command = ""
+        self._set_task_running(False)
+        if game_root_update_failed:
+            self.statusBar().showMessage(
+                "工作目录已复制，但项目路径未保存，请查看诊断日志。",
+                8000,
+            )
+        elif exit_code == 0 and summary.status == "ready":
+            self.statusBar().showMessage("工作目录已准备完成。", 6000)
+        elif exit_code == 0:
+            self.statusBar().showMessage("准备工作目录已结束，请查看摘要。", 6000)
+        else:
+            self.statusBar().showMessage("准备工作目录失败，请查看诊断日志。", 8000)
+
+    def _finish_project_analysis_action_command(
+        self,
+        action_label: str,
+        exit_code: int,
+        _buf: CommandOutputBuffer,
+    ) -> None:
+        self._active_command = ""
+        self._set_task_running(False)
+        self._refresh_context_library_panel(running=False)
+        if exit_code == 0:
+            self.statusBar().showMessage(
+                f"{action_label}完成；上下文库状态已更新。", 6000
+            )
+        else:
+            self.statusBar().showMessage(
+                f"{action_label}失败，请查看运行日志。", 8000
+            )
+
+    def _finish_generate_template_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        summary = summarize_template_generation_output(buf.lines_text(), exit_code)
+        self._set_doctor_summary(template_generation_to_doctor_summary(summary))
+        self._set_workflow_summary(
+            summary.status,
+            summary.heading,
+            summary.message,
+            summary.facts,
+        )
+        self._active_command = ""
+        self._set_task_running(False)
+        if exit_code == 0 and summary.status == "ready":
+            self.statusBar().showMessage(
+                "翻译模板已生成，可以开始翻译。",
+                6000,
+            )
+        elif exit_code == 0:
+            self.statusBar().showMessage("翻译模板生成已结束，请查看摘要。", 6000)
+        else:
+            self.statusBar().showMessage("翻译模板生成失败，请查看诊断日志。", 8000)
 
     def _copy_keyword_report_dir_to_game_parent(self, report_dir: Path | str | None) -> None:
         if not report_dir:
@@ -16260,7 +16387,11 @@ class MainWindow(QMainWindow):
             self._set_task_running(False)
             return
 
-        step_output = "\n".join(self._workflow_step_output_lines)
+        step_output = (
+            self._command_dispatcher()
+            .buffer_for(CommandKind.TRANSLATION_WORKFLOW)
+            .stdout_text()
+        )
         manifest_path = self._workflow.manifest_path
         self._invalidate_manifest_caches(manifest_path or None)
 
@@ -16478,7 +16609,7 @@ class MainWindow(QMainWindow):
         if not archive_completed:
             self._set_workflow_update(update)
         self._clear_workflow_progress_ui()
-        self._workflow_step_output_lines = []
+        self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
         self._refresh_diagnostics_context()
         if restore_latest_manifest_path:
             self._refresh_split_status_ui(manifest_path=restore_latest_manifest_path)

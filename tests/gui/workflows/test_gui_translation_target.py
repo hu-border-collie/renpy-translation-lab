@@ -223,7 +223,7 @@ class TranslationTargetAppTests(unittest.TestCase):
         )
 
     def _finish_preflight(self, *, confirmed: bool = True) -> None:
-        self.window._translate_preflight_output_lines = [self._preflight_envelope()]
+        self.window._on_cli_stdout_line_ready(self._preflight_envelope())
         with mock.patch(
             "gui_qt.app.message_box_question",
             return_value="yes" if confirmed else "no",
@@ -618,7 +618,7 @@ class TranslationTargetAppTests(unittest.TestCase):
             refresh_manifest_writeback=False,
         )
         self.window._on_start_translation()
-        self.window._translate_preflight_output_lines = [self._preflight_envelope()]
+        self.window._on_cli_stdout_line_ready(self._preflight_envelope())
         with mock.patch("gui_qt.app.message_box_question", return_value="yes"):
             self.window._on_finished(0)
 
@@ -654,7 +654,7 @@ class TranslationTargetAppTests(unittest.TestCase):
             refresh_manifest_writeback=False,
         )
         self.window._on_start_translation()
-        self.window._translate_preflight_output_lines = [
+        self.window._on_cli_stdout_line_ready(
             self._preflight_envelope(
                 status="blocked",
                 risks=[
@@ -665,7 +665,7 @@ class TranslationTargetAppTests(unittest.TestCase):
                     }
                 ],
             )
-        ]
+        )
         with mock.patch("gui_qt.app.message_box_information") as info:
             self.window._on_finished(0)
 

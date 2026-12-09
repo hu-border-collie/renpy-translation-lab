@@ -123,8 +123,12 @@ class RevisionGuidanceTests(unittest.TestCase):
             staged = batch.import_revision_proposals(str(proposal), stage=True)
             workflow = RevisionProposalImportWorkflow(str(proposal), stage=True, operation_identity=staged["operation_identity"])
             envelope = cli_contract.success_envelope("import-revision-proposals", status="staged", result=staged, artifacts=staged["paths"])
+            from gui_qt.command_dispatch import CommandKind
+
             self.window._workflow = workflow
-            self.window._workflow_step_output_lines = [json.dumps(envelope)]
+            self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+            self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
+            self.window._on_cli_stdout_line_ready(json.dumps(envelope))
             with mock.patch.object(self.window, "_current_revision_proposal_operation_identity", return_value=workflow.operation_identity), mock.patch("gui_qt.app.QTimer.singleShot"):
                 self.window._on_workflow_step_finished(0)
             self.assertEqual(self.stage(), "select", staged.get("diagnostics"))
@@ -175,9 +179,13 @@ class RevisionGuidanceTests(unittest.TestCase):
             self.assertTrue(self.window._start_cli_command("translation_workflow", "C:/offline/preview.py", []))
         self.assertEqual(self.stage(), "running")
         self.window._set_task_running(False)
+        from gui_qt.command_dispatch import CommandKind
+
         workflow = RevisionProposalImportWorkflow("C:/offline/proposals.jsonl", stage=True, operation_identity="old-project")
         self.window._workflow = workflow
-        self.window._workflow_step_output_lines = ['{"schema_version":1,"command":"import-revision-proposals","ok":true,"status":"staged","result":{"session_status":"ready","selectable_count":1},"artifacts":{},"warnings":[],"error":null}']
+        self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
+        self.window._on_cli_stdout_line_ready('{"schema_version":1,"command":"import-revision-proposals","ok":true,"status":"staged","result":{"session_status":"ready","selectable_count":1},"artifacts":{},"warnings":[],"error":null}')
         with mock.patch.object(self.window, "_current_revision_proposal_operation_identity", return_value="new-project"):
             self.window._on_workflow_step_finished(0)
         self.assertEqual(self.stage(), "stale")
@@ -188,7 +196,9 @@ class RevisionGuidanceTests(unittest.TestCase):
         self.window.runner._stop_requested = True
         workflow = RevisionProposalImportWorkflow("C:/offline/proposals.jsonl", stage=True, operation_identity="new-project")
         self.window._workflow = workflow
-        self.window._workflow_step_output_lines = ['{"schema_version":1,"command":"import-revision-proposals","ok":true,"status":"staged","result":{"session_status":"ready","selectable_count":1},"artifacts":{},"warnings":[],"error":null}']
+        self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
+        self.window._on_cli_stdout_line_ready('{"schema_version":1,"command":"import-revision-proposals","ok":true,"status":"staged","result":{"session_status":"ready","selectable_count":1},"artifacts":{},"warnings":[],"error":null}')
         with mock.patch.object(self.window, "_current_revision_proposal_operation_identity", return_value="new-project"):
             self.window._on_workflow_step_finished(-1)
         self.assertEqual(self.stage(), "stopped")
