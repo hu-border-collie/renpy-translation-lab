@@ -110,6 +110,8 @@
 ## GUI 工作台与 Settings
 
 - `gui_qt/app.py`：应用壳、导航、Settings 总协调和遗留 glue。
+- `gui_qt/command_dispatch.py`：`CommandKind` / `CommandDispatcher` / `CommandOutputBuffer`，
+  统一 `MainWindow` 的 CLI 命令分发、进度刷新、错误路由与输出缓冲。
 - `gui_qt/workbench/`：真实工作台页面及页面 contract 的参考实现
   （`gui_qt/workbench/page_contract.py` / `gui_qt/workbench/coordinator.py`）。
 - `gui_qt/workflows/*_workflow.py`：GUI 动作到 CLI/服务调用的包装。
@@ -435,7 +437,8 @@
 ## GUI 局部异步任务与生命周期
 
 - CLI 长任务：`gui_qt/runtime/cli_runner.py` 的 `CliRunner`（QProcess，参数列表，流式 stdout/stderr，
-  可 kill）；`MainWindow._start_cli_command()` / `_on_workflow_step_finished()` 管理任务槽。
+  可 kill）；`MainWindow._start_cli_command()`、`_on_workflow_step_finished()` 与
+  `gui_qt/command_dispatch.py` 的 `CommandDispatcher` 协同管理任务槽、输出缓冲与完成回调。
 - QThread worker：`litellm_worker.*`、`font_worker.FontInstallWorker`、
   `games_registry_worker.RegistryRefreshWorker` / `RegistryIngestWorker`、
   `sdk_install_worker.SdkInstallWorker`。

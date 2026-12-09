@@ -65,9 +65,7 @@ class GuiWorkflowGuardTests(unittest.TestCase):
         window._refresh_diagnostics_context = mock.Mock()
         window._append_log = mock.Mock()
         window._clear_game_root_redirect_notice = mock.Mock()
-        window._doctor_output_lines = []
         window._workflow = None
-        window._workflow_step_output_lines = []
         window._clear_completed_manifest_snapshot = mock.Mock()
         window._writeback_manifest_path = ""
         window._keyword_merge_candidates_path = ""

@@ -837,7 +837,7 @@ class ProfilesAppIntegrationTests(unittest.TestCase):
             status="passed",
             result=report,
         )
-        self.window._profile_probe_output_lines = [json.dumps(envelope)]
+        self.window._on_cli_line_ready(json.dumps(envelope))
         self.window._on_finished(0)
 
         self.assertIn("auth：pass", page.diagnostics_label.text())

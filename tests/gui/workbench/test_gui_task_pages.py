@@ -1608,14 +1608,17 @@ class GuiTaskPageTests(unittest.TestCase):
                 mock.patch("gui_qt.app.message_box_question", return_value=answer) as confirm,
             ):
                 self.window._active_command = command.replace("-", "_")
-                self.window._bootstrap_output_lines = [
+                self.window._command_dispatcher().clear_buffer(self.window._active_command)
+                lines = [
                     header, "- status: outcome_unknown",
                     f"- confirmation_token: {token}", "- checkpointed_embeddings: 16",
                 ]
                 if mode == WorkMode.BOOTSTRAP_SOURCE_INDEX or mv_batch:
-                    self.window._bootstrap_output_lines.append("- prepared: False")
+                    lines.append("- prepared: False")
                 if mode == WorkMode.BOOTSTRAP_SOURCE_INDEX and not mv_batch:
-                    self.window._bootstrap_output_lines.append("- scan_scope: renpy_source_segments")
+                    lines.append("- scan_scope: renpy_source_segments")
+                for line in lines:
+                    self.window._on_cli_line_ready(line)
                 self.window._on_finished(3)
                 confirm.assert_called_once()
                 self.assertEqual(confirm.call_args.kwargs["default"], "no")

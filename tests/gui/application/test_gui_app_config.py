@@ -59,8 +59,10 @@ class GuiAppConfigHelperTests(unittest.TestCase):
             def setText(self, text):
                 self.text = text
 
-        self.window._active_command = "translation_workflow"
-        self.window._workflow_step_output_lines = []
+        from gui_qt.command_dispatch import CommandKind
+
+        self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
         self.window._workflow_progress = create_workflow_progress_state("sync_requests")
         self.window._workflow_progress_base_facts = ["Manifest: C:/dummy/manifest.json"]
         self.window.workflow_progress_bar = FakeProgressBar()
@@ -70,7 +72,12 @@ class GuiAppConfigHelperTests(unittest.TestCase):
 
         self.window._on_cli_line_ready("[2/4] sync-key")
 
-        self.assertEqual(self.window._workflow_step_output_lines, [])
+        self.assertEqual(
+            self.window._command_dispatcher()
+            .buffer_for(CommandKind.TRANSLATION_WORKFLOW)
+            .stdout_lines,
+            [],
+        )
         self.assertTrue(self.window.workflow_progress_bar.visible)
         self.assertEqual(self.window.workflow_progress_bar.range_values, (0, 4))
         self.assertEqual(self.window.workflow_progress_bar.value, 2)
@@ -82,7 +89,9 @@ class GuiAppConfigHelperTests(unittest.TestCase):
 
         self.window._on_cli_stdout_line_ready('{"status":"completed"}')
         self.assertEqual(
-            self.window._workflow_step_output_lines,
+            self.window._command_dispatcher()
+            .buffer_for(CommandKind.TRANSLATION_WORKFLOW)
+            .stdout_lines,
             ['{"status":"completed"}'],
         )
 
@@ -2213,9 +2222,12 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         single_shot.assert_not_called()
 
     def test_doctor_queued_completion_cannot_publish_during_shutdown(self):
+        from gui_qt.command_dispatch import CommandKind
+
         self.window._shutdown_requested = True
-        self.window._active_command = "doctor"
-        self.window._doctor_stdout_lines = ["original fixture"]
+        self.window._active_command = CommandKind.DOCTOR
+        self.window._command_dispatcher().clear_buffer(CommandKind.DOCTOR)
+        self.window._on_cli_stdout_line_ready("original fixture")
         self.window._doctor_run_identity = "old fixture"
         self.window._doctor_timeout_timer = mock.Mock()
         self.window._set_task_running = mock.Mock()
@@ -2225,7 +2237,10 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         self.window._on_finished(0)
 
         self.assertIsNone(self.window._doctor_run_identity)
-        self.assertEqual(self.window._doctor_stdout_lines, [])
+        self.assertEqual(
+            self.window._command_dispatcher().buffer_for(CommandKind.DOCTOR).stdout_lines,
+            [],
+        )
         self.assertEqual(self.window._active_command, "")
         self.window._doctor_timeout_timer.stop.assert_called_once_with()
         self.window._set_task_running.assert_called_once_with(False)
@@ -2831,14 +2846,18 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         workflow = TranslationWorkflow(
             ["check"], manifest_path="retry.json", retry_parent_manifest_path="parent.json",
         )
+        from gui_qt.command_dispatch import CommandKind
+
         self.window._workflow = workflow
-        self.window._workflow_step_output_lines = [json.dumps(cli_contract.success_envelope(
+        self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
+        self.window._on_cli_stdout_line_ready(json.dumps(cli_contract.success_envelope(
             "check", status="ready",
             result={
                 "check": {"writeback_gate": {"decision": "allow"}},
                 "next_action": "merge-retry",
             },
-        ))]
+        )))
         self.window._invalidate_manifest_caches = mock.Mock()
         self.window._uses_revision_writeback = lambda: False
         self.window._update_writeback_from_check = mock.Mock()
@@ -2877,16 +2896,20 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         )
         self.window.statusBar = mock.Mock()
 
+        from gui_qt.command_dispatch import CommandKind
+
         for gate, expected_status in (
             (saved_gate, "safe"),
             ({"decision": "deny", "can_apply": False}, "stale"),
         ):
             with self.subTest(gate=gate):
                 self.window._workflow = TranslationWorkflow.resume_manifest(manifest_path)
-                self.window._workflow_step_output_lines = [json.dumps(cli_contract.success_envelope(
+                self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+                self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
+                self.window._on_cli_stdout_line_ready(json.dumps(cli_contract.success_envelope(
                     "status", status="JOB_STATE_SUCCEEDED",
                     result={"next_action": "", "writeback_gate": gate},
-                ))]
+                )))
 
                 self.window._on_workflow_step_finished(0)
 
@@ -3169,8 +3192,12 @@ class GuiAppConfigHelperTests(unittest.TestCase):
             def showMessage(self, text, timeout):
                 self.messages.append((text, timeout))
 
+        from gui_qt.command_dispatch import CommandKind
+
         self.window._workflow = FakeWorkflow()
-        self.window._workflow_step_output_lines = ["Keyword candidates: 3 deduped from 5 raw"]
+        self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
+        self.window._on_cli_stdout_line_ready("Keyword candidates: 3 deduped from 5 raw")
         self.window._current_work_mode = lambda: WorkMode.KEYWORD_EXTRACTION
         self.window.kill_btn = type("FakeBtn", (), {"isEnabled": lambda _self: False})()
         self.window._refresh_workflow_from_latest_manifest = MagicMock()
@@ -3225,11 +3252,16 @@ class GuiAppConfigHelperTests(unittest.TestCase):
             def showMessage(self, text, timeout):
                 self.messages.append((text, timeout))
 
+        from gui_qt.command_dispatch import CommandKind
+
         output = (
             "Sync keyword run: C:/dummy/sync_keywords\nKeyword candidates: 2 deduped from 3 raw"
         )
         self.window._workflow = FakeWorkflow()
-        self.window._workflow_step_output_lines = output.splitlines()
+        self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
+        for line in output.splitlines():
+            self.window._on_cli_stdout_line_ready(line)
         self.window._current_work_mode = lambda: WorkMode.SYNC_KEYWORD_EXTRACTION
         self.window.kill_btn = type("FakeBtn", (), {"isEnabled": lambda _self: False})()
         self.window._refresh_workflow_from_latest_manifest = MagicMock()
@@ -3963,7 +3995,6 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         self.window._work_mode = WorkMode.BATCH_TRANSLATION
         self.window._mode_sessions = {}
         self.window._workflow = None
-        self.window._workflow_step_output_lines = []
         self.window._writeback_manifest_path = ""
         self.window._keyword_merge_candidates_path = ""
         self.window._completed_manifest_snapshot = {"manifest_path": "C:/dummy/manifest.json"}

@@ -259,7 +259,11 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.window.deleteLater()
 
     def _finish_step(self, output: str, exit_code: int = 0) -> None:
-        self.window._workflow_step_output_lines = [output]
+        from gui_qt.command_dispatch import CommandKind
+
+        self.window._active_command = CommandKind.TRANSLATION_WORKFLOW
+        self.window._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
+        self.window._on_cli_stdout_line_ready(output)
         self.window._on_workflow_step_finished(exit_code)
 
     def _finish_preflight(self, *, confirmed: bool = True) -> None:
@@ -276,9 +280,9 @@ class DurableSyncAppWiringTests(unittest.TestCase):
             "context_sources": {"local_context": {"before": 30, "after": 10}},
             "risks": [],
         }
-        self.window._translate_preflight_output_lines = [
+        self.window._on_cli_stdout_line_ready(
             envelope("translate-preflight", status="ready", result=payload)
-        ]
+        )
         with mock.patch(
             "gui_qt.app.message_box_question",
             return_value="yes" if confirmed else "no",
@@ -481,8 +485,11 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                 for changed in (False, True):
                     if changed:
                         preview.write_bytes(b'Changed after check')
-                    self.window._active_command = 'sugarcube_batch'
-                    self.window._sugarcube_batch_output_lines = [json.dumps(envelope)]
+                    from gui_qt.command_dispatch import CommandKind
+
+                    self.window._active_command = CommandKind.SUGARCUBE_BATCH
+                    self.window._command_dispatcher().clear_buffer(CommandKind.SUGARCUBE_BATCH)
+                    self.window._on_cli_stdout_line_ready(json.dumps(envelope))
                     self.window._finish_sugarcube_batch_operation()
             self.assertEqual(confirm.call_count, 2)
             browser.assert_called_once()

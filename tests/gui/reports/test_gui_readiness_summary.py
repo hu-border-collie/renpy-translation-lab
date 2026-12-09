@@ -177,11 +177,11 @@ class ReadinessSummaryTests(unittest.TestCase):
             "counts": {"pending_items": 2, "files_with_pending": 1, "chunks": 1},
             "risks": [],
         }
-        self.window._translate_preflight_output_lines = [
+        self.window._on_cli_stdout_line_ready(
             json.dumps(
                 cli_contract.success_envelope("translate-preflight", status=status, result=payload)
             )
-        ]
+        )
         with (
             mock.patch(
                 "gui_qt.app.message_box_question", return_value="yes" if confirmed else "no"
@@ -402,7 +402,7 @@ class ReadinessSummaryTests(unittest.TestCase):
         self.preflight(status="blocked")
         self.assert_pages("启动预检阻断")
         self.window._on_start_translation()
-        self.window._translate_preflight_output_lines = ["Original fixture malformed result"]
+        self.window._on_cli_stdout_line_ready("Original fixture malformed result")
         with mock.patch("gui_qt.app.message_box_information"):
             self.window._on_finished(1)
         self.assert_pages("启动预检失败")
@@ -413,7 +413,7 @@ class ReadinessSummaryTests(unittest.TestCase):
         self.window.runner.run = mock.Mock(return_value=True)
         self.window._on_start_translation()
         self.window._on_translation_target_selected("fixture-other", "gemini_batch")
-        self.window._translate_preflight_output_lines = ["{}"]
+        self.window._on_cli_stdout_line_ready("{}")
         with mock.patch("gui_qt.app.message_box_question") as confirm:
             self.window._on_finished(0)
         confirm.assert_not_called()
