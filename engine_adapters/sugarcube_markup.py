@@ -434,16 +434,24 @@ def safe_translation(
                 expected_references.append(token["reference"] if token else placeholder)
         # Restored delimiters can join a reference, notably `$name` followed by `__`.
         rendered = render_protected_body(text, protected_raw)
+        expected_marks = [
+            unescape(raw).strip() for token, raw in zip(tokens, protected_raw, strict=True)
+            if token[0].endswith(_FORMAT_TOKEN_SUFFIXES)
+        ]
         if format_wrapper:
             opening, closing = format_wrapper
             rendered = opening + rendered + closing
+            expected_marks = [unescape(opening).strip(), *expected_marks, unescape(closing).strip()]
         decoded = unescape(rendered)
         if _SOURCE_PLACEHOLDER.findall(decoded) != expected_references:
             return False
-        # A movable apostrophe can merge with a restored bold delimiter. Check
-        # the joined text with the same grammar used for source extraction.
-        if format_wrapper or any(token[0].endswith(_FORMAT_TOKEN_SUFFIXES) for token in tokens):
-            return _MarkupScan(decoded, set()).formatted_body(0, decoded)
+        # The restored text must retain the same delimiters. In particular,
+        # a protected slash can join new prose to form an extra emphasis pair.
+        if expected_marks:
+            return (
+                _PAIRED_FORMAT.findall(decoded) == expected_marks
+                and _MarkupScan(decoded, set()).formatted_body(0, decoded)
+            )
         # A protected ampersand and translated prose can form an entity only
         # after their raw spans are joined.
         return not _literal_issue(_SOURCE_PLACEHOLDER.sub(" ", decoded))
@@ -545,39 +553,49 @@ class _MarkupScan:
         marks = list(_PAIRED_FORMAT.finditer(value))
         if not marks and not prefix:
             return False
-        protected = ()
+        protected = []
         standalone_format = None
         plain = value
         if marks:
-            if len(marks) != 2 or marks[0][0] != marks[1][0] or _URL_SLASHES.search(value):
+            if len(marks) % 2 or _URL_SLASHES.search(value):
                 return False
-            opening, closing = marks
-            delimiter = opening[0][0]
-            if any(value[mark.start() - 1:mark.start()] == delimiter
-                   or value[mark.end():mark.end() + 1] == delimiter for mark in marks):
-                return False
-            inner = value[opening.end():closing.start()]
-            visible = inner.strip()
-            if not any(character.isalpha() for character in _SOURCE_PLACEHOLDER.sub(" ", visible)):
-                return False
-            plain = " ".join((value[:opening.start()], visible, value[closing.end():])).strip()
-            if _SOURCE_PLACEHOLDER.findall(value) != _SOURCE_PLACEHOLDER.findall(plain):
-                return False
-            inner_left = opening.end() + len(inner) - len(inner.lstrip())
-            inner_right = opening.end() + len(inner.rstrip())
-            if opening.start() == 0 and closing.end() == len(value):
-                standalone_format = (start, start + len(value))
-                start += inner_left
-                value = visible
-            else:
-                protected = (
+            parts = []
+            cursor = 0
+            # Each pair must close before another style opens.
+            for opening, closing in zip(marks[::2], marks[1::2], strict=True):
+                delimiter = opening[0][0]
+                if opening[0] != closing[0] or any(
+                    value[mark.start() - 1:mark.start()] == delimiter
+                    or value[mark.end():mark.end() + 1] == delimiter
+                    for mark in (opening, closing)
+                ):
+                    return False
+                inner = value[opening.end():closing.start()]
+                visible = inner.strip()
+                if not any(character.isalpha() for character in _SOURCE_PLACEHOLDER.sub(" ", visible)):
+                    return False
+                parts.extend((value[cursor:opening.start()], visible))
+                cursor = closing.end()
+                inner_left = opening.end() + len(inner) - len(inner.lstrip())
+                inner_right = opening.end() + len(inner.rstrip())
+                protected.extend((
                     (start + opening.start(), start + inner_left, "open"),
                     (start + inner_right, start + closing.end(), "close"),
-                )
+                ))
+            parts.append(value[cursor:])
+            plain = " ".join(parts).strip()
+            if _SOURCE_PLACEHOLDER.findall(value) != _SOURCE_PLACEHOLDER.findall(plain):
+                return False
+            if len(marks) == 2 and marks[0].start() == 0 and marks[1].end() == len(value):
+                standalone_format = (start, start + len(value))
+                left, right = protected[0][1], protected[1][0]
+                value = value[left - start:right - start]
+                start = left
+                protected.clear()
         prose = _SOURCE_PLACEHOLDER.sub(" ", plain)
         if _literal_issue(prose) or not any(character.isalpha() for character in prose):
             return False
-        self.protected_body[start] = protected
+        self.protected_body[start] = tuple(protected)
         self.add(Region(start, start + len(value), "body", value, standalone_format=standalone_format))
         return True
 

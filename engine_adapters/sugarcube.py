@@ -124,7 +124,7 @@ class SugarCubeAdapter:
                 "protocol_version": self.protocol_version,
                 "adapter_version": self.adapter_version,
                 "format_version": FORMAT_VERSION,
-                "inline_body_revision": 2,
+                "inline_body_revision": 3,
                 "link_label_revision": 4,
                 "opaque_replace_include_revision": 1,
                 "noninteractive_replace_revision": 1,

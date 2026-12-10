@@ -236,6 +236,64 @@ class SugarCubeTests(unittest.TestCase):
             with self.subTest(corrupt=corrupt):
                 self.assertEqual(self.translated(whole_sentence, corrupt).validation.status, "block")
 
+    def test_multiple_inline_pairs_keep_formatting_and_entities_through_writeback(self):
+        marker = b"Salt &amp; wind.\r\n"
+        source_rows = (
+            b'The baker&apos;s &quot;note&quot; stays &#47;&#47;  dry // and // safe  &#x2f;&#x2f;. '
+            b'Keep &#47; and &#47;.\r\n'
+            b'  \\&gt; \tRead __the label__ then &#39;&#39;the chart&#39;&#39; and ==the warning==: '
+            b'&#36;na&#109;e &#38; ?ti&#116;le.  \r\n'
+        )
+        source = self.original.replace(marker, marker + source_rows)
+        self.path.write_bytes(source)
+        project = self.discover()
+        inventory = self.adapter.inventory_candidates(project, InventoryPolicy())
+        live = self.adapter.read_live_documents(project)
+        selected = [row.candidate_id for row in inventory.candidates if row.unit and row.unit.text.startswith(
+            ("The baker", "Read {{sc:"),
+        )]
+        self.assertEqual(len(selected), 2)
+        repeated, mixed = self.adapter.extract_occurrences(project, inventory, selected)
+        self.assertEqual(repeated.unit.text, (
+            'The baker\'s "note" stays {{sc:1:open}}dry{{sc:2:close}} and {{sc:3:open}}safe{{sc:4:close}}. '
+            'Keep {{sc:5:entity:/}} and {{sc:6:entity:/}}.'
+        ))
+        self.assertEqual(mixed.unit.text, (
+            'Read {{sc:1:open}}the label{{sc:2:close}} then {{sc:3:open}}the chart{{sc:4:close}} and '
+            '{{sc:5:open}}the warning{{sc:6:close}}: {{sc:7:reference:$name}} '
+            '{{sc:8:entity:&}} {{sc:9:reference:?title}}.'
+        ))
+        unchanged = [self.translated(row, row.unit.text) for row in (repeated, mixed)]
+        self.assertEqual(self.adapter.render_html(project, unchanged, live), source)
+
+        normal = '“便条”要{{sc:1:open}}干燥{{sc:2:close}}并{{sc:3:open}}妥善保管{{sc:4:close}}。'
+        ordinary_slashes = '保留 {{sc:5:entity:/}} 与 {{sc:6:entity:/}}。'
+        mixed_translation = (
+            '{{sc:1:open}}标签{{sc:2:close}}读过后，再看{{sc:3:open}}图表{{sc:4:close}}和'
+            '{{sc:5:open}}提示{{sc:6:close}}：{{sc:7:reference:$name}} '
+            '{{sc:8:entity:&}} {{sc:9:reference:?title}}。'
+        )
+        results = [self.translated(repeated, normal + ordinary_slashes), self.translated(mixed, mixed_translation)]
+        self.assertTrue(all(result.validation.status == 'pass' for result in results))
+        expected = (
+            '“便条”要&#47;&#47;  干燥 //并// 妥善保管  &#x2f;&#x2f;。保留 &#47; 与 &#47;。\r\n'
+            '  \\&gt; \t__标签__读过后，再看&#39;&#39;图表&#39;&#39;和==提示==：&#36;na&#109;e '
+            '&#38; ?ti&#116;le。  \r\n'
+        ).encode()
+        self.assertEqual(self.adapter.render_html(project, results, live), source.replace(source_rows, expected))
+        self.assertEqual(self.path.read_bytes(), source)
+
+        for bad in (
+            normal.replace('{{sc:3:open}}', '') + ordinary_slashes,
+            normal.replace('{{sc:3:open}}', '{{sc:4:close}}') + ordinary_slashes,
+            normal.replace('妥善保管', '') + ordinary_slashes,
+            normal.replace('并', '') + ordinary_slashes,
+            normal + '新增 //格式//。' + ordinary_slashes,
+            normal + '/{{sc:5:entity:/}}新增/{{sc:6:entity:/}}。',
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.translated(repeated, bad).validation.status, 'block')
+
     def test_inline_format_can_cover_all_translated_prose(self):
         marker = b"Salt &amp; wind.\r\n"
         original_row = b"  It is &#47;&#47; \tcold &amp; windy\t //  \r\n"
@@ -420,8 +478,9 @@ class SugarCubeTests(unittest.TestCase):
         source_rows = (
             "Read https://example.test and http://other.test/about.",
             "Use //server/share// carefully.",
-            "///Runs of delimiters///", "//Mixed ''nested'' format//",
-            "//First// but //second//.", "//Open a cross-line region", "Its closing mark is here//",
+            "///Runs of delimiters///", "//Mixed ''nested'' format//", "//Crossed ''format// still open''",
+            "//First////second//", "//First// but //second", "//First// and //123//", "//A label// on https://example.test.",
+            "//Open a cross-line region", "Its closing mark is here//",
             "//   //", "//123//", "\\>   ",
             "Ordinary text stays available.",
         )
