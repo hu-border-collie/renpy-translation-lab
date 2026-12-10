@@ -168,20 +168,13 @@ class GuiAppConfigHelperTests(unittest.TestCase):
             def setText(self, text):
                 self.text = text
 
-        class FakeKillButton:
-            def __init__(self, enabled=False):
-                self.enabled = enabled
-
-            def isEnabled(self):
-                return self.enabled
-
         class FakeEntry:
             def __init__(self, needs_submit):
                 self.needs_submit = needs_submit
 
         button = FakeButton()
         self.window.split_submit_btn = button
-        self.window.kill_btn = FakeKillButton()
+        self.window._task_running = False
         self.window._current_work_mode = lambda: WorkMode.BATCH_TRANSLATION
         self.window._split_status_entries = []
 
@@ -196,9 +189,11 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         self.assertTrue(button.enabled)
         self.assertEqual(button.text, "提交剩余包")
 
-        self.window.kill_btn = FakeKillButton(enabled=True)
-        self.window._update_split_submit_btn([FakeEntry(False), FakeEntry(True)], running=False)
+        self.window._task_running = True
+        self.window._update_split_submit_btn([FakeEntry(False), FakeEntry(True)])
+        self.assertFalse(button.enabled)
 
+        self.window._update_split_submit_btn([FakeEntry(False), FakeEntry(True)], running=False)
         self.assertTrue(button.enabled)
 
     def _fake_timeline(self):
