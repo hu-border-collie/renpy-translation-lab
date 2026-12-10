@@ -354,15 +354,14 @@ class GuiShellNavigationTests(unittest.TestCase):
             self.window.doctor_btn.click()
             on_kill.assert_called_once_with()
 
-        self.window._active_command = ""
-        self.window._set_task_running(False)
+        self.window.runner.finished.emit(-1)
         self.assertEqual(self.window.doctor_btn.text(), "环境检查")
         self.assertEqual(self.window.kill_btn.text(), "停止")
 
     def test_bootstrap_launch_preserves_and_can_return_to_project_route(self) -> None:
         self.window.state.get_game_root = lambda: Path("C:/DemoGame/work")
         self.window._confirm_unsaved_config_before_workflow = lambda: True
-        self.window.runner.run = MagicMock()
+        self.window.runner.run = MagicMock(return_value=True)
 
         self.window._on_bootstrap_work()
 
@@ -380,8 +379,7 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window._current_shell_route(), "project_prepare")
         self.assertEqual(self.window.workbench_status_tabs.currentIndex(), 0)
         self.window.runner.run.assert_called_once()
-        self.window._active_command = ""
-        self.window._set_task_running(False)
+        self.window.runner.finished.emit(1)
         self.assertEqual(self.window.bootstrap_work_btn.text(), "准备工作目录")
         self.assertEqual(self.window.bootstrap_work_btn.objectName(), "secondary_btn")
         for route in self.window._shell_nav_rows:

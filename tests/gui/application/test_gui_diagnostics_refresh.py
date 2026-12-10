@@ -30,7 +30,6 @@ class GuiDiagnosticsRefreshTests(unittest.TestCase):
         self.path.write_text('{"report_path":"one.diff"}', encoding="utf-8")
         self.window = MainWindow.__new__(MainWindow)
         self.window._current_work_mode = lambda: WorkMode.SYNC_TRANSLATION
-        self.window.kill_btn = SimpleNamespace(isEnabled=lambda: False)
         self.window.state = SimpleNamespace(
             get_game_root=lambda: None,
             get_sync_script_path=lambda: Path("sync.py"),

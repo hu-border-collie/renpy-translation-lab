@@ -2,8 +2,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.support import gui_test_support
+
 try:
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication
 
     from gui_qt.app import MainWindow
 except ImportError as exc:
@@ -13,81 +15,66 @@ else:
     IMPORT_ERROR = None
 
 
-@unittest.skipIf(MainWindow is None, f"GUI dependencies are unavailable: {IMPORT_ERROR}")
+@gui_test_support.skip_unless_gui(MainWindow is None, IMPORT_ERROR)
 class GuiWorkflowGuardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._app = QApplication.instance() or QApplication([])
 
-    def test_confirm_unsaved_config_before_workflow_cancel_returns_false(self):
-        window = MainWindow.__new__(MainWindow)
-        window._loading_config_to_ui = False
-        window._config_ui_saved_snapshot = {"api_key_count": 1}
-        window._current_config_ui_snapshot = lambda: {"api_key_count": 2}
+    def setUp(self):
+        self.window = MainWindow()
 
+    def tearDown(self):
+        gui_test_support.close_main_window(self.window)
+        self.window.deleteLater()
+        self._app.processEvents()
+
+    def test_confirm_unsaved_config_before_workflow_cancel_returns_false(self):
+        self.window._settings_coordinator.set_baseline({"api_key_count": 1})
         message_box = mock.Mock()
         save_btn, discard_btn, cancel_btn = object(), object(), object()
         message_box.addButton.side_effect = [save_btn, discard_btn, cancel_btn]
         message_box.clickedButton.return_value = cancel_btn
         with (
-            mock.patch.object(MainWindow, "_config_tab_has_unsaved_changes", return_value=True),
+            mock.patch.object(
+                self.window,
+                "_current_config_ui_snapshot",
+                return_value={"api_key_count": 2},
+            ),
             mock.patch("gui_qt.app.QMessageBox", return_value=message_box),
         ):
-            allowed = window._confirm_unsaved_config_before_workflow()
+            allowed = self.window._confirm_unsaved_config_before_workflow()
 
         self.assertFalse(allowed)
 
     def test_update_keyword_merge_btn_disabled_when_not_ready(self):
-        window = MainWindow.__new__(MainWindow)
-        window.keyword_merge_btn = mock.Mock()
-        window.kill_btn = mock.Mock()
-        window.kill_btn.isEnabled.return_value = False
-        window._resolve_keyword_merge_candidates_path = mock.Mock(return_value="")
-        window._resolve_keyword_merge_glossary_path = mock.Mock(return_value="")
+        with (
+            mock.patch.object(self.window, "_resolve_keyword_merge_candidates_path", return_value=""),
+            mock.patch.object(self.window, "_resolve_keyword_merge_glossary_path", return_value=""),
+        ):
+            self.window._update_keyword_merge_btn_enabled()
 
-        window._update_keyword_merge_btn_enabled()
-
-        window.keyword_merge_btn.setEnabled.assert_called_once_with(False)
+        self.assertFalse(self.window.keyword_merge_btn.isEnabled())
 
     def test_switch_game_root_invalidates_manifest_caches(self):
-        window = MainWindow.__new__(MainWindow)
-        window.state = mock.Mock()
-        window.state.set_game_root.return_value = (Path("C:/Games/Example/work"), False)
-        window.runner = mock.Mock()
-        window.runner.is_running.return_value = False
-        window._refresh_project_label = mock.Mock()
-        window._load_config_to_ui = mock.Mock()
-        window._current_work_mode = mock.Mock()
-        window._set_doctor_summary = mock.Mock()
-        window._set_workflow_summary = mock.Mock()
-        window._set_writeback_summary = mock.Mock()
-        window._apply_work_mode_ui = mock.Mock()
-        window._refresh_diagnostics_context = mock.Mock()
-        window._append_log = mock.Mock()
-        window._clear_game_root_redirect_notice = mock.Mock()
-        window._workflow = None
-        window._clear_completed_manifest_snapshot = mock.Mock()
-        window._writeback_manifest_path = ""
-        window._keyword_merge_candidates_path = ""
-        window._doctor_check_completed = False
-        window._doctor_summary_status = ""
-        window._last_doctor_report = None
-        window._last_doctor_report_game_root = ""
-
         invalidate_calls: list[Path | None] = []
 
-        def capture_invalidate(manifest_path=None):
-            invalidate_calls.append(manifest_path)
-
-        window._invalidate_manifest_caches = capture_invalidate
-
-        with mock.patch("gui_qt.app.work_mode_spec") as work_mode_spec_mock:
-            spec = mock.Mock()
-            spec.is_bootstrap = False
-            spec.supports_translation_writeback = True
-            spec.mode = mock.Mock()
-            work_mode_spec_mock.return_value = spec
-            self.assertTrue(window._switch_game_root("C:/Games/Example/work"))
+        with (
+            mock.patch.object(
+                self.window.state,
+                "set_game_root",
+                return_value=(Path("C:/Games/Example/work"), False),
+            ),
+            mock.patch.object(self.window, "_load_config_to_ui"),
+            mock.patch.object(self.window, "_apply_work_mode_ui"),
+            mock.patch.object(self.window, "_refresh_diagnostics_context"),
+            mock.patch.object(
+                self.window,
+                "_invalidate_manifest_caches",
+                side_effect=lambda manifest_path=None: invalidate_calls.append(manifest_path),
+            ),
+        ):
+            self.assertTrue(self.window._switch_game_root("C:/Games/Example/work"))
 
         self.assertEqual(invalidate_calls, [None])
 

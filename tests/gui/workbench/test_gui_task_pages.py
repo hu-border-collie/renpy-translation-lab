@@ -1547,12 +1547,24 @@ class GuiTaskPageTests(unittest.TestCase):
         self.assertFalse(self.window.bootstrap_work_btn.isHidden())
 
     def test_context_bootstrap_starts_cli_with_real_progress_state(self) -> None:
-        from gui_qt.reports.bootstrap_report import BootstrapSummary
-
-        for kind, mode in (
-            ("source_index", WorkMode.BOOTSTRAP_SOURCE_INDEX),
-            ("rag", WorkMode.BOOTSTRAP_RAG),
-        ):
+        scenarios = (
+            (
+                "source_index",
+                WorkMode.BOOTSTRAP_SOURCE_INDEX,
+                (
+                    "Source Index bootstrap final summary:",
+                    "- scan_scope: renpy_source_segments",
+                    "- scanned: 10",
+                    "- upserted: 5",
+                ),
+            ),
+            (
+                "rag",
+                WorkMode.BOOTSTRAP_RAG,
+                ("RAG bootstrap summary:", "- scanned: 10", "- upserted: 5"),
+            ),
+        )
+        for kind, mode, summary_lines in scenarios:
             with self.subTest(kind=kind):
                 self.window._set_work_mode(mode, refresh_manifest_writeback=False)
                 with (
@@ -1561,6 +1573,7 @@ class GuiTaskPageTests(unittest.TestCase):
                     mock.patch.object(self.window, "_saved_batch_context_flags", return_value={
                         "rag_enabled": True, "source_index_enabled": True,
                     }),
+                    mock.patch.object(self.window, "_refresh_context_library_panel"),
                     mock.patch.object(self.window.runner, "run", return_value=True) as run,
                 ):
                     self.assertTrue(self.window._start_bootstrap_task(kind))
@@ -1575,28 +1588,25 @@ class GuiTaskPageTests(unittest.TestCase):
                     section = self.window.context_library_page.bootstrap_status_section
                     self.assertFalse(section.progress_bar.isHidden())
                     self.assertIn("记忆库" if kind == "rag" else "原文索引", section.status_badge.text())
-                self.window._active_command = ""
-                self.window._set_workflow_from_bootstrap_summary(
-                    BootstrapSummary(kind, "ready", "预建已完成", "已保存上下文库。", [], [])
-                )
-                self.window._set_task_running(False)
+                    for line in summary_lines:
+                        self.window.runner.line_ready.emit(line)
+                    self.window.runner.finished.emit(0)
                 self.assertIsNone(self.window._bootstrap_progress)
                 self.assertFalse(self.window._bootstrap_progress_eta_timer.isActive())
                 self.assertTrue(section.progress_bar.isHidden())
-                self.assertIn("预建已完成", section.status_badge.text())
+                self.assertIn("完成", section.status_badge.text())
 
     def test_context_bootstrap_unknown_batch_only_retries_after_confirmation(self) -> None:
         token = "a" * 64
         scenarios = [
-            (WorkMode.BOOTSTRAP_RAG, "RAG bootstrap summary:", "bootstrap-rag", "--retry-unknown-rag", False),
-            (WorkMode.BOOTSTRAP_RAG, "RAG bootstrap summary:", "bootstrap-rag", "--retry-unknown-rag", True),
-            (WorkMode.BOOTSTRAP_SOURCE_INDEX, "Source Index bootstrap final summary:",
+            (WorkMode.BOOTSTRAP_RAG, "rag", "RAG bootstrap summary:", "bootstrap-rag", "--retry-unknown-rag", False),
+            (WorkMode.BOOTSTRAP_RAG, "rag", "RAG bootstrap summary:", "bootstrap-rag", "--retry-unknown-rag", True),
+            (WorkMode.BOOTSTRAP_SOURCE_INDEX, "source_index", "Source Index bootstrap final summary:",
              "bootstrap-source-index", "--retry-unknown-source-index", False),
-            (WorkMode.BOOTSTRAP_SOURCE_INDEX, "Source Index bootstrap final summary:",
+            (WorkMode.BOOTSTRAP_SOURCE_INDEX, "source_index", "Source Index bootstrap final summary:",
              "bootstrap-source-index", "--retry-unknown-source-index", True),
         ]
-        for (mode, header, command, retry_flag, mv_batch), answer in product(scenarios, ("no", "yes")):
-            self.window._set_task_running(False)
+        for (mode, kind, header, command, retry_flag, mv_batch), answer in product(scenarios, ("no", "yes")):
             self.window._set_work_mode(mode, refresh_manifest_writeback=False)
             with (
                 self.subTest(command=command, answer=answer, mv_batch=mv_batch),
@@ -1605,11 +1615,12 @@ class GuiTaskPageTests(unittest.TestCase):
                 mock.patch.object(self.window, "_saved_batch_context_flags", return_value={
                     "rag_enabled": True, "source_index_enabled": True, "mv_batch_context": mv_batch,
                 }),
+                mock.patch.object(self.window, "_refresh_context_library_panel"),
                 mock.patch.object(self.window.runner, "run", return_value=True) as run,
                 mock.patch("gui_qt.app.message_box_question", return_value=answer) as confirm,
             ):
-                self.window._active_command = command.replace("-", "_")
-                self.window._command_dispatcher().clear_buffer(self.window._active_command)
+                self.assertTrue(self.window._start_bootstrap_task(kind))
+                run.reset_mock()
                 lines = [
                     header, "- status: outcome_unknown",
                     f"- confirmation_token: {token}", "- checkpointed_embeddings: 16",
@@ -1619,8 +1630,8 @@ class GuiTaskPageTests(unittest.TestCase):
                 if mode == WorkMode.BOOTSTRAP_SOURCE_INDEX and not mv_batch:
                     lines.append("- scan_scope: renpy_source_segments")
                 for line in lines:
-                    self.window._on_cli_line_ready(line)
-                self.window._on_finished(3)
+                    self.window.runner.line_ready.emit(line)
+                self.window.runner.finished.emit(3)
                 confirm.assert_called_once()
                 self.assertEqual(confirm.call_args.kwargs["default"], "no")
                 self.assertIn("重复计费", confirm.call_args.args[2])
@@ -1632,6 +1643,7 @@ class GuiTaskPageTests(unittest.TestCase):
                         self.window.state.get_batch_script_path(),
                         args,
                     )
+                    self.window.runner.finished.emit(0)
                 else:
                     run.assert_not_called()
                     section = self.window.context_library_page.bootstrap_status_section
@@ -1654,69 +1666,82 @@ class GuiTaskPageTests(unittest.TestCase):
         self.assertTrue(self.window.context_library_page.bootstrap_status_section.progress_bar.isHidden())
 
     def test_context_mv_bootstrap_renders_generation_and_persistence(self) -> None:
-        from gui_qt.reports.bootstrap_report import create_bootstrap_progress_state
-
         self.window._set_work_mode(WorkMode.BOOTSTRAP_SOURCE_INDEX, refresh_manifest_writeback=False)
-        self.window._active_command = "bootstrap_source_index"
-        self.window._bootstrap_progress = create_bootstrap_progress_state("source_index")
-        self.window._on_cli_line_ready("MV context preparation: 20 segments, 4 reused, 16 pending.\n")
-        self.window._on_cli_line_ready("MV context embedding progress: 16/16\n")
-        self.window._on_cli_line_ready("MV context checkpoint progress: 20/20 saved, 4 resumed.\n")
-        self.window._flush_throttled_progress_ui()
-        section = self.window.context_library_page.bootstrap_status_section
-        self.assertIn("16/16", section.message_label.text())
-        self.assertEqual(section.progress_bar.maximum(), 0)
-        self.assertEqual(self.window._bootstrap_progress.stored_segments, 0)
-        self.assertIn("已保存向量进度：20", section.facts_label.text())
-        self.assertIn("本次恢复向量：4", section.facts_label.text())
-        self.window._on_cli_line_ready("MV context persistence started.\n")
-        self.window._flush_throttled_progress_ui()
-        self.assertIn("正在保存", section.message_label.text())
-        self.window._on_cli_line_ready("MV context preparation complete: 20 segments.\n")
-        self.window._flush_throttled_progress_ui()
-        self.assertEqual(section.progress_bar.maximum(), 20)
-        self.assertEqual(section.progress_bar.value(), 20)
-        self.window._active_command = ""
-        self.window._clear_bootstrap_progress_ui()
+        with (
+            mock.patch.object(self.window.state, "get_game_root", return_value="C:/original-fixture/work"),
+            mock.patch.object(self.window, "_confirm_unsaved_config_before_workflow", return_value=True),
+            mock.patch.object(self.window, "_saved_batch_context_flags", return_value={
+                "rag_enabled": True, "source_index_enabled": True, "mv_batch_context": True,
+            }),
+            mock.patch.object(self.window, "_refresh_context_library_panel"),
+            mock.patch.object(self.window.runner, "run", return_value=True),
+        ):
+            self.assertTrue(self.window._start_bootstrap_task("source_index"))
+            self.window.runner.line_ready.emit("MV context preparation: 20 segments, 4 reused, 16 pending.\n")
+            self.window.runner.line_ready.emit("MV context embedding progress: 16/16\n")
+            self.window.runner.line_ready.emit("MV context checkpoint progress: 20/20 saved, 4 resumed.\n")
+            self.window._flush_throttled_progress_ui()
+            section = self.window.context_library_page.bootstrap_status_section
+            self.assertIn("16/16", section.message_label.text())
+            self.assertEqual(section.progress_bar.maximum(), 0)
+            self.assertEqual(self.window._bootstrap_progress.stored_segments, 0)
+            self.assertIn("已保存向量进度：20", section.facts_label.text())
+            self.assertIn("本次恢复向量：4", section.facts_label.text())
+            self.window.runner.line_ready.emit("MV context persistence started.\n")
+            self.window._flush_throttled_progress_ui()
+            self.assertIn("正在保存", section.message_label.text())
+            self.window.runner.line_ready.emit("MV context preparation complete: 20 segments.\n")
+            self.window._flush_throttled_progress_ui()
+            self.assertEqual(section.progress_bar.maximum(), 20)
+            self.assertEqual(section.progress_bar.value(), 20)
+            self.window.runner.finished.emit(0)
 
     def test_context_rag_progress_reaches_the_page(self) -> None:
-        from gui_qt.reports.bootstrap_report import create_bootstrap_progress_state
-        from gui_qt.reports.workflow_progress import create_workflow_progress_state
-
         self.window._set_work_mode(WorkMode.BOOTSTRAP_RAG, refresh_manifest_writeback=False)
-        self.window._active_command = "bootstrap_rag"
-        self.window._bootstrap_progress = create_bootstrap_progress_state("rag")
-        self.window._workflow_progress = create_workflow_progress_state("rag_bootstrap")
-        self.window._on_cli_line_ready("RAG scan progress: 40 records scanned from 3 files, 20 pending.")
-        self.window._on_cli_line_ready("RAG update progress: 16/20 records.")
-        self.window._flush_throttled_progress_ui()
-        section = self.window.context_library_page.bootstrap_status_section
-        self.assertEqual(section.progress_bar.maximum(), 20)
-        self.assertEqual(section.progress_bar.value(), 16)
-        self.assertIn("16/20", section.message_label.text())
-        self.assertIn("扫描记录：40", section.facts_label.text())
-        self.window._active_command = ""
-        self.window._clear_bootstrap_progress_ui()
+        with (
+            mock.patch.object(self.window.state, "get_game_root", return_value="C:/original-fixture/work"),
+            mock.patch.object(self.window, "_confirm_unsaved_config_before_workflow", return_value=True),
+            mock.patch.object(self.window, "_saved_batch_context_flags", return_value={
+                "rag_enabled": True, "source_index_enabled": True,
+            }),
+            mock.patch.object(self.window, "_refresh_context_library_panel"),
+            mock.patch.object(self.window.runner, "run", return_value=True),
+        ):
+            self.assertTrue(self.window._start_bootstrap_task("rag"))
+            self.window.runner.line_ready.emit("RAG scan progress: 40 records scanned from 3 files, 20 pending.")
+            self.window.runner.line_ready.emit("RAG update progress: 16/20 records.")
+            self.window._flush_throttled_progress_ui()
+            section = self.window.context_library_page.bootstrap_status_section
+            self.assertEqual(section.progress_bar.maximum(), 20)
+            self.assertEqual(section.progress_bar.value(), 16)
+            self.assertIn("16/20", section.message_label.text())
+            self.assertIn("扫描记录：40", section.facts_label.text())
+            self.window.runner.finished.emit(0)
 
     def test_context_mv_history_progress_reaches_the_page(self) -> None:
-        from gui_qt.reports.bootstrap_report import create_bootstrap_progress_state
-
         self.window._set_work_mode(WorkMode.BOOTSTRAP_RAG, refresh_manifest_writeback=False)
-        self.window._active_command = "bootstrap_rag"
-        self.window._bootstrap_progress = create_bootstrap_progress_state("rag")
-        self.window._on_cli_line_ready("MV context preparation: 20 segments, 4 reused, 16 pending.")
-        self.window._on_cli_line_ready("MV context embedding progress: 16/16")
-        self.window._on_cli_line_ready("MV context checkpoint progress: 20/20 saved, 4 resumed.")
-        self.window._flush_throttled_progress_ui()
-        section = self.window.context_library_page.bootstrap_status_section
-        self.assertIn("16/16", section.message_label.text())
-        self.assertEqual(self.window._bootstrap_progress.stored_segments, 0)
-        self.assertIn("已保存向量进度：20", section.facts_label.text())
-        self.window._on_cli_line_ready("MV context persistence started.")
-        self.window._flush_throttled_progress_ui()
-        self.assertIn("正在保存", section.message_label.text())
-        self.window._active_command = ""
-        self.window._clear_bootstrap_progress_ui()
+        with (
+            mock.patch.object(self.window.state, "get_game_root", return_value="C:/original-fixture/work"),
+            mock.patch.object(self.window, "_confirm_unsaved_config_before_workflow", return_value=True),
+            mock.patch.object(self.window, "_saved_batch_context_flags", return_value={
+                "rag_enabled": True, "source_index_enabled": True, "mv_batch_context": True,
+            }),
+            mock.patch.object(self.window, "_refresh_context_library_panel"),
+            mock.patch.object(self.window.runner, "run", return_value=True),
+        ):
+            self.assertTrue(self.window._start_bootstrap_task("rag"))
+            self.window.runner.line_ready.emit("MV context preparation: 20 segments, 4 reused, 16 pending.")
+            self.window.runner.line_ready.emit("MV context embedding progress: 16/16")
+            self.window.runner.line_ready.emit("MV context checkpoint progress: 20/20 saved, 4 resumed.")
+            self.window._flush_throttled_progress_ui()
+            section = self.window.context_library_page.bootstrap_status_section
+            self.assertIn("16/16", section.message_label.text())
+            self.assertEqual(self.window._bootstrap_progress.stored_segments, 0)
+            self.assertIn("已保存向量进度：20", section.facts_label.text())
+            self.window.runner.line_ready.emit("MV context persistence started.")
+            self.window._flush_throttled_progress_ui()
+            self.assertIn("正在保存", section.message_label.text())
+            self.window.runner.finished.emit(0)
 
     def test_context_bootstrap_buttons_disabled_while_running(self) -> None:
         self.window._set_work_mode(

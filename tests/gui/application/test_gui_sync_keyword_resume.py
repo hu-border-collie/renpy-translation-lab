@@ -50,8 +50,6 @@ class GuiSyncKeywordResumeTests(unittest.TestCase):
             window._current_work_mode = lambda: WorkMode.SYNC_KEYWORD_EXTRACTION
             window._workflow = None
             window._task_running = False
-            window.kill_btn = mock.Mock()
-            window.kill_btn.isEnabled.return_value = False
             window.resume_btn = mock.Mock()
             window._resume_button_is_query_mode = lambda: False
             window._writeback_manifest_path = ""

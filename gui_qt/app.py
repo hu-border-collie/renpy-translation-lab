@@ -702,6 +702,12 @@ class _TaskStateField:
 
 
 class MainWindow(QMainWindow):
+    _shutdown_requested: bool = False
+    _shutdown_confirmation_active: bool = False
+    _loading_config_to_ui: bool = False
+    _defer_shell_route_transition: bool = False
+    _workflow: Any = None
+
     _task_running = _TaskStateField("running")
     _active_command = _TaskStateField("active_command")
     _split_status_entries = _ControllerField("batch", "split_status_entries")
@@ -1132,7 +1138,7 @@ class MainWindow(QMainWindow):
                 self._on_save_config()
 
     def _deferred_startup_refresh(self) -> None:
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         self._apply_work_mode_ui(
             refresh_manifest_writeback=True,
@@ -1141,7 +1147,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._deferred_startup_diagnostics_refresh)
 
     def _deferred_startup_diagnostics_refresh(self) -> None:
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         self._refresh_manifest_derived_ui(refresh_diagnostics=True)
 
@@ -1262,7 +1268,7 @@ class MainWindow(QMainWindow):
             parent = parent.parentWidget()
 
     def _sync_work_mode_hint_height(self) -> None:
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         label = self.work_mode_hint_label
         width = label.width()
@@ -1577,7 +1583,7 @@ class MainWindow(QMainWindow):
         *,
         animate: bool | None = None,
     ) -> bool:
-        if getattr(self, "_defer_shell_route_transition", False):
+        if self._defer_shell_route_transition:
             return False
         controller = getattr(self, "_page_transition", None)
         stack = getattr(self, "settings_stack", None)
@@ -1597,7 +1603,7 @@ class MainWindow(QMainWindow):
         animate: bool | None = None,
     ) -> bool:
         """Animate an inner page switch unless an enclosing route transition is active."""
-        if getattr(self, "_defer_shell_route_transition", False):
+        if self._defer_shell_route_transition:
             return False
         controller = getattr(self, "_page_transition", None)
         if controller is None or target is None:
@@ -1839,7 +1845,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "tab_widget"):
             return
 
-        previous_defer = getattr(self, "_defer_shell_route_transition", False)
+        previous_defer = self._defer_shell_route_transition
         self._defer_shell_route_transition = True
         try:
             if route.startswith(_SHELL_WORKBENCH_PREFIX):
@@ -1934,7 +1940,7 @@ class MainWindow(QMainWindow):
         self._update_shell_header(route)
         self.header_log_btn.setChecked(route == _SHELL_ROUTE_DIAGNOSTICS)
         self._sync_workbench_status_surface(route)
-        if getattr(self, "_defer_shell_route_transition", False):
+        if self._defer_shell_route_transition:
             return
         previous_route = getattr(self, "_last_shell_route", None)
         self._last_shell_route = route
@@ -2025,7 +2031,7 @@ class MainWindow(QMainWindow):
     def _task_stop_button_label(self) -> str:
         """Contextual stop label for page-local and legacy kill controls."""
         return self._command_dispatcher().stop_label(
-            getattr(self, "_active_command", "")
+            self._active_command
         )
 
     def _sync_doctor_prep_button_chrome(self) -> None:
@@ -2177,7 +2183,7 @@ class MainWindow(QMainWindow):
     def _batch_has_result_state(self, status: str) -> bool:
         """Return whether batch owns a terminal or archived result."""
         return task_status_has_result(status) or (
-            getattr(self, "_completed_manifest_snapshot", None) is not None
+            self._completed_manifest_snapshot is not None
         )
 
     def _batch_status_surface_needed(self) -> bool:
@@ -2190,9 +2196,9 @@ class MainWindow(QMainWindow):
         badge = getattr(self, "workflow_status_label", None)
         status = str(badge.property("status") or "") if badge is not None else ""
         if (
-            getattr(self, "_workflow", None) is not None
+            self._workflow is not None
             or bool(getattr(self, "_writeback_manifest_path", ""))
-            or bool(getattr(self, "_viewing_completed_manifest", False))
+            or self._viewing_completed_manifest
             or self._batch_has_result_state(status)
         ):
             return True
@@ -2288,14 +2294,14 @@ class MainWindow(QMainWindow):
         widget.update()
 
     def _refresh_shell_status(self) -> None:
-        running = bool(getattr(self, "_task_running", False))
+        running = self._task_running
         header_status = getattr(self, "header_task_status_label", None)
         if header_status is not None:
             if not running:
                 status_text = "待命"
             else:
                 status_text = self._command_dispatcher().shell_status(
-                    getattr(self, "_active_command", "")
+                    self._active_command
                 )
             header_status.setText(status_text)
             header_status.setProperty("status", "running" if running else "idle")
@@ -3240,7 +3246,7 @@ class MainWindow(QMainWindow):
         if name == "open_doctor":
             self._activate_shell_route(_SHELL_ROUTE_PROJECT_PREPARE)
             return
-        if bool(getattr(self, "_task_running", False)):
+        if self._task_running:
             return
         runner = getattr(self, "runner", None)
         is_running = getattr(runner, "is_running", None) if runner is not None else None
@@ -3563,7 +3569,7 @@ class MainWindow(QMainWindow):
             project_analysis_enabled=analysis_flags["enabled"],
             project_analysis_inject_enabled=analysis_flags["inject_enabled"],
         )
-        page.set_task_running(running, getattr(self, "_active_command", ""))
+        page.set_task_running(running, self._active_command)
 
     def _refresh_context_library_panel(self, *, running: bool | None = None) -> None:
         """Synchronously refresh status for explicit lifecycle/config changes."""
@@ -3598,7 +3604,7 @@ class MainWindow(QMainWindow):
         force: bool = False,
     ) -> None:
         """Paint cached context status immediately and refresh it off the UI thread."""
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         page = getattr(self, "context_library_page", None)
         if page is None:
@@ -3663,7 +3669,7 @@ class MainWindow(QMainWindow):
 
     def _on_context_library_status_ready(self, result: object) -> None:
         self._context_library_status_job = None
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             self._context_library_status_pending_base = ""
             return
         game_root = self.state.get_game_root() if hasattr(self, "state") else None
@@ -3975,7 +3981,7 @@ class MainWindow(QMainWindow):
         if key not in _SETTINGS_CONFIG_PAGE_KEYS:
             self._settings_coordinator.mark_loaded(key)
             return
-        if getattr(self, "_loading_config_to_ui", False):
+        if self._loading_config_to_ui:
             return
         self._load_config_to_ui(refresh_task_gates=False, pages={key})
         if key == "api_keys" and "api_status_label" in self.__dict__:
@@ -4005,7 +4011,7 @@ class MainWindow(QMainWindow):
         if key == "workspace":
             # Inherit current task gate if panel was built after a run started.
             panel = self.__dict__.get("_games_registry_panel")
-            if panel is not None and bool(getattr(self, "_task_running", False)):
+            if panel is not None and self._task_running:
                 set_gate = getattr(panel, "set_host_task_running", None)
                 if callable(set_gate):
                     set_gate(True)
@@ -4033,7 +4039,7 @@ class MainWindow(QMainWindow):
         if not pending:
             return
         preserve: dict[str, object] | None = None
-        loading = getattr(self, "_loading_config_to_ui", False)
+        loading = self._loading_config_to_ui
         thinking_changed = bool(getattr(self._models_page(), "_batch_thinking_user_changed", False))
         if not loading:
             loaded_pages = built.intersection(
@@ -4090,7 +4096,7 @@ class MainWindow(QMainWindow):
         succeeded: bool,
         message: str,
     ) -> None:
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         if succeeded:
             self._optional_feature_last_failed.discard(feature_id)
@@ -4303,7 +4309,7 @@ class MainWindow(QMainWindow):
         existing = self._api_keys_page()
         if existing is not None:
             existing.attach_widget_aliases(self)
-            existing.set_task_running(bool(getattr(self, "_task_running", False)))
+            existing.set_task_running(self._task_running)
             return existing
         page = ApiKeysSettingsPage(
             self,
@@ -4321,7 +4327,7 @@ class MainWindow(QMainWindow):
                 self._style_themed_surface(surface)
         self._refresh_api_status()
         self._refresh_litellm_keys_page_status()
-        page.set_task_running(bool(getattr(self, "_task_running", False)))
+        page.set_task_running(self._task_running)
         return page
 
     def _create_extensions_settings_page(self):
@@ -4354,7 +4360,7 @@ class MainWindow(QMainWindow):
         existing = self._workspace_page()
         if existing is not None:
             existing.attach_widget_aliases(self)
-            existing.set_task_running(bool(getattr(self, "_task_running", False)))
+            existing.set_task_running(self._task_running)
             return existing
         page = WorkspaceSettingsPage(
             self,
@@ -4372,7 +4378,7 @@ class MainWindow(QMainWindow):
         for surface in (page.widget, page.widget.viewport(), page.body):
             if surface is not None:
                 self._style_themed_surface(surface)
-        page.set_task_running(bool(getattr(self, "_task_running", False)))
+        page.set_task_running(self._task_running)
         return page
 
     def _create_project_settings_page(self):
@@ -4493,14 +4499,10 @@ class MainWindow(QMainWindow):
             ),
             append_log=lambda message: self._append_log(message),
             dialog_parent=lambda: self,
-            is_shutdown_requested=lambda: bool(
-                getattr(self, "_shutdown_requested", False)
-            ),
-            is_loading_config=lambda: bool(
-                getattr(self, "_loading_config_to_ui", False)
-            ),
+            is_shutdown_requested=lambda: self._shutdown_requested,
+            is_loading_config=lambda: self._loading_config_to_ui,
             is_install_running=lambda: self._litellm_install_running(),
-            is_task_running=lambda: bool(getattr(self, "_task_running", False)),
+            is_task_running=lambda: self._task_running,
             load_translator_config=lambda: self.state.load_translator_config(),
             open_provider_keys=lambda provider: self._open_litellm_provider_key_dialog(
                 provider
@@ -4743,10 +4745,8 @@ class MainWindow(QMainWindow):
         try:
             backend = backend or self._selected_sync_backend()
             self._apply_gemini_sync_model_gating(backend)
-            if hasattr(self, "translate_btn") and not getattr(
-                self, "_loading_config_to_ui", False
-            ):
-                self._set_task_running(bool(getattr(self, "_task_running", False)))
+            if hasattr(self, "translate_btn") and not self._loading_config_to_ui:
+                self._set_task_running(self._task_running)
             self._refresh_litellm_install_action_gating()
         finally:
             self._updating_litellm_gating = False
@@ -4987,7 +4987,7 @@ class MainWindow(QMainWindow):
         from execution.renpy_sdk_install import SdkInstallResult
 
         self._sdk_install_worker = None
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         download_btn = getattr(self, "_prepare_renpy_sdk_download_btn", None)
         if download_btn is not None:
@@ -5067,7 +5067,7 @@ class MainWindow(QMainWindow):
 
     def _main_task_active_for_shutdown(self) -> bool:
         return bool(
-            getattr(self, "_task_running", False) or self._cli_runner_is_active()
+            self._task_running or self._cli_runner_is_active()
         )
 
     def _request_main_task_shutdown(self) -> None:
@@ -5082,7 +5082,7 @@ class MainWindow(QMainWindow):
                 else:
                     runner.kill()
 
-        if not runner_active and getattr(self, "_task_running", False):
+        if not runner_active and self._task_running:
             self._active_command = ""
             self._set_task_running(False)
 
@@ -5184,14 +5184,14 @@ class MainWindow(QMainWindow):
         if (
             not confirmed
             and deferred_workflow_step
-            and not getattr(self, "_shutdown_requested", False)
-            and getattr(self, "_workflow", None) is not None
+            and not self._shutdown_requested
+            and self._workflow is not None
         ):
             QTimer.singleShot(0, self._run_workflow_current_step)
         return confirmed
 
     def _on_shutdown_settled(self) -> None:
-        if not getattr(self, "_shutdown_requested", False):
+        if not self._shutdown_requested:
             return
         self._shutdown_close_ready = True
         QTimer.singleShot(0, self.close)
@@ -6846,7 +6846,7 @@ class MainWindow(QMainWindow):
 
     def _reflow_button_bars(self) -> None:
         """Re-pack all flow/responsive button strips after visibility or size changes."""
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         for name in (
             "action_panel",
@@ -6870,7 +6870,7 @@ class MainWindow(QMainWindow):
 
     def _reflow_button_bars_deferred(self) -> None:
         self._button_bars_reflow_pending = False
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         for name in (
             "action_panel",
@@ -7584,7 +7584,7 @@ class MainWindow(QMainWindow):
         )
 
     def _validated_cached_keyword_merge_candidates_path(self) -> str:
-        cached_candidates = getattr(self, "_keyword_merge_candidates_path", "")
+        cached_candidates = self._keyword_merge_candidates_path
         if not cached_candidates or not os.path.isfile(cached_candidates):
             if cached_candidates:
                 self._keyword_merge_candidates_path = ""
@@ -7712,7 +7712,7 @@ class MainWindow(QMainWindow):
         the candidate generation) instead of letting the page keep merging a
         review into the previous target.
         """
-        selection = getattr(self, "_keyword_candidate_selection", None)
+        selection = self._keyword_candidate_selection
         if selection is None:
             return None
         state = getattr(self, "state", None)
@@ -7736,7 +7736,7 @@ class MainWindow(QMainWindow):
         """Forget the current candidate selection and invalidate open reviews."""
         self._keyword_candidate_selection = None
         self._keyword_candidate_generation = int(
-            getattr(self, "_keyword_candidate_generation", 0)
+            self._keyword_candidate_generation
         ) + 1
 
     def _keyword_candidate_open_state(
@@ -7843,7 +7843,7 @@ class MainWindow(QMainWindow):
             return
         self._keyword_candidate_selection = selection
         self._keyword_candidate_generation = int(
-            getattr(self, "_keyword_candidate_generation", 0)
+            self._keyword_candidate_generation
         ) + 1
         self._sync_keywords_page_controls()
         self._update_keyword_merge_btn_enabled()
@@ -7864,7 +7864,7 @@ class MainWindow(QMainWindow):
         self._keyword_merge_candidates_path = candidates_path
         self._keyword_candidate_selection = None
         self._keyword_candidate_generation = int(
-            getattr(self, "_keyword_candidate_generation", 0)
+            self._keyword_candidate_generation
         ) + 1
 
     def _keyword_review_stale_reason(self, review: KeywordReviewContext) -> str:
@@ -7887,7 +7887,7 @@ class MainWindow(QMainWindow):
             ),
             game_root=current_game_root,
             glossary_path=current_glossary,
-            generation=int(getattr(self, "_keyword_candidate_generation", 0)),
+            generation=int(self._keyword_candidate_generation),
         )
         return keyword_review_context_stale_reason(
             review,
@@ -7980,7 +7980,7 @@ class MainWindow(QMainWindow):
             fingerprint=snapshot.fingerprint,
             game_root=str(self.state.get_game_root() or ""),
             glossary_path=resolved_glossary_path,
-            generation=int(getattr(self, "_keyword_candidate_generation", 0)),
+            generation=int(self._keyword_candidate_generation),
         )
         dialog = KeywordMergeDialog(
             self,
@@ -8584,7 +8584,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         if feature_id != "litellm":
             return
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         if succeeded:
             self.statusBar().showMessage(message, 5000)
@@ -8658,7 +8658,7 @@ class MainWindow(QMainWindow):
                     line for line in facts_text.splitlines() if line.strip()
                 ]
         return WorkbenchModeSession(
-            workflow=getattr(self, "_workflow", None),
+            workflow=self._workflow,
             workflow_step_output_lines=list(
                 self._command_dispatcher()
                 .buffer_for(CommandKind.TRANSLATION_WORKFLOW)
@@ -8667,14 +8667,10 @@ class MainWindow(QMainWindow):
             writeback_manifest_path=str(
                 getattr(self, "_writeback_manifest_path", "") or ""
             ),
-            completed_manifest_snapshot=getattr(
-                self, "_completed_manifest_snapshot", None
-            ),
-            viewing_completed_manifest=bool(
-                getattr(self, "_viewing_completed_manifest", False)
-            ),
+            completed_manifest_snapshot=self._completed_manifest_snapshot,
+            viewing_completed_manifest=self._viewing_completed_manifest,
             keyword_merge_candidates_path=str(
-                getattr(self, "_keyword_merge_candidates_path", "") or ""
+                self._keyword_merge_candidates_path or ""
             ),
             stage_index=stage_index,
             workflow_status=wf_status,
@@ -8682,12 +8678,8 @@ class MainWindow(QMainWindow):
             workflow_message=wf_message,
             workflow_facts=wf_facts,
             writeback_summary=getattr(self, "_writeback_summary", None),
-            revision_corpus_export_result=getattr(
-                self, "_revision_corpus_export_result", None
-            ),
-            revision_proposal_stage_result=getattr(
-                self, "_revision_proposal_stage_result", None
-            ),
+            revision_corpus_export_result=self._revision_corpus_export_result,
+            revision_proposal_stage_result=self._revision_proposal_stage_result,
         )
 
     def _restore_mode_session(self, session: WorkbenchModeSession) -> None:
@@ -8990,7 +8982,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Show/hide EmptyState widgets on prepare/execute pages (P3 / #166)."""
         self._sync_readiness_display()
-        doctor_done = bool(getattr(self, "_doctor_check_completed", False))
+        doctor_done = self._doctor_check_completed
         running = self._task_state().running
         # Page-owned project gates (#298/#316): non-batch task pages show the
         # doctor CTA until project prep passes; gating semantics unchanged.
@@ -9426,7 +9418,7 @@ class MainWindow(QMainWindow):
         """Return whether the read-only corpus export may be started."""
         if self._current_work_mode() != WorkMode.REVISION:
             return False, REVISION_CORPUS_COPY["gate_wrong_mode"]
-        if bool(getattr(self, "_task_running", False)) or self._cli_runner_is_active():
+        if self._task_running or self._cli_runner_is_active():
             return False, REVISION_CORPUS_COPY["gate_running"]
 
         state = getattr(self, "state", None)
@@ -9435,11 +9427,11 @@ class MainWindow(QMainWindow):
             return False, REVISION_CORPUS_COPY["gate_no_project"]
         if not self._doctor_check_completed or not self._doctor_allows_translate_action():
             return False, REVISION_CORPUS_COPY["gate_doctor"]
-        if getattr(self, "_revision_corpus_doctor_report_stale", False):
+        if self._revision_corpus_doctor_report_stale:
             return False, REVISION_CORPUS_COPY["gate_doctor_stale"]
 
-        report = getattr(self, "_last_doctor_report", None)
-        reported_root = str(getattr(self, "_last_doctor_report_game_root", "") or "")
+        report = self._last_doctor_report
+        reported_root = str(self._last_doctor_report_game_root or "")
         if reported_root and canonical_abs_path(reported_root).casefold() != canonical_abs_path(
             str(game_root)
         ).casefold():
@@ -9528,7 +9520,7 @@ class MainWindow(QMainWindow):
         )
 
     def _revision_corpus_result_for_action(self) -> RevisionCorpusExportResult | None:
-        result = getattr(self, "_revision_corpus_export_result", None)
+        result = self._revision_corpus_export_result
         if result is not None:
             return result
         page = getattr(self, "revision_page", None)
@@ -9581,9 +9573,9 @@ class MainWindow(QMainWindow):
 
     def _open_revision_proposal_selection(self) -> None:
         """Open the shared staged candidate view and launch explicit confirmation."""
-        if bool(getattr(self, "_task_running", False)):
+        if self._task_running:
             return
-        result = getattr(self, "_revision_proposal_stage_result", None)
+        result = self._revision_proposal_stage_result
         if not isinstance(result, dict):
             return
         if (
@@ -9710,7 +9702,7 @@ class MainWindow(QMainWindow):
             return
         if action == "open_review_workspace":
             if (
-                bool(getattr(self, "_task_running", False))
+                self._task_running
                 or self._current_work_mode() != WorkMode.REVISION
             ):
                 return
@@ -9742,7 +9734,7 @@ class MainWindow(QMainWindow):
             self._on_copy_revision_corpus_paths()
             return
         if action == "import_revision_proposals":
-            if bool(getattr(self, "_task_running", False)):
+            if self._task_running:
                 return
             selected, _filter = QFileDialog.getOpenFileName(
                 self,
@@ -9769,7 +9761,7 @@ class MainWindow(QMainWindow):
             return
         if action != "select_final_review_findings":
             return
-        if bool(getattr(self, "_task_running", False)):
+        if self._task_running:
             return
         runner = getattr(self, "runner", None)
         is_running = getattr(runner, "is_running", None) if runner is not None else None
@@ -9812,7 +9804,7 @@ class MainWindow(QMainWindow):
         self, proposal_path: str, corpus_manifest_path: str
     ) -> None:
         """Route generated proposals through the existing staged CLI import."""
-        if bool(getattr(self, "_task_running", False)):
+        if self._task_running:
             return
         if not self._confirm_unsaved_config_before_workflow():
             return
@@ -9853,7 +9845,7 @@ class MainWindow(QMainWindow):
                 if running
                 else self._revision_corpus_export_preflight()
             )
-            corpus_result = getattr(self, "_revision_corpus_export_result", None)
+            corpus_result = self._revision_corpus_export_result
         else:
             export_enabled = False
             export_tooltip = REVISION_CORPUS_COPY["gate_wrong_mode"]
@@ -9862,7 +9854,7 @@ class MainWindow(QMainWindow):
             if page.corpus_export_result() is not corpus_result:
                 page.set_corpus_export_result(corpus_result)
         proposal_stage_result = (
-            getattr(self, "_revision_proposal_stage_result", None)
+            self._revision_proposal_stage_result
             if mode == WorkMode.REVISION
             else None
         )
@@ -10617,7 +10609,7 @@ class MainWindow(QMainWindow):
             self.workflow_progress_label.setVisible(False)
 
     def _adapt_workflow_progress_for_display(self) -> object | None:
-        state = getattr(self, "_workflow_progress", None)
+        state = self._workflow_progress
         if state is None:
             return None
         if isinstance(state, UnifiedProgressSnapshot):
@@ -10628,14 +10620,14 @@ class MainWindow(QMainWindow):
             if state_obj is not None and callable(getattr(state_obj, "get_game_root", None))
             else ""
         )
-        workflow_obj = getattr(self, "_workflow", None)
+        workflow_obj = self._workflow
         run_id = str(
             getattr(workflow_obj, "manifest_path", "")
-            or getattr(self, "_workflow_progress_run_id", "")
+            or self._workflow_progress_run_id
             or ""
         )
-        active_cmd = getattr(self, "_active_command", "")
-        stopping = bool(getattr(self, "_progress_stopping", False)) and active_cmd in {
+        active_cmd = self._active_command
+        stopping = self._progress_stopping and active_cmd in {
             CommandKind.TRANSLATION_WORKFLOW,
             CommandKind.PROJECT_ANALYSIS_WORKFLOW,
             CommandKind.BOOTSTRAP_WORK,
@@ -10818,7 +10810,7 @@ class MainWindow(QMainWindow):
         state = self._bootstrap_progress
         if state is None:
             return None
-        stopping = bool(getattr(self, "_progress_stopping", False))
+        stopping = self._progress_stopping
         tracker = self._bootstrap_progress_tracker
         if tracker is not None:
             tracker.observe(state)
@@ -10851,13 +10843,13 @@ class MainWindow(QMainWindow):
         label_widget = getattr(self, "workflow_progress_label", None)
         state = self._bootstrap_progress
         if self._active_command == CommandKind.BOOTSTRAP_RAG and (
-            self._task_state().running or bool(getattr(self, "_progress_stopping", False))
+            self._task_state().running or self._progress_stopping
         ):
-            workflow_state = getattr(self, "_workflow_progress", None)
+            workflow_state = self._workflow_progress
             if (
                 workflow_state is not None
                 and workflow_state.visible
-                and not bool(getattr(self, "_progress_stopping", False))
+                and not self._progress_stopping
             ):
                 self._apply_workflow_progress_ui()
                 return
@@ -10998,7 +10990,7 @@ class MainWindow(QMainWindow):
             self._set_writeback_summary(idle_writeback_summary())
             return
         self._set_writeback_summary(summary)
-        if not getattr(self, "_split_status_entries", []):
+        if not self._split_status_entries:
             self._refresh_split_status_ui(
                 manifest_path=str(latest_manifest),
                 manifest=manifest,
@@ -11168,7 +11160,7 @@ class MainWindow(QMainWindow):
 
     def _focus_settings_section(self, key: str) -> None:
         was_on_config = self._is_config_tab_active()
-        previous_defer = getattr(self, "_defer_shell_route_transition", False)
+        previous_defer = self._defer_shell_route_transition
         self._defer_shell_route_transition = not was_on_config
         try:
             self._ensure_settings_page(key)
@@ -11525,7 +11517,7 @@ class MainWindow(QMainWindow):
 
     def _on_recommended_fonts_downloaded(self, result: FontInstallResult) -> None:
         self._font_install_worker = None
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         progress = getattr(self, "font_install_progress", None)
         if progress is not None:
@@ -11729,7 +11721,7 @@ class MainWindow(QMainWindow):
         """Re-apply a prior UI snapshot onto already-built settings widgets."""
         if not snapshot:
             return
-        previous_loading = getattr(self, "_loading_config_to_ui", False)
+        previous_loading = self._loading_config_to_ui
         self._loading_config_to_ui = True
         try:
             context_page = self._context_page()
@@ -11922,7 +11914,7 @@ class MainWindow(QMainWindow):
         return current
 
     def _config_tab_has_unsaved_changes(self) -> bool:
-        if getattr(self, "_loading_config_to_ui", False):
+        if self._loading_config_to_ui:
             return False
         current = self._read_settings_ui_snapshot()
         coordinator = getattr(self, "_settings_coordinator", None)
@@ -12110,7 +12102,7 @@ class MainWindow(QMainWindow):
         # Drop workspace dirty chrome after discard-via-reload (same as save).
         if "save_config_btn" in self.__dict__:
             self._sync_settings_action_bar_enabled(
-                task_running=bool(getattr(self, "_task_running", False))
+                task_running=self._task_running
             )
         self._show_settings_status("已重新加载已保存设置。")
 
@@ -12281,9 +12273,9 @@ class MainWindow(QMainWindow):
     def _on_run_doctor(self) -> None:
         if (
             self._cli_runner_is_active()
-            or getattr(self, "_task_running", False)
-            or getattr(self, "_shutdown_requested", False)
-            or getattr(self, "_shutdown_confirmation_active", False)
+            or self._task_running
+            or self._shutdown_requested
+            or self._shutdown_confirmation_active
         ):
             return
         if not self._confirm_unsaved_config_before_workflow():
@@ -12333,7 +12325,7 @@ class MainWindow(QMainWindow):
         stdout = self._command_dispatcher().buffer_for(CommandKind.DOCTOR).take_stdout_text()
         self._active_command = ""
         self._set_task_running(False)
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         if identity != self._readiness_project_identity():
             self._set_doctor_summary(stale_summary())
@@ -12446,7 +12438,7 @@ class MainWindow(QMainWindow):
     def _on_export_coverage_package(self):
         if (getattr(self, '_coverage_export_worker', None) is not None
                 or getattr(self, '_coverage_import_worker', None) is not None
-                or bool(getattr(self, '_task_running', False))):
+                or self._task_running):
             return
         if not self._confirm_unsaved_config_before_workflow():
             return
@@ -12488,7 +12480,7 @@ class MainWindow(QMainWindow):
         """Install one completed review JSON through the shared CLI contract."""
         if getattr(self, "_coverage_import_worker", None) is not None:
             return
-        if bool(getattr(self, "_task_running", False)) or self._cli_runner_is_active():
+        if self._task_running or self._cli_runner_is_active():
             return
         if not self._confirm_unsaved_config_before_workflow():
             return
@@ -12548,7 +12540,7 @@ class MainWindow(QMainWindow):
             delete_later()
         self.statusBar().clearMessage()
         self._sync_doctor_coverage_buttons()
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             return
         current_root = str(self.state.get_game_root() or "")
         if current_root != str(getattr(self, "_coverage_import_game_root", "") or ""):
@@ -12743,7 +12735,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _start_bootstrap_task(self, kind: str, *, retry_token: str = "") -> bool:
-        if bool(getattr(self, "_task_running", False)):
+        if self._task_running:
             return False
         # FakeRunner stubs in unit tests may omit is_running(); treat as idle then.
         runner = getattr(self, "runner", None)
@@ -13188,7 +13180,7 @@ class MainWindow(QMainWindow):
 
     def _start_translation_workflow_now(self, *, expected_identity: tuple | None = None) -> None:
         """Create and run the pending translation workflow after preflight."""
-        pending = getattr(self, "_pending_translation_start", None)
+        pending = self._pending_translation_start
         if expected_identity is not None and (
             not isinstance(pending, Mapping)
             or pending.get("readiness_identity") != expected_identity
@@ -13355,11 +13347,11 @@ class MainWindow(QMainWindow):
         self._run_workflow_current_step()
 
     def _durable_status_polling_supported(self) -> bool:
-        """Only poll beside a real CLI worker (never in unit-test fakes)."""
-        return isinstance(getattr(self, "runner", None), CliRunner) and not getattr(
-            self,
-            "_shutdown_requested",
-            False,
+        """Whether the active runner supports sidecar durable-status polling."""
+        runner = getattr(self, "runner", None)
+        return (
+            getattr(runner, "supports_durable_status_polling", False) is True
+            and not self._shutdown_requested
         )
 
     def _get_durable_status_runner(self):
@@ -13430,7 +13422,7 @@ class MainWindow(QMainWindow):
         )
 
     def _read_created_durable_run_id(self) -> str:
-        directory = getattr(self, "_durable_status_identity_dir", None)
+        directory = self._durable_status_identity_dir
         if directory is None:
             return ""
         try:
@@ -13463,14 +13455,14 @@ class MainWindow(QMainWindow):
         if not snapshot:
             return
         expected_run_id = str(
-            getattr(self, "_durable_status_run_id", "") or ""
+            self._durable_status_run_id or ""
         ).strip()
         snapshot_run_id = str(snapshot.get("run_id") or "").strip()
         if not expected_run_id or snapshot_run_id != expected_run_id:
             return
         current_project_key = str(self.state.get_game_root() or "")
         poll_project_key = str(
-            getattr(self, "_durable_status_project_key", "") or current_project_key
+            self._durable_status_project_key or current_project_key
         )
         run_dir = str((envelope.get("artifacts") or {}).get("run_dir") or "")
         expected_identity = ProgressIdentity(
@@ -13495,7 +13487,7 @@ class MainWindow(QMainWindow):
             snapshot,
             project_key=current_project_key,
             run_dir=run_dir,
-            stopping=bool(getattr(self, "_progress_stopping", False)),
+            stopping=self._progress_stopping,
         )
         page.set_workflow_facts(durable_sync_facts(snapshot, run_dir=run_dir))
 
@@ -13668,7 +13660,7 @@ class MainWindow(QMainWindow):
         runner_active = callable(getattr(self.runner, "is_active", None)) and bool(
             self.runner.is_active()
         )
-        active_cmd = str(getattr(self, "_active_command", "") or "")
+        active_cmd = str(self._active_command or "")
         if runner_active or active_cmd:
             self._progress_stopping = True
             eta_timer = getattr(self, "_bootstrap_progress_eta_timer", None)
@@ -13677,9 +13669,7 @@ class MainWindow(QMainWindow):
             if active_cmd in {
                 CommandKind.BOOTSTRAP_SOURCE_INDEX,
                 CommandKind.BOOTSTRAP_RAG,
-            } and getattr(
-                self, "_bootstrap_progress", None
-            ) is not None:
+            } and self._bootstrap_progress is not None:
                 self._apply_bootstrap_progress_ui()
             elif active_cmd in {
                 CommandKind.TRANSLATION_WORKFLOW,
@@ -13687,7 +13677,7 @@ class MainWindow(QMainWindow):
                 CommandKind.BOOTSTRAP_WORK,
             }:
                 if active_cmd == CommandKind.TRANSLATION_WORKFLOW and isinstance(
-                    getattr(self, "_workflow", None), SyncTranslationWorkflow
+                    self._workflow, SyncTranslationWorkflow
                 ):
                     sync_page = getattr(self, "sync_translation_page", None)
                     if sync_page is not None and callable(
@@ -13696,7 +13686,7 @@ class MainWindow(QMainWindow):
                         sync_page.mark_stopping(
                             project_key=str(self.state.get_game_root() or "")
                         )
-                elif getattr(self, "_workflow_progress", None) is not None:
+                elif self._workflow_progress is not None:
                     self._apply_workflow_progress_ui()
         self.runner.kill()
         self._sync_revision_page_controls()
@@ -15180,7 +15170,7 @@ class MainWindow(QMainWindow):
     def _on_cli_stdout_line_ready(self, text: str):
         """Collect command results without GUI startup or stderr diagnostics."""
         self._command_dispatcher().handle_stdout_line(
-            getattr(self, "_active_command", ""),
+            self._active_command,
             text,
         )
 
@@ -15189,11 +15179,11 @@ class MainWindow(QMainWindow):
             self._append_log(text)
 
     def _on_cli_line_ready(self, text: str):
-        if self._is_doctor_active() or getattr(self, "_doctor_stop_reason", "") == "discarded":
+        if self._is_doctor_active() or self._doctor_stop_reason == "discarded":
             # Machine stdout can be large; show only stderr diagnostics.
             return
         self._command_dispatcher().handle_line(
-            getattr(self, "_active_command", ""),
+            self._active_command,
             text,
         )
         self._append_log(text)
@@ -15212,7 +15202,7 @@ class MainWindow(QMainWindow):
             return
         self._workflow_progress_dirty = False
         self._command_dispatcher().flush_progress(
-            getattr(self, "_active_command", "")
+            self._active_command
         )
 
     def _clear_log_view(self) -> None:
@@ -15231,7 +15221,7 @@ class MainWindow(QMainWindow):
             finally:
                 self._diagnostics_log_document_update = False
             self._update_diagnostics_log_content_state()
-        if not getattr(self, "_task_running", False):
+        if not self._task_running:
             self._restore_diagnostics_splitter_idle()
 
     def _append_log(self, text: str) -> None:
@@ -15304,11 +15294,7 @@ class MainWindow(QMainWindow):
         args: list[str],
     ) -> bool:
         """Start one CLI command and keep task chrome coherent on rejection."""
-        if getattr(self, "_shutdown_requested", False) or getattr(
-            self,
-            "_shutdown_confirmation_active",
-            False,
-        ):
+        if self._shutdown_requested or self._shutdown_confirmation_active:
             return False
         if self._cli_runner_is_active():
             # Preserve the existing command owner. ``run`` emits the canonical
@@ -15440,7 +15426,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "context_library_page"):
             self.context_library_page.set_task_running(
                 page_running,
-                getattr(self, "_active_command", ""),
+                self._active_command,
             )
         self._sync_task_shortcuts()
         self._reflow_button_bars()
@@ -15585,14 +15571,14 @@ class MainWindow(QMainWindow):
         )
 
     def _run_workflow_current_step(self):
-        if getattr(self, "_shutdown_confirmation_active", False):
+        if self._shutdown_confirmation_active:
             # The current process may finish inside the close dialog's nested
             # event loop. Preserve the workflow so cancelling close can resume it.
             self._workflow_step_deferred_for_close_confirmation = (
                 self._workflow is not None
             )
             return
-        if getattr(self, "_shutdown_requested", False):
+        if self._shutdown_requested:
             self._workflow_step_deferred_for_close_confirmation = False
             self._active_command = ""
             self._workflow = None
@@ -15872,7 +15858,7 @@ class MainWindow(QMainWindow):
             self._readiness_doctor_error = ""
             report = None
             self._invalidate_task_readiness()
-        completed = bool(report is not None and getattr(self, "_doctor_check_completed", False))
+        completed = bool(report is not None and self._doctor_check_completed)
         key_count = self.state.get_api_key_status()[0] if completed else None
         overview = doctor_overview(summary, report, completed=completed, api_key_count=key_count)
         self.doctor_status_label.set_status(summary.status, summary.heading)
@@ -15891,7 +15877,7 @@ class MainWindow(QMainWindow):
                 summary.mode not in {'mv_setup_required', 'engine_mismatch'})
         for key, button in getattr(self, "_doctor_settings_buttons", {}).items():
             button.setVisible(key in overview.settings)
-            button.setEnabled(not getattr(self, "_task_running", False))
+            button.setEnabled(not self._task_running)
         if hasattr(self, "doctor_settings_row"):
             self.doctor_settings_row.setVisible(bool(overview.settings))
         if status != "idle" and getattr(self, "_readiness_preflight_identity", None) != self._readiness_task_identity(project_identity=identity):
@@ -15909,17 +15895,17 @@ class MainWindow(QMainWindow):
             lines.append(READINESS_COPY["project_unavailable"])
         elif not self._translation_target_is_runnable():
             lines.append(READINESS_COPY["unsupported"])
-        elif getattr(self, "_task_running", False):
+        elif self._task_running:
             lines.append(READINESS_COPY["busy"])
         lines.append(READINESS_COPY["writeback"])
         for section in (getattr(self, "_translation_target_sections", {}) or {}).values():
             section.set_readiness_summary("\n".join(lines), details="\n".join(overview.attention))
 
     def _on_runner_error(self, message: str):
-        if getattr(self, "_doctor_stop_reason", "") == "discarded":
+        if self._doctor_stop_reason == "discarded":
             return
         self._append_log(message)
-        active_command = getattr(self, "_active_command", "")
+        active_command = self._active_command
         self._command_dispatcher().handle_error(active_command, message)
         if self._is_doctor_active():
             return
@@ -15930,15 +15916,15 @@ class MainWindow(QMainWindow):
         self._runner_terminal_generation = int(
             getattr(self, "_runner_terminal_generation", 0)
         ) + 1
-        if getattr(self, "_doctor_stop_reason", "") == "discarded":
+        if self._doctor_stop_reason == "discarded":
             self._doctor_stop_reason = ""
             return
         self._append_log(f"\n[进程已结束，退出码：{exit_code}]")
         if self._is_doctor_active():
             self._finish_doctor_command(exit_code)
             return
-        active_command = getattr(self, "_active_command", "")
-        if getattr(self, "_shutdown_requested", False):
+        active_command = self._active_command
+        if self._shutdown_requested:
             self._command_dispatcher().handle_shutdown(active_command)
             self._durable_status_identity_dir = None
             self._active_command = ""
@@ -15967,7 +15953,7 @@ class MainWindow(QMainWindow):
                 exit_code,
                 manifest_path=self._writeback_manifest_path,
             )
-        apply_export_mode = getattr(self, "_active_apply_export_mode", "apply")
+        apply_export_mode = self._active_apply_export_mode or 'apply'
         self._set_writeback_summary(summary)
         self._refresh_diagnostics_context()
         if exit_code == 0:
@@ -16034,7 +16020,7 @@ class MainWindow(QMainWindow):
         exit_code: int,
         buf: CommandOutputBuffer,
     ) -> None:
-        pending = getattr(self, "_pending_translation_start", None) or {}
+        pending = self._pending_translation_start or {}
         requested_identity = pending.get("readiness_identity")
         if requested_identity is not None and requested_identity != self._readiness_task_identity():
             self._pending_translation_start = None
@@ -16624,7 +16610,7 @@ class MainWindow(QMainWindow):
         if is_sync_translation_workflow and step_key in {"sync-start", "sync-derive"}:
             workflow.created_run_id = (
                 self._read_created_durable_run_id()
-                or str(getattr(self, "_durable_status_run_id", "") or "").strip()
+                or str(self._durable_status_run_id or "").strip()
             )
             self._durable_status_identity_dir = None
         is_project_analysis_workflow = isinstance(self._workflow, ProjectAnalysisWorkflow)
@@ -16821,7 +16807,7 @@ class MainWindow(QMainWindow):
             and update.status == "done"
         )
         last_sync_kw_progress = (
-            getattr(self, "_workflow_progress", None)
+            self._workflow_progress
             if step_key == "sync-keywords"
             else None
         )
@@ -17624,10 +17610,10 @@ class MainWindow(QMainWindow):
         # bar now that loading is finished and the saved snapshot is current.
         if "settings_action_context_label" in self.__dict__:
             self._sync_settings_action_bar_enabled(
-                task_running=bool(getattr(self, "_task_running", False))
+                task_running=self._task_running
             )
         if refresh_task_gates and "translate_btn" in self.__dict__:
-            self._set_task_running(bool(getattr(self, "_task_running", False)))
+            self._set_task_running(self._task_running)
 
     def _on_batch_model_changed(self, text: str):
         page = self._models_page()
@@ -17796,7 +17782,7 @@ class MainWindow(QMainWindow):
                     self._sync_settings_dirty_baseline(snapshot_fn())
                 if "save_config_btn" in self.__dict__:
                     self._sync_settings_action_bar_enabled(
-                        task_running=bool(getattr(self, "_task_running", False))
+                        task_running=self._task_running
                     )
                 return True
             if work_mode_spec(self._current_work_mode()).is_bootstrap:
@@ -17818,7 +17804,7 @@ class MainWindow(QMainWindow):
                 self._sync_settings_dirty_baseline(snapshot_fn())
             if "save_config_btn" in self.__dict__:
                 self._sync_settings_action_bar_enabled(
-                    task_running=bool(getattr(self, "_task_running", False))
+                    task_running=self._task_running
                 )
             return True
         except Exception as exc:
