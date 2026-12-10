@@ -44,8 +44,11 @@ PR #564 按职责组织 GUI；启动入口仍为 `python -m gui_qt`。
 及 Batch / Sync / Keyword / Revision / Bootstrap 五个 `TaskController`）集中持有
 各工作模式的会话、缓冲、项目级运行态与 `reset_project()`；`gui_qt/task_state.py`
 （`TaskState` / `ShortcutStates`）显式持有全局任务槽与动作使能状态，按钮、
-页面控件与快捷键均从该状态派生而不再回读控件 `.isEnabled()`；项目 / 会话状态、
-共享文案、路径与诊断参考仍在 GUI 包根部。模块迁移没有改变命令或配置格式。
+页面控件与快捷键均从该状态派生而不再回读控件 `.isEnabled()`；`MainWindow`
+通过各工作台 / 设置页面的语义化方法（`apply_action_icons`、`set_stop_label`、
+`set_engine_chrome`、`is_showing_empty_state`、`connect_proposal_ready` 等）交互，
+不再持有页面内部控件别名；项目 / 会话状态、共享文案、路径与诊断参考仍在 GUI 包根部。
+模块迁移没有改变命令或配置格式。
 
 `tests/` 按核心职责分包，GUI 测试位于 `tests/gui/`；共享辅助位于
 `tests/support/`，原创夹具位于 `tests/fixtures/`。两套 runner 递归发现并以完整模块名

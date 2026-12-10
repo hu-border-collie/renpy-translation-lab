@@ -1,6 +1,7 @@
 """Persistent context-library page used by the workbench stack (#176 P1)."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Mapping
 
 from engine_adapters.project_config import engine_supports_operation
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.icon_provider import set_fluent_button_icon
 from gui_qt.reports.progress_display import (
     coerce_progress_snapshot,
     format_progress_bar_text,
@@ -256,6 +258,26 @@ class ContextLibraryPage(QFrame):
         # Session remains owned by MainWindow; the page only renders it when P1
         # eventually gains page-local bootstrap progress presentation.
         del session
+
+    def status_summary_texts(self) -> dict[str, str]:
+        """Return rendered summary labels for RAG, source index, and analysis."""
+        return {
+            "rag": self.rag_status_label.text(),
+            "source_index": self.source_index_status_label.text(),
+            "project_analysis": self.project_analysis_status_label.text(),
+        }
+
+    def apply_action_icons(self, resources_dir: Path, *, dark: bool) -> None:
+        """Apply theme-aware icons to page-local action buttons."""
+        for button, name, role in (
+            (self.bootstrap_rag_btn, "folder-cog", "default"),
+            (self.bootstrap_source_index_btn, "folder-cog", "default"),
+            (self.project_analysis_generate_btn, "file-text", "on_accent"),
+            (self.open_settings_btn, "folder-cog", "default"),
+            (self.stop_btn, "player-stop", "danger"),
+        ):
+            if isinstance(button, QPushButton):
+                set_fluent_button_icon(button, resources_dir, name, dark=dark, role=role)
 
     def set_context_status(
         self,

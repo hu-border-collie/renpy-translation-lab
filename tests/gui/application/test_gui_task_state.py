@@ -10,7 +10,6 @@ from unittest import mock
 from gui_qt.command_dispatch import CommandKind
 from gui_qt.reports.check_report import WritebackSummary
 from gui_qt.task_state import ShortcutStates, TaskState
-from gui_qt.user_copy import KEYWORD_CANDIDATE_COPY
 from gui_qt.work_modes import WorkMode
 from tests.support import gui_test_support
 
@@ -218,12 +217,12 @@ class MainWindowTaskStateTests(unittest.TestCase):
 
         # Sync page reads TaskState.can_start instead of translate_btn.isEnabled().
         sync_page = mock.Mock()
-        sync_page.stop_btn = _MockButton("停止")
         win.sync_translation_page = sync_page
         win._translate_button_label = lambda: "开始同步翻译"
         task_state.can_start = True
         win._sync_sync_translation_page_controls()
         sync_page.set_start_enabled.assert_called_once_with(True)
+        sync_page.set_stop_label.assert_called_once_with("停止")
 
         # Keywords & revision pages read TaskState.can_start / can_resume.
         win._current_work_mode = lambda: WorkMode.KEYWORD_EXTRACTION
@@ -233,13 +232,14 @@ class MainWindowTaskStateTests(unittest.TestCase):
         win._keyword_candidate_info_text = lambda: ""
         win._refresh_active_workbench_page = lambda _spec: None
         kw_page = mock.Mock()
-        kw_page.start_btn = _MockButton(KEYWORD_CANDIDATE_COPY["sugarcube_start"])
-        kw_page.mode_label = _MockButton()
-        kw_page.mode_combo = _MockButton()
-        kw_page.stop_btn = _MockButton("停止")
         win.keywords_page = kw_page
         task_state.can_resume = True
         win._sync_keywords_page_controls(running=False)
+        kw_page.set_engine_chrome.assert_called_once_with(
+            start_label="提取关键词",
+            mode_selector_visible=True,
+        )
+        kw_page.set_stop_label.assert_called_once_with("停止")
         self.assertTrue(kw_page.set_controls.call_args.kwargs["start_enabled"])
         self.assertTrue(kw_page.set_controls.call_args.kwargs["resume_enabled"])
 

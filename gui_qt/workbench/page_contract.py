@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from ..work_modes import WorkMode
@@ -47,3 +48,6 @@ class WorkbenchPage(Protocol):
 
     def reset_project(self) -> None:
         """Clear view-only state after the coordinator changes game_root."""
+
+    def apply_action_icons(self, resources_dir: Path, *, dark: bool) -> None:
+        """Apply theme-aware Fluent icons to page-local action buttons."""

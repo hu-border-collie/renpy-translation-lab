@@ -208,6 +208,10 @@ class ResponsiveActionPanel(QFrame):
         self._translate_trailing.append(configure_action_button(widget, min_width=min_width))
         return widget
 
+    def set_translate_label(self, text: str) -> None:
+        """Update the label describing the translation action group."""
+        self.translate_label.setText(text)
+
     def finish_setup(self) -> None:
         self._is_wide = None
         self._apply_layout_mode(self._should_use_wide_layout(), force=True)
