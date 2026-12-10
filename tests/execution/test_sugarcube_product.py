@@ -1746,6 +1746,111 @@ class SugarCubeProductTests(unittest.TestCase):
             self.assertEqual(result['priority_context'][key], result['glossary'][key] + result['macro_setting'][key])
         self.model.assert_not_called()
 
+    def test_body_mismatch_reports_cross_passage_and_exclusive_branch_evidence(self):
+        reason = 'quality.sugarcube.body_mismatch'
+        shared = 'The evening ferry returns to this pier after the final bell.'
+        shared_translation = '傍晚的渡船会在最后一遍钟声响过以后回到这座码头，准备接运返航的旅客。'
+        key = 'The brass key opened the narrow cabinet beneath the clock.'
+        diagram = 'An apprentice moved the drawing under the workshop lamp.'
+        cargo = 'Dock workers checked the freight manifest before departure.'
+        tide = 'The lookout measured the water level at the harbor entrance.'
+        branch_one = 'The captain locked the telescope inside the observatory cabinet.'
+        branch_two = 'The navigator untied the supply boat and jumped onto the deck.'
+        unrelated_one = 'The sparrows built their nest beneath the roof of the tavern.'
+        unrelated_two = 'The baker mixed flour and sugar for the morning loaves.'
+        variant_one = 'After the bell rings, the guide quietly opens the northern entrance.'
+        variant_two = 'After the bell rings, the guide quietly opens the eastern entrance.'
+        isolated_one = 'The gardeners tucked the winter seeds inside the greenhouse drawer.'
+        isolated_two = 'A train crossed the bridge just as the town hall clock struck noon.'
+        key_translation = '黄铜钥匙打开了钟架下方那只狭窄的柜子，里面整齐摆放着工坊的备用工具。'
+        diagram_translation = '学徒把一份刚画好的施工图挪到工坊的台灯下，准备检查每个连接处的位置。'
+        branch_translation = '船长把那架测绘用的望远镜锁进了观测站的柜子，然后回到走廊里等候消息。'
+        unrelated_translation = '他们按照约定把备用物品封在木箱里，仔细核对了箱盖上写下的交接日期。'
+        variant_translation = '铃声响过以后，引路人静悄悄地打开了通往前方庭院的那道入口。'
+        isolated_translation = '她把替换用的灯泡放在储藏柜的顶层，等太阳落山以后再去修理坏掉的壁灯。'
+        pages = (
+            ('Lantern Shop', f'{key}\n{diagram}\n{shared}\nStay here.\n{isolated_one}'),
+            ('Wharf Office', f'{cargo}\n{tide}\n{shared}\nWait here.\n{isolated_two}'),
+            ('Weather Gate', f'<<if $storm>>{branch_one}<<else>>{branch_two}<</if>>\n'
+                             f'<<if $north>>{variant_one}<<else>>{variant_two}<</if>>'),
+            ('Market Hall', f'<<if $morning>>{unrelated_one}<</if>><<if $evening>>{unrelated_two}<</if>>'),
+        )
+        extra = '\n'.join(f'<tw-passagedata pid="{pid}" name="{name}">{escape(prose)}</tw-passagedata>'
+                          for pid, (name, prose) in enumerate(pages, 3)).encode()
+        sample = self.original.replace(b'</tw-storydata>', extra + b'\n</tw-storydata>')
+        self.source.write_bytes(sample)
+        translations = {
+            key: key_translation, cargo: key_translation, diagram: diagram_translation, tide: diagram_translation,
+            shared: shared_translation, branch_one: branch_translation, branch_two: branch_translation,
+            unrelated_one: unrelated_translation, unrelated_two: unrelated_translation,
+            variant_one: variant_translation, variant_two: variant_translation,
+            isolated_one: isolated_translation, isolated_two: isolated_translation,
+            'Stay here.': '稍等。', 'Wait here.': '稍等。',
+        }
+
+        def translate(row):
+            return translations.get(row['text'], row['text'])
+
+        def respond(payload, *_args, **_kwargs):
+            targets = json.loads(payload['contents'])['targets']
+            return {'parsed': {'translations': [
+                {'id': row['occurrence_id'], 'translation': translate(row)} for row in reversed(targets)
+            ]}}
+
+        def check_report(target, count):
+            _, checked = self.cli('check', target)
+            check = checked['result']['check']
+            self.assertEqual(check['writeback_gate']['decision'], 'allow', checked)
+            self.assertEqual(check['quality_gate']['blocker_count'], 0, checked)
+            raw = Path(checked['artifacts']['quality_findings']).read_text(encoding='utf-8')
+            alerts = [row for line in raw.splitlines() if (row := json.loads(line))['reason_code'] == reason]
+            self.assertEqual(len(alerts), count, alerts)
+            self.assertTrue(all(row['disposition'] == 'warning' for row in alerts))
+            return [(row, json.loads(row['evidence'])) for row in alerts]
+
+        self.config['batch'] = {'quality_gate': {'rules': {reason: 'blocker'}}}
+        self.save_config()
+        self.model.side_effect = respond
+        run = self.completed()
+        alerts = check_report(run, 3)
+        self.assertCountEqual([row['source'] for row, _ in alerts], [cargo, tide, branch_two])
+        for row, evidence in alerts:
+            self.assertEqual(evidence['target']['item_id'], row['item_id'])
+            self.assertNotEqual(evidence['matched']['item_id'], row['item_id'])
+            if evidence['signal'] == 'adjacent_cross_passage':
+                self.assertEqual(evidence['target']['passage'], 'Wharf Office')
+                self.assertEqual(evidence['matched']['passage'], 'Lantern Shop')
+                self.assertIn('adjacent_match', evidence)
+            else:
+                self.assertEqual(evidence['signal'], 'exclusive_branch')
+                self.assertEqual(evidence['target']['passage'], 'Weather Gate')
+                self.assertEqual(evidence['matched']['passage'], 'Weather Gate')
+                self.assertEqual(evidence['target']['branch'][-1]['kind'], 'else')
+                self.assertEqual(evidence['matched']['branch'][-1]['kind'], 'if')
+
+        cargo_id = next(row['item_id'] for row, _ in alerts if row['source'] == cargo)
+        self.assertTrue(self.cli('sugarcube-revise', run, '--candidate-id', cargo_id,
+                                 '--translated-text', '码头工人核对了货单，准备起航。')[1]['ok'])
+        self.assertEqual([e['signal'] for _, e in check_report(run, 1)], ['exclusive_branch'])
+        with mock.patch('execution.sugarcube_product.sugarcube_body_mismatch.find_body_mismatches',
+                        side_effect=AssertionError('advisories only run during check')):
+            self.assertTrue(self.cli('apply', run)[1]['ok'])
+        self.assertIn('码头工人核对了货单，准备起航。'.encode(), self.output.read_bytes())
+
+        self.output = self.root / 'build' / 'mismatch-batch.html'
+        self.config['sugarcube']['output_html'] = str(self.output)
+        self.save_config()
+        target = str(self.build_fake_batch(max_requests=30) / 'manifest.json')
+        remote = FakeGeminiBatch()
+        with mock.patch.object(batch, 'create_batch_client', return_value=remote):
+            _, sent = self.cli('submit', target, '--part', '1')
+            self.assertTrue(sent['ok'], sent)
+            remote.complete(sent['result']['parts'][0]['job_name'], translate=translate)
+            self.assertEqual(self.cli('download', target, '--part', '1')[1]['status'], 'complete')
+        self.assertCountEqual(check_report(target, 3), alerts)
+        self.assertTrue(self.cli('apply', target)[1]['ok'])
+        self.assertEqual(self.source.read_bytes(), sample)
+
     def test_choice_label_paragraph_warns_or_blocks_without_flagging_legitimate_expansion(self):
         from quality_review.translation_quality import REASON_CHOICE_LABEL_PARAGRAPH
 

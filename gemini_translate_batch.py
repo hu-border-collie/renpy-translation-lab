@@ -13957,6 +13957,8 @@ def check_durable_sync_results(store):
                 print(summary['writeback_gate']['reason'])
             if checked.get('preview_html'):
                 print(f"SugarCube HTML preview: {checked['preview_html']}")
+            if summary.get('quality_gate', {}).get('has_warnings') and checked.get('last_quality_findings_path'):
+                print(f"Quality findings: {checked['last_quality_findings_path']}")
             return checked
         previous = store.get_artifact(kind='preview_manifest')
         recovery = store.get_artifact(kind=_DURABLE_HISTORY_RECOVERY_ARTIFACT)
@@ -27195,8 +27197,11 @@ def build_machine_success_envelope(command, value, args):
     if isinstance(value, dict) and value.get('sugarcube_batch_parent'):
         payload = {key: item for key, item in value.items() if key != 'sugarcube_batch_parent'}
         check = payload.get('last_check_summary') or {}
-        artifacts = _nonempty_artifacts(manifest=payload.get('manifest_path') or payload.get('_manifest_path'),
-                                        preview_html=payload.get('preview_html'))
+        artifacts = _nonempty_artifacts(
+            manifest=payload.get('manifest_path') or payload.get('_manifest_path'),
+            preview_html=payload.get('preview_html'),
+            quality_findings=payload.get('last_quality_findings_path'),
+        )
         if check:
             payload['check'] = payload.pop('last_check_summary')
         return cli_contract.success_envelope(
