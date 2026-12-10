@@ -1138,7 +1138,7 @@ class SugarCubeProductTests(unittest.TestCase):
 
     def test_inline_prose_survives_frozen_request_and_gated_writeback(self):
         old_line = b'The ferry is ready to leave.'
-        source_rows = b"Keep //both// gates closed.\n  \\&gt; \tExamine the chart.\n''Background''"
+        source_rows = b"Keep //both// gates ''closed''.\n  \\&gt; \tExamine the chart.\n''Background''"
         source = self.original.replace(old_line, source_rows)
         self.assertNotEqual(source, self.original)
         self.source.write_bytes(source)
@@ -1147,8 +1147,8 @@ class SugarCubeProductTests(unittest.TestCase):
         payload = json.loads(self.model.call_args.args[0]['contents'])
         targets = payload['targets']
         (sentence,) = [row for row in targets if row['text'].startswith('Keep ')]
-        self.assertEqual(sentence['text'], 'Keep {{sc:1:open}}both{{sc:2:close}} gates closed.')
-        self.assertEqual(sentence['placeholders'], ['{{sc:1:open}}', '{{sc:2:close}}'])
+        self.assertEqual(sentence['text'], 'Keep {{sc:1:open}}both{{sc:2:close}} gates {{sc:3:open}}closed{{sc:4:close}}.')
+        self.assertEqual(sentence['placeholders'], ['{{sc:1:open}}', '{{sc:2:close}}', '{{sc:3:open}}', '{{sc:4:close}}'])
         self.assertIn('Examine the chart.', {row['text'] for row in targets})
         self.assertIn('Background', {row['text'] for row in targets})
 
@@ -1158,7 +1158,7 @@ class SugarCubeProductTests(unittest.TestCase):
         output = self.output.read_bytes()
         self.assertEqual(output, preview.read_bytes())
         self.assertEqual(self.source.read_bytes(), source)
-        self.assertIn("译文 Keep //both// gates closed.\n  \\&gt; \t译文 Examine the chart.\n''译文 Background''".encode(), output)
+        self.assertIn("译文 Keep //both// gates ''closed''.\n  \\&gt; \t译文 Examine the chart.\n''译文 Background''".encode(), output)
         self.assertNotIn(b'{{sc:', output)
 
     def test_link_labels_reach_the_model_and_preserve_targets_through_apply(self):
@@ -1408,8 +1408,9 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(rechecked['status'], 'already_applied', rechecked)
 
     def test_quote_entity_translations_reach_checked_sync_and_batch_exports(self):
+        source_line = b'The ferryman&#39;s &quot;note&quot; is //on the crate// beside __the rope__.'
         sample = self.original.replace(
-            b'The ferry is ready to leave.', b'The ferryman&#39;s &quot;note&quot; is //on the crate//.',
+            b'The ferry is ready to leave.', source_line,
         )
         self.source.write_bytes(sample)
         self.approve()
@@ -1417,8 +1418,11 @@ class SugarCubeProductTests(unittest.TestCase):
         def translate(row):
             if not row['text'].startswith('The ferryman'):
                 return row['text']
-            self.assertEqual(row['text'], 'The ferryman\'s "note" is {{sc:1:open}}on the crate{{sc:2:close}}.')
-            return '船夫的“便条”在{{sc:1:open}}箱子上{{sc:2:close}}。'
+            self.assertEqual(row['text'], (
+                'The ferryman\'s "note" is {{sc:1:open}}on the crate{{sc:2:close}} '
+                'beside {{sc:3:open}}the rope{{sc:4:close}}.'
+            ))
+            return '船夫的“便条”在{{sc:1:open}}箱子上{{sc:2:close}}，靠近{{sc:3:open}}绳索{{sc:4:close}}。'
 
         def respond(payload, *_args, **_kwargs):
             self.assertIn('Adapt ordinary body punctuation', payload['system_instruction'])
@@ -1433,9 +1437,7 @@ class SugarCubeProductTests(unittest.TestCase):
         run = started['result']['run_id']
         self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
         preview = self.check(run)
-        expected = sample.replace(
-            b'The ferryman&#39;s &quot;note&quot; is //on the crate//.', '船夫的“便条”在//箱子上//。'.encode(),
-        )
+        expected = sample.replace(source_line, '船夫的“便条”在//箱子上//，靠近__绳索__。'.encode())
         self.assertEqual(preview.read_bytes(), expected)
         self.assertTrue(self.cli('apply', run)[1]['ok'])
         self.assertEqual(self.output.read_bytes(), expected)
