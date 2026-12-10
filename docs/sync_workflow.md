@@ -257,6 +257,8 @@ python gemini_translate_batch.py sugarcube-batch-verify <NEW_DIR>/manifest.json
 
 短按钮的译文同时出现显著扩张和段落句式时，`check` 会报告 `quality.choice.label_paragraph`。CLI 与工作台显示同一报警。默认允许审阅后写回，可把 `batch.quality_gate.rules.choice_label_paragraph` 设为 `blocker` 阻断正式导出。
 
+SugarCube Sync 和 Gemini Batch 的 `check` 会在质量报告中列出 `quality.sugarcube.body_mismatch`。规则只检查较长且完全相同的有效正文译文，要求两处原文明显不同，并有跨页相邻正文按顺序一致或同页互斥分支的证据。报告给出两个 occurrence 的 passage、行号、分支和对照原文，供人工判断哪处需要订正。没有相同译文作佐证的孤立交换由人工复核。该诊断始终作为报警，既有写回门禁照常生效。`check --output json` 的 `artifacts.quality_findings` 给出报告路径。
+
 使用同一父清单逐包操作，编号从 1 开始。每个父任务允许一个活动分包。上包进入终态后可提交下一包。远端操作使用冻结 Gemini 配置的凭据，接续时应保留原上传凭据和包目录。
 
 ```powershell

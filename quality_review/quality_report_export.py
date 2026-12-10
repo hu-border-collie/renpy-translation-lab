@@ -35,6 +35,7 @@ REASON_LABELS = {
     translation_quality.REASON_GLOSSARY_TERM_NOT_APPLIED: "glossary 译法未满足",
     translation_quality.REASON_SPEAKER_LABEL_UNTRANSLATED: "说话人标签未翻译",
     translation_quality.REASON_CHOICE_LABEL_PARAGRAPH: "短选项疑似填入段落正文",
+    translation_quality.REASON_SUGARCUBE_BODY_MISMATCH: "SugarCube 正文疑似跨页或跨分支错配",
     translation_quality.REASON_INTERJECTION_UNTRANSLATED: "短感叹词/拟声词未翻译",
     translation_quality.REASON_KNOWN_GARBLED_PHRASE: "已知错乱词",
     translation_quality.REASON_UNMATCHED_QUALITY_SUBJECT: "质量采集无法匹配",
@@ -72,6 +73,42 @@ def reason_label(reason_code: str) -> str:
 
 def severity_label(severity: str) -> str:
     return SEVERITY_LABELS.get(severity, severity or "未知")
+
+
+def finding_evidence_lines(reason_code: str, evidence: str) -> tuple[str, ...]:
+    """Render the two source locations of a mismatch in shared review displays."""
+    fallback = (evidence,) if evidence else ()
+    if reason_code != translation_quality.REASON_SUGARCUBE_BODY_MISMATCH:
+        return fallback
+    try:
+        data = json.loads(evidence)
+    except (TypeError, ValueError):
+        return fallback
+    if not isinstance(data, Mapping):
+        return fallback
+    target, matched = data.get('target'), data.get('matched')
+    if not isinstance(target, Mapping) or not isinstance(matched, Mapping):
+        return fallback
+
+    lines = ['跨页正文译文相同，含相邻条目佐证' if data.get('signal') == 'adjacent_cross_passage'
+             else '同页互斥分支的正文译文相同']
+    for label, site in (('定位', target), ('对照', matched)):
+        location = f"{site.get('passage', '')} · 第 {site.get('line', '?')} 行"
+        branches = site.get('branch')
+        if isinstance(branches, list):
+            arms = [' '.join(str(arm.get(key) or '') for key in ('kind', 'condition')).strip()
+                    for arm in branches if isinstance(arm, Mapping)]
+            if arms:
+                location += ' · ' + ' / '.join(arms)
+        lines.append(f'{label} {location}')
+    if matched.get('item_id'):
+        lines.append(f"对照 ID {matched['item_id']}")
+    if matched.get('source'):
+        lines.append(f"对照原文 {matched['source']}")
+    adjacent = data.get('adjacent_match')
+    if isinstance(adjacent, Mapping) and adjacent.get('target_id') and adjacent.get('matched_id'):
+        lines.append(f"相邻匹配 ID {adjacent['target_id']} ↔ {adjacent['matched_id']}")
+    return tuple(lines)
 
 
 def _escape(value: object) -> str:
@@ -192,6 +229,8 @@ def _finding_card(finding: Mapping[str, Any], acknowledged: set[str]) -> str:
     ):
         value = finding.get(field)
         if value not in (None, ""):
+            if field == "evidence":
+                value = "\n".join(finding_evidence_lines(reason, str(value)))
             detail_rows.append(
                 f'<div class="detail"><dt>{label}</dt><dd>{_escape(value)}</dd></div>'
             )

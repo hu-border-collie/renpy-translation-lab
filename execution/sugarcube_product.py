@@ -18,7 +18,7 @@ from execution import sugarcube_revisions
 from execution.sugarcube_sync import SugarCubeSync
 from execution.sync_run_contracts import RunStatus, payload_sha256
 from foundation import atomic_io, cli_contract
-from quality_review import translation_quality
+from quality_review import sugarcube_body_mismatch, translation_quality
 
 
 CHECK_ARTIFACT = "sugarcube_check"
@@ -114,7 +114,7 @@ def _result_binding(store):
     }
 
 
-def _evaluate(store, snapshot, *, quality_policy, glossary_file):
+def _evaluate(store, snapshot, *, quality_policy, glossary_file, include_advisories=False):
     binding = _result_binding(store)
     validated, revision_digest = sugarcube_revisions.validated_results(snapshot, store)
     if revision_digest is not None:
@@ -142,13 +142,20 @@ def _evaluate(store, snapshot, *, quality_policy, glossary_file):
         for row in validated
     ]
     findings = translation_quality.check_quality(subjects, manifest=quality_manifest)
-    quality_gate = translation_quality.summarize_quality_gate(findings)
     binding.update({
         "output_html": str(snapshot.settings.output_html),
         "preview_sha256": sha256(preview).hexdigest(),
         "quality_policy": translation_quality.policy_digest(quality_policy),
         "quality_findings": payload_sha256(findings),
     })
+    # Report-only diagnostics are outside the writeback binding and are not
+    # recomputed during apply. Existing checks still authorize the same bytes.
+    if include_advisories and quality_manifest["quality_policy"]["enabled"]:
+        advisories = sugarcube_body_mismatch.find_body_mismatches(snapshot.project, validated)
+        if advisories:
+            findings.extend(advisories)
+            findings.sort(key=lambda finding: (finding['file'], finding['line'], finding['reason_code']))
+    quality_gate = translation_quality.summarize_quality_gate(findings)
     return binding, preview, quality_gate, findings
 
 
@@ -181,7 +188,7 @@ def check_run(store, load_snapshot, *, quality_policy=None, glossary_file=""):
             raise ValueError("SugarCube check requires a completed run with every selected item valid.")
         snapshot = load_snapshot()
         binding, preview, quality_gate, findings = _evaluate(
-            store, snapshot, quality_policy=quality_policy, glossary_file=glossary_file,
+            store, snapshot, quality_policy=quality_policy, glossary_file=glossary_file, include_advisories=True,
         )
         summary.update(valid_items=expected, safety_level="safe", quality_gate=quality_gate)
         quality_blockers = quality_gate["blocker_count"]

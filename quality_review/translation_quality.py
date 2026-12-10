@@ -86,6 +86,7 @@ REASON_KNOWN_GARBLED_PHRASE = 'quality.garbled.known_bad_phrase'
 # Collection diagnostic emitted by check when a validated writeback action
 # cannot be mapped back to a manifest item for mechanical inspection.
 REASON_UNMATCHED_QUALITY_SUBJECT = 'quality.collection.unmatched_subject'
+REASON_SUGARCUBE_BODY_MISMATCH = 'quality.sugarcube.body_mismatch'
 
 # Final-review findings keep their LLM semantic fields, but are adapted into the
 # common quality-finding data model with stable ``quality.llm.*`` reason codes.
@@ -1102,6 +1103,17 @@ def make_unmatched_quality_subject_finding(
     }
 
 
+def make_sugarcube_body_mismatch_finding(
+    subject: Mapping[str, Any], evidence: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build a fixed warning for two matching SugarCube translation sites."""
+    return _make_finding(
+        {}, REASON_SUGARCUBE_BODY_MISMATCH, subject,
+        evidence=json.dumps(dict(evidence), ensure_ascii=False, sort_keys=True),
+        suggestion='Compare both source occurrences before revising either translation.',
+    )
+
+
 def _count_disposition(findings: Iterable[Mapping[str, Any]], disposition: str) -> int:
     return sum(
         1
@@ -1461,6 +1473,7 @@ def validate_finding(
     elif require_known_reason_code and reason_code not in {
         *ALL_REASON_CODES,
         REASON_UNMATCHED_QUALITY_SUBJECT,
+        REASON_SUGARCUBE_BODY_MISMATCH,
         *FINAL_REVIEW_REASON_TO_FINDING_TYPE,
     }:
         errors.append(f'unknown reason_code: {reason_code}')

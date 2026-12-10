@@ -93,6 +93,27 @@ class QualityFindingsReportTests(unittest.TestCase):
         self.assertEqual(report.reason_counts[reason], 1)
         self.assertIn("短选项疑似填入段落正文", "\n".join(report.detail_lines))
 
+    def test_sugarcube_body_mismatch_displays_both_passages_and_branches(self):
+        from quality_review import translation_quality
+
+        item = translation_quality.make_sugarcube_body_mismatch_finding(
+            {'item_id': 'target-id', 'file': 'story.html', 'line': 13, 'source': 'The captain checks the map.'},
+            {'signal': 'exclusive_branch',
+             'target': {'passage': 'Signal Tower', 'line': 14, 'item_id': 'target-id',
+                        'branch': [{'kind': 'else', 'condition': ''}]},
+             'matched': {'passage': 'Signal Tower', 'line': 11, 'item_id': 'matched-id',
+                         'branch': [{'kind': 'if', 'condition': '$storm'}],
+                         'source': 'The navigator boards the ferry.'}},
+        )
+        self.assertEqual(translation_quality.validate_finding(item, require_known_reason_code=True), [])
+        report = build_quality_findings_report({}, report_text=json.dumps(item))
+        self.assertEqual(report.items[0].disposition, 'warning')
+        details = '\n'.join(report.detail_lines)
+        self.assertIn('SugarCube 正文疑似跨页或跨分支错配', details)
+        self.assertIn('定位 Signal Tower · 第 14 行 · else', details)
+        self.assertIn('对照 Signal Tower · 第 11 行 · if $storm', details)
+        self.assertIn('对照 ID matched-id', details)
+
     def test_quality_issues_report_ready_uses_manifest_gate(self):
         self.assertTrue(
             quality_issues_report_ready(

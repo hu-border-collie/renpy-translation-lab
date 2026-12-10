@@ -9,7 +9,7 @@ from typing import Callable, Iterable
 
 from quality_review import translation_quality
 from foundation.atomic_io import atomic_write_json
-from quality_review.quality_report_export import reason_label, severity_label
+from quality_review.quality_report_export import finding_evidence_lines, reason_label, severity_label
 
 from gui_qt.diagnostics_context import resolve_package_dir
 from gui_qt.user_copy import QUALITY_DELIVERY_NOTICE
@@ -215,8 +215,8 @@ def _format_item_line(
         lines.append(f"  原文：{_safe_preview(item.source)}")
     if item.translation:
         lines.append(f"  译文：{_safe_preview(item.translation)}")
-    if item.evidence:
-        lines.append(f"  证据：{_safe_preview(item.evidence)}")
+    for evidence_line in finding_evidence_lines(item.reason_code, item.evidence):
+        lines.append(f"  证据：{_safe_preview(evidence_line)}")
     if item.suggestion:
         lines.append(f"  建议：{_safe_preview(item.suggestion)}")
     return "\n".join(lines)
