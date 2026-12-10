@@ -166,6 +166,7 @@ from .task_controllers import (
     SyncTaskController,
     TaskControllerRegistry,
 )
+from .task_state import TaskState
 from .diagnostics_context import (
     DiagnosticsContext,
     build_diagnostics_context,
@@ -685,7 +686,24 @@ class _ControllerField:
         setattr(controller, self._attr_name, value)
 
 
+class _TaskStateField:
+    """Data descriptor forwarding a MainWindow task flag to its TaskState."""
+
+    def __init__(self, attr_name: str) -> None:
+        self._attr_name = attr_name
+
+    def __get__(self, instance: Any, owner: type | None = None) -> Any:
+        if instance is None:
+            return self
+        return getattr(instance._task_state(), self._attr_name)
+
+    def __set__(self, instance: Any, value: Any) -> None:
+        setattr(instance._task_state(), self._attr_name, value)
+
+
 class MainWindow(QMainWindow):
+    _task_running = _TaskStateField("running")
+    _active_command = _TaskStateField("active_command")
     _split_status_entries = _ControllerField("batch", "split_status_entries")
     _split_status_selected_manifest_path = _ControllerField(
         "batch", "split_status_selected_manifest_path"
@@ -862,7 +880,7 @@ class MainWindow(QMainWindow):
         self._runner_terminal_generation = 0
         self._loading_config_to_ui = False
         self._loading_theme_to_ui = False
-        self._active_command: CommandKind | str = ""
+        self._task_state_instance = TaskState()
         self._command_dispatcher_instance = self._build_command_dispatcher()
         self._task_controllers_instance = self._build_task_controllers()
         self._workflow = None
@@ -929,7 +947,6 @@ class MainWindow(QMainWindow):
         self._shell_task_status_index: int | None = None
         self._last_main_tab_index = 0
         self._handling_config_tab_leave = False
-        self._task_running = False
         self._font_install_worker: FontInstallWorker | None = None
         self._sdk_install_worker = None
         # _games_registry_panel is intentionally NOT set here so attribute access
@@ -1104,10 +1121,11 @@ class MainWindow(QMainWindow):
             self.clear_log_btn.setToolTip("清空日志 (Ctrl+Shift+L)")
         if hasattr(self, "save_config_btn"):
             self.save_config_btn.setToolTip("保存设置 (Ctrl+S)")
+        self._sync_task_shortcuts()
 
     def _shortcut_save_config(self) -> None:
         """Handle Ctrl+S: only save when the config tab is active."""
-        if hasattr(self, "save_config_btn") and not self.save_config_btn.isEnabled():
+        if not self._task_state().can_save_config:
             return
         if hasattr(self, "tab_widget") and hasattr(self, "_config_tab"):
             if self.tab_widget.currentWidget() is self._config_tab:
@@ -1979,7 +1997,7 @@ class MainWindow(QMainWindow):
 
     def _is_doctor_active(self) -> bool:
         """True while an environment check owns the global task slot."""
-        return getattr(self, "_active_command", "") == CommandKind.DOCTOR
+        return self._task_state().is_doctor_active
 
     def _context_switching_locked(self) -> bool:
         """Whether a running job should freeze workbench context switches.
@@ -1987,11 +2005,7 @@ class MainWindow(QMainWindow):
         Environment check (doctor) is a read-only prep diagnostic: keep shell
         navigation free so users can browse other pages while it finishes.
         """
-        if not bool(getattr(self, "_task_running", False)):
-            return False
-        if self._is_doctor_active():
-            return False
-        return True
+        return self._task_state().context_switching_locked
 
     def _task_page_running_chrome(self) -> bool:
         """Whether task pages should show page-owned stop / running chrome.
@@ -1999,18 +2013,14 @@ class MainWindow(QMainWindow):
         Doctor is a project-prep job. Translation and asset pages must not look
         like they own it (which previously enabled mismatched stop buttons).
         """
-        if not bool(getattr(self, "_task_running", False)):
-            return False
-        if self._is_doctor_active():
-            return False
-        return True
+        return self._task_state().page_running_chrome
 
     def _is_bootstrap_work_active(self) -> bool:
         """True while 准备工作目录 owns the global task slot."""
-        return getattr(self, "_active_command", "") == CommandKind.BOOTSTRAP_WORK
+        return self._task_state().is_bootstrap_work_active
 
     def _is_generate_template_active(self) -> bool:
-        return getattr(self, "_active_command", "") == CommandKind.GENERATE_TEMPLATE
+        return self._task_state().is_generate_template_active
 
     def _task_stop_button_label(self) -> str:
         """Contextual stop label for page-local and legacy kill controls."""
@@ -2022,28 +2032,28 @@ class MainWindow(QMainWindow):
         """Project-bar doctor control: run check / cancel doctor or template gen."""
         if not hasattr(self, "doctor_btn"):
             return
+        task_state = self._task_state()
         # generate-template results land in the doctor summary surface; reuse the
         # project-bar control so cancel stays visible when status is focused there.
-        if self._is_generate_template_active():
+        if task_state.is_generate_template_active:
             self.doctor_btn.setText("停止生成")
             self.doctor_btn.setObjectName("doctor_stop_btn")
-            self.doctor_btn.setEnabled(True)
+            self.doctor_btn.setEnabled(task_state.can_doctor)
             self.doctor_btn.setToolTip("停止生成翻译模板 (Ctrl+K)")
             self._repolish_widget(self.doctor_btn)
             self._apply_doctor_prep_button_icon(stopping=True)
             return
-        if self._is_doctor_active():
+        if task_state.is_doctor_active:
             self.doctor_btn.setText("停止检查")
             self.doctor_btn.setObjectName("doctor_stop_btn")
-            self.doctor_btn.setEnabled(True)
+            self.doctor_btn.setEnabled(task_state.can_doctor)
             self.doctor_btn.setToolTip("停止环境检查 (Ctrl+K)")
             self._repolish_widget(self.doctor_btn)
             self._apply_doctor_prep_button_icon(stopping=True)
             return
-        running = bool(getattr(self, "_task_running", False))
         self.doctor_btn.setText("环境检查")
         self.doctor_btn.setObjectName("secondary_btn")
-        self.doctor_btn.setEnabled(not running)
+        self.doctor_btn.setEnabled(task_state.can_doctor)
         self.doctor_btn.setToolTip("环境检查 (Ctrl+D)")
         self._repolish_widget(self.doctor_btn)
         self._apply_doctor_prep_button_icon(stopping=False)
@@ -2068,28 +2078,41 @@ class MainWindow(QMainWindow):
         """
         if not hasattr(self, "bootstrap_work_btn"):
             return
-        if self._is_bootstrap_work_active():
+        task_state = self._task_state()
+        if task_state.is_bootstrap_work_active:
             self.bootstrap_work_btn.setText("停止准备")
             self.bootstrap_work_btn.setObjectName("bootstrap_stop_btn")
-            self.bootstrap_work_btn.setEnabled(True)
+            self.bootstrap_work_btn.setEnabled(
+                task_state.can_bootstrap_work(
+                    engine_allows_prepare=True,
+                    mv_setup_available=False,
+                )
+            )
             self.bootstrap_work_btn.setToolTip("停止准备工作目录 (Ctrl+K)")
             self._repolish_widget(self.bootstrap_work_btn)
             self._apply_bootstrap_prep_button_icon(stopping=True)
             return
-        running = bool(getattr(self, "_task_running", False))
+        mv_setup_available = self._mv_project_setup_available()
+        engine_allows_prepare = (
+            True if mv_setup_available else self._engine_allows_renpy_prepare()
+        )
         self.bootstrap_work_btn.setText("准备工作目录")
         self.bootstrap_work_btn.setObjectName("secondary_btn")
-        self.bootstrap_work_btn.setEnabled(not running)
+        self.bootstrap_work_btn.setEnabled(
+            task_state.can_bootstrap_work(
+                engine_allows_prepare=engine_allows_prepare,
+                mv_setup_available=mv_setup_available,
+            )
+        )
         self.bootstrap_work_btn.setToolTip(
             "从 original/game 复制到 work/game（若已存在则按 CLI 规则跳过或更新）。"
         )
-        if self._mv_project_setup_available():
+        if mv_setup_available:
             from gui_qt.user_copy import MV_PROJECT_COPY
             self.bootstrap_work_btn.setText(MV_PROJECT_COPY['setup_title'])
             self.bootstrap_work_btn.setToolTip(MV_PROJECT_COPY['setup_tip'])
-        elif not self._engine_allows_renpy_prepare():
+        elif not engine_allows_prepare:
             from gui_qt.user_copy import MV_PROJECT_COPY
-            self.bootstrap_work_btn.setEnabled(False)
             self.bootstrap_work_btn.setToolTip(MV_PROJECT_COPY['prepare_unsupported'])
         self._repolish_widget(self.bootstrap_work_btn)
         self._apply_bootstrap_prep_button_icon(stopping=False)
@@ -2162,10 +2185,7 @@ class MainWindow(QMainWindow):
         page = getattr(self, "batch_translation_page", None)
         if page is not None and page.page_stack.currentWidget() is page.empty_state:
             return False
-        running = bool(getattr(self, "_task_running", False)) or (
-            hasattr(self, "kill_btn") and self.kill_btn.isEnabled()
-        )
-        if running:
+        if self._task_state().running:
             return True
         badge = getattr(self, "workflow_status_label", None)
         status = str(badge.property("status") or "") if badge is not None else ""
@@ -5982,10 +6002,7 @@ class MainWindow(QMainWindow):
             # Keep readiness fresh even while the advanced tools are hidden by
             # the first-use gate (#316): switching back after 环境检查 must
             # show correct probe/split enablement.
-            running = (
-                bool(getattr(self, "_task_running", False))
-                or (hasattr(self, "kill_btn") and self.kill_btn.isEnabled())
-            )
+            running = self._task_state().running
             self._update_probe_btn_enabled(running=running)
             self._update_split_btn_enabled(running=running)
 
@@ -6619,9 +6636,14 @@ class MainWindow(QMainWindow):
         *,
         running: bool | None = None,
     ) -> None:
+        task_state = self._task_state()
         if not hasattr(self, "split_submit_btn"):
+            task_state.split_submit_visible = False
+            task_state.split_submit_enabled = False
             return
         if work_mode_spec(self._current_work_mode()).mode != WorkMode.BATCH_TRANSLATION:
+            task_state.split_submit_visible = False
+            task_state.split_submit_enabled = False
             self.split_submit_btn.setVisible(False)
             self.split_submit_btn.setEnabled(False)
             return
@@ -6629,10 +6651,14 @@ class MainWindow(QMainWindow):
         has_split_group = len(current_entries) > 1
         needs_submit = any(entry.needs_submit for entry in current_entries)
         if running is None:
-            running = self.kill_btn.isEnabled()
-        self.split_submit_btn.setVisible(has_split_group and needs_submit)
+            running = task_state.running
+        visible = has_split_group and needs_submit
+        enabled = visible and not running
+        task_state.split_submit_visible = visible
+        task_state.split_submit_enabled = enabled
+        self.split_submit_btn.setVisible(visible)
         self.split_submit_btn.setText("提交剩余包")
-        self.split_submit_btn.setEnabled(has_split_group and needs_submit and not running)
+        self.split_submit_btn.setEnabled(enabled)
         if hasattr(self, "action_panel"):
             self.action_panel.reflow()
 
@@ -6969,7 +6995,10 @@ class MainWindow(QMainWindow):
             "remediation_btn",
             "keyword_merge_writeback_btn",
         )
+        task_state = self._task_state()
         if not has_writeback_actions:
+            task_state.can_open_check_issues = False
+            task_state.can_recheck = False
             for button_name in action_buttons:
                 if hasattr(self, button_name):
                     button = getattr(self, button_name)
@@ -6988,6 +7017,8 @@ class MainWindow(QMainWindow):
         )
         keyword_only = uses_keyword_merge and not needs_translation_manifest
         if keyword_only:
+            task_state.can_open_check_issues = False
+            task_state.can_recheck = False
             translation_buttons = (
                 "apply_btn",
                 "export_writeback_btn",
@@ -7057,24 +7088,28 @@ class MainWindow(QMainWindow):
             summary,
             supports_translation_writeback=spec.supports_translation_writeback,
         )
+        recheck_enabled = not running and recheck_ready
+        task_state.can_recheck = recheck_enabled
         if hasattr(self, "recheck_btn"):
             self.recheck_btn.setVisible(spec.supports_translation_writeback)
-            self.recheck_btn.setEnabled(not running and recheck_ready)
+            self.recheck_btn.setEnabled(recheck_enabled)
 
+        quality_issues_ready = (
+            manifest is not None
+            and quality_issues_report_ready(
+                manifest,
+                manifest_path=summary.manifest_path,
+            )
+        )
+        check_issues_enabled = (
+            not running
+            and needs_translation_manifest
+            and (issues_ready or quality_issues_ready)
+        )
+        task_state.can_open_check_issues = check_issues_enabled
         if hasattr(self, "check_issues_btn"):
-            quality_issues_ready = (
-                manifest is not None
-                and quality_issues_report_ready(
-                    manifest,
-                    manifest_path=summary.manifest_path,
-                )
-            )
             self.check_issues_btn.setVisible(needs_translation_manifest)
-            self.check_issues_btn.setEnabled(
-                not running
-                and needs_translation_manifest
-                and (issues_ready or quality_issues_ready)
-            )
+            self.check_issues_btn.setEnabled(check_issues_enabled)
             self.check_issues_btn.setToolTip(
                 "查看结构失败或译文质量报警清单；质量报警默认不阻止写回。"
                 if quality_issues_ready
@@ -7257,7 +7292,7 @@ class MainWindow(QMainWindow):
         summary = self._current_writeback_summary()
         self._update_writeback_action_buttons(
             summary,
-            running=self.kill_btn.isEnabled(),
+            running=self._task_state().running,
         )
         if start_followup_on_confirm:
             self._start_retry_followup_workflow()
@@ -7575,14 +7610,18 @@ class MainWindow(QMainWindow):
         manifest_path: str | None = None,
         manifest: dict[str, object] | None = None,
     ) -> None:
+        task_state = self._task_state()
         if not hasattr(self, "probe_btn"):
+            task_state.can_probe = False
             return
         if running is None:
-            running = self.kill_btn.isEnabled()
+            running = task_state.running
         if manifest_path is None:
             manifest_path, manifest = self._current_diagnostics_manifest()
         ready, _message = translation_probe_ready(manifest_path, manifest)
-        self.probe_btn.setEnabled(not running and ready)
+        enabled = not running and ready
+        task_state.can_probe = enabled
+        self.probe_btn.setEnabled(enabled)
 
     def _resolve_keyword_merge_glossary_path(self) -> str:
         from quality_review import keyword_glossary_merge as merge_mod
@@ -7911,7 +7950,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "keyword_merge_btn"):
             return
         if running is None:
-            running = self.kill_btn.isEnabled()
+            running = self._task_state().running
         candidates_path = self._resolve_keyword_merge_candidates_path()
         glossary_path = self._resolve_keyword_merge_glossary_path()
         ready, message = keyword_merge_ready(
@@ -8057,7 +8096,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "compare_variants_btn"):
             return
         if running is None:
-            running = self.kill_btn.isEnabled()
+            running = self._task_state().running
         if manifest_path is None:
             manifest_path, manifest = self._current_diagnostics_manifest()
         engine = self._active_project_engine()
@@ -8083,14 +8122,18 @@ class MainWindow(QMainWindow):
         manifest_path: str | None = None,
         manifest: dict[str, object] | None = None,
     ) -> None:
+        task_state = self._task_state()
         if not hasattr(self, "split_btn"):
+            task_state.can_split = False
             return
         if running is None:
-            running = self.kill_btn.isEnabled()
+            running = task_state.running
         if manifest_path is None:
             manifest_path, manifest = self._current_diagnostics_manifest()
         ready, _message = translation_split_ready(manifest_path, manifest)
-        self.split_btn.setEnabled(not running and ready)
+        enabled = not running and ready
+        task_state.can_split = enabled
+        self.split_btn.setEnabled(enabled)
 
     def _refresh_manifest_derived_ui(
         self,
@@ -8105,7 +8148,7 @@ class MainWindow(QMainWindow):
         manifest = None
 
         needs_manifest = (
-            (spec.supports_resume and not self.kill_btn.isEnabled())
+            (spec.supports_resume and not self._task_state().running)
             or refresh_writeback
             or refresh_diagnostics
         )
@@ -8159,7 +8202,7 @@ class MainWindow(QMainWindow):
         force: bool = False,
     ) -> None:
         spec = work_mode_spec(self._current_work_mode())
-        running = self.kill_btn.isEnabled()
+        running = self._task_state().running
         game_root = self.state.get_game_root()
         usage_ledger_path = ""
         if game_root is not None:
@@ -8535,12 +8578,10 @@ class MainWindow(QMainWindow):
 
     def _refresh_litellm_install_action_gating(self) -> None:
         """Disable only LiteLLM-backed task actions while installation is active."""
-        translate_btn = getattr(self, "translate_btn", None)
-        if translate_btn is None:
-            return
         mode = self._current_work_mode()
         if self._litellm_install_blocks_mode(mode):
-            translate_btn.setEnabled(False)
+            self._set_start_action_enabled(False)
+            self._sync_task_shortcuts()
             self._sync_sync_translation_page_controls()
             self._sync_keywords_page_controls()
             self._sync_revision_page_controls()
@@ -8934,7 +8975,7 @@ class MainWindow(QMainWindow):
             return False, self._engine_work_mode_hint(spec.mode)
         if not spec.implemented or not spec.supports_resume:
             return False, "当前模式不支持继续任务。"
-        if self.kill_btn.isEnabled() or bool(getattr(self, "_task_running", False)):
+        if self._task_state().running:
             return False, "任务运行中。"
         # Mid-workflow waiting: keep enabled for status query.
         if self._workflow is not None and self._workflow.current_step() is not None:
@@ -8957,37 +8998,42 @@ class MainWindow(QMainWindow):
         running: bool | None = None,
         resume_available: tuple[bool, str] | None = None,
     ) -> None:
-        if not hasattr(self, "resume_btn"):
-            return
+        task_state = self._task_state()
+        resume_btn = getattr(self, "resume_btn", None)
         if running is None:
-            running = bool(getattr(self, "_task_running", False)) or (
-                hasattr(self, "kill_btn") and self.kill_btn.isEnabled()
-            )
+            running = task_state.running
         spec = work_mode_spec(self._current_work_mode())
         if not spec.supports_resume or not spec.implemented:
-            self.resume_btn.setEnabled(False)
-            self.resume_btn.setToolTip("")
+            task_state.can_resume = False
+            if resume_btn is not None:
+                resume_btn.setEnabled(False)
+                resume_btn.setToolTip("")
             return
         if running:
-            self.resume_btn.setEnabled(False)
-            self.resume_btn.setToolTip("任务运行中，请等待结束后再继续。")
+            task_state.can_resume = False
+            if resume_btn is not None:
+                resume_btn.setEnabled(False)
+                resume_btn.setToolTip("任务运行中，请等待结束后再继续。")
             return
         if resume_available is None:
             available, reason = self._resume_task_available()
         else:
             available, reason = resume_available
-        self.resume_btn.setEnabled(available)
+        task_state.can_resume = bool(available)
+        if resume_btn is None:
+            return
+        resume_btn.setEnabled(bool(available))
         if available:
             if spec.mode == WorkMode.SYNC_KEYWORD_EXTRACTION:
                 from gui_qt.user_copy import SYNC_KEYWORD_COPY
-                self.resume_btn.setToolTip(SYNC_KEYWORD_COPY['resume_tooltip'])
+                resume_btn.setToolTip(SYNC_KEYWORD_COPY['resume_tooltip'])
             elif spec.mode == WorkMode.SYNC_REVISION:
                 from gui_qt.user_copy import SYNC_REVISION_COPY
-                self.resume_btn.setToolTip(SYNC_REVISION_COPY['resume_tooltip'])
+                resume_btn.setToolTip(SYNC_REVISION_COPY['resume_tooltip'])
             else:
-                self.resume_btn.setToolTip("从最近任务记录继续未完成的步骤，或查询云端状态。")
+                resume_btn.setToolTip("从最近任务记录继续未完成的步骤，或查询云端状态。")
         else:
-            self.resume_btn.setToolTip(reason or "当前没有可继续的任务。")
+            resume_btn.setToolTip(reason or "当前没有可继续的任务。")
 
     def _sync_workbench_empty_states(
         self,
@@ -8997,9 +9043,7 @@ class MainWindow(QMainWindow):
         """Show/hide EmptyState widgets on prepare/execute pages (P3 / #166)."""
         self._sync_readiness_display()
         doctor_done = bool(getattr(self, "_doctor_check_completed", False))
-        running = bool(getattr(self, "_task_running", False)) or (
-            hasattr(self, "kill_btn") and self.kill_btn.isEnabled()
-        )
+        running = self._task_state().running
         # Page-owned project gates (#298/#316): non-batch task pages show the
         # doctor CTA until project prep passes; gating semantics unchanged.
         if not running:
@@ -9229,10 +9273,7 @@ class MainWindow(QMainWindow):
 
     def _on_workflow_empty_cta(self) -> None:
         """Route the batch empty CTA through the complete start-action gate."""
-        running = bool(getattr(self, "_task_running", False)) or (
-            hasattr(self, "kill_btn") and self.kill_btn.isEnabled()
-        )
-        if running:
+        if self._task_state().running:
             return
         has_project = bool(
             hasattr(self, "state") and self.state.get_game_root() is not None
@@ -9273,12 +9314,9 @@ class MainWindow(QMainWindow):
         running: bool | None = None,
     ) -> BatchActionState:
         """Compose the single render state consumed by the real batch page."""
+        task_state = self._task_state()
         if running is None:
-            running = self._task_page_running_chrome()
-
-        def state(source_name: str, *, visible: bool = True) -> tuple[bool, bool, str]:
-            source = getattr(self, source_name)
-            return (visible and not source.isHidden(), source.isEnabled(), source.text())
+            running = task_state.page_running_chrome
 
         stop_label = (
             self._task_stop_button_label()
@@ -9290,17 +9328,21 @@ class MainWindow(QMainWindow):
             return BatchActionState(running=running, controls={
                 'start': (True, available, TRANSLATION_PREFLIGHT_COPY['sugarcube_batch_title']),
                 'resume': (True, available, SUGARCUBE_BATCH_COPY['title']),
-                'stop': (True, self.kill_btn.isEnabled(), stop_label),
+                'stop': (True, task_state.can_stop, stop_label),
             })
         return BatchActionState(
             running=running,
             controls={
-                "start": (True, self.translate_btn.isEnabled(), self.translate_btn.text()),
-                "resume": (True, self.resume_btn.isEnabled(), self.resume_btn.text()),
-                "stop": (True, self.kill_btn.isEnabled(), stop_label),
-                "split_submit": state("split_submit_btn"),
-                "probe": (True, self.probe_btn.isEnabled(), self.probe_btn.text()),
-                "split": (True, self.split_btn.isEnabled(), self.split_btn.text()),
+                "start": (True, task_state.can_start, self.translate_btn.text()),
+                "resume": (True, task_state.can_resume, self.resume_btn.text()),
+                "stop": (True, task_state.can_stop, stop_label),
+                "split_submit": (
+                    task_state.split_submit_visible,
+                    task_state.split_submit_enabled,
+                    self.split_submit_btn.text(),
+                ),
+                "probe": (True, task_state.can_probe, self.probe_btn.text()),
+                "split": (True, task_state.can_split, self.split_btn.text()),
             },
         )
     def _sync_batch_translation_page_controls(
@@ -9354,9 +9396,10 @@ class MainWindow(QMainWindow):
                 self._task_stop_button_label() if running else "停止"
             )
         page.set_candidate_context(self._keyword_candidate_info_text())
+        task_state = self._task_state()
         page.set_controls(
-            start_enabled=open_ready if sugarcube else self.translate_btn.isEnabled(),
-            resume_enabled=self.resume_btn.isEnabled(),
+            start_enabled=open_ready if sugarcube else task_state.can_start,
+            resume_enabled=task_state.can_resume,
             resume_visible=not sugarcube and work_mode_spec(mode).supports_resume,
             resume_label=self.resume_btn.text(),
             merge_enabled=merge_ready,
@@ -9926,9 +9969,10 @@ class MainWindow(QMainWindow):
             page.stop_btn.setText(
                 self._task_stop_button_label() if running else "停止"
             )
+        task_state = self._task_state()
         page.set_controls(
-            start_enabled=self.translate_btn.isEnabled(),
-            resume_enabled=self.resume_btn.isEnabled(),
+            start_enabled=task_state.can_start,
+            resume_enabled=task_state.can_resume,
             resume_visible=work_mode_spec(mode).supports_resume,
             resume_label=self.resume_btn.text(),
             writeback_enabled=summary.can_apply,
@@ -9948,7 +9992,7 @@ class MainWindow(QMainWindow):
             writeback_status=summary.status,
             can_apply=summary.can_apply,
             has_preview=bool(summary.manifest_path),
-            resume_available=self.resume_btn.isEnabled(),
+            resume_available=task_state.can_resume,
             findings_available=findings_enabled,
         )
         if workbench_nav_for_work_mode(mode) == WorkbenchNavItem.REVISION:
@@ -9974,7 +10018,7 @@ class MainWindow(QMainWindow):
             sync_page.stop_btn.setText(
                 self._task_stop_button_label() if running else "停止"
             )
-        sync_page.set_start_enabled(self.translate_btn.isEnabled())
+        sync_page.set_start_enabled(self._task_state().can_start)
 
     def _on_open_translation_model_settings(self) -> None:
         """Open the unified editor, including its legacy migration entry."""
@@ -10312,12 +10356,11 @@ class MainWindow(QMainWindow):
             spec.mode, self._capture_mode_session()
         )
         # Global job gate (disables start/resume) vs page-owned stop chrome.
-        running = bool(getattr(self, "_task_running", False)) or (
-            hasattr(self, "kill_btn") and self.kill_btn.isEnabled()
-        )
-        page_running = self._task_page_running_chrome()
+        task_state = self._task_state()
+        running = task_state.running
+        page_running = task_state.page_running_chrome
         bootstrap_ready = self._bootstrap_task_ready(spec)
-        self.translate_btn.setEnabled(
+        self._set_start_action_enabled(
             self._translate_button_enabled(
                 spec=spec,
                 bootstrap_ready=bootstrap_ready,
@@ -10451,7 +10494,7 @@ class MainWindow(QMainWindow):
     def _update_completed_manifest_entry_ui(self) -> None:
         if not hasattr(self, "view_last_completed_btn"):
             return
-        running = self.kill_btn.isEnabled()
+        running = self._task_state().running
         if self._viewing_completed_manifest:
             self.view_last_completed_btn.setVisible(False)
             self.hide_completed_view_btn.setVisible(not running)
@@ -10516,7 +10559,7 @@ class MainWindow(QMainWindow):
         self._refresh_workflow_idle_summary()
 
     def _refresh_workflow_idle_summary(self) -> None:
-        if self.kill_btn.isEnabled():
+        if self._task_state().running:
             return
         if hasattr(self, "timeline"):
             self.timeline.set_current_step(None, "idle")
@@ -10544,7 +10587,7 @@ class MainWindow(QMainWindow):
         split_entries: list[SplitManifestEntry] | None = None,
         force_expand: bool = False,
     ) -> None:
-        if self.kill_btn.isEnabled():
+        if self._task_state().running:
             return
         spec = work_mode_spec(self._current_work_mode())
         if not spec.implemented or not spec.supports_resume:
@@ -10868,7 +10911,7 @@ class MainWindow(QMainWindow):
         label_widget = getattr(self, "workflow_progress_label", None)
         state = self._bootstrap_progress
         if self._active_command == CommandKind.BOOTSTRAP_RAG and (
-            self.kill_btn.isEnabled() or bool(getattr(self, "_progress_stopping", False))
+            self._task_state().running or bool(getattr(self, "_progress_stopping", False))
         ):
             workflow_state = getattr(self, "_workflow_progress", None)
             if (
@@ -11104,6 +11147,7 @@ class MainWindow(QMainWindow):
         self._writeback_manifest_path = ""
         controllers = self._task_controllers()
         controllers.reset_all_projects()
+        self._task_state().reset_project_actions()
         self._set_doctor_summary(stale_summary())
         spec = work_mode_spec(self._current_work_mode())
         if spec.is_bootstrap:
@@ -11205,7 +11249,7 @@ class MainWindow(QMainWindow):
 
         if key == "profiles":
             page = self._profiles_page()
-            if page is not None and page.default_profile_combo.isEnabled():
+            if page is not None:
                 page.focus_defaults()
 
     def _on_go_to_workspace_for_project_switch(self) -> None:
@@ -11275,6 +11319,7 @@ class MainWindow(QMainWindow):
         # sections left unsaved changes (then offer save + reload-to-discard).
         show_dirty_config_actions = not on_workspace or has_unsaved_config
         allow_config_save = not task_running and show_dirty_config_actions
+        self._task_state().can_save_config = allow_config_save
         context_label = getattr(self, "settings_action_context_label", None)
         if context_label is not None:
             context_label.setVisible(on_workspace)
@@ -12443,10 +12488,7 @@ class MainWindow(QMainWindow):
         if rescan_btn is None or import_btn is None:
             return
         if running is None:
-            try:
-                running = bool(self.kill_btn.isEnabled())
-            except Exception:
-                running = False
+            running = self._task_state().running
         game_root = ""
         try:
             game_root = str(self.state.get_game_root() or "")
@@ -14917,6 +14959,21 @@ class MainWindow(QMainWindow):
             self._command_dispatcher_instance = dispatcher
         return dispatcher
 
+    def _task_state(self) -> TaskState:
+        """Return explicit task execution & action state (lazily built for stubs)."""
+        state = self.__dict__.get("_task_state_instance")
+        if state is None:
+            state = TaskState()
+            self.__dict__["_task_state_instance"] = state
+        return state
+
+    def _set_start_action_enabled(self, enabled: bool) -> None:
+        value = bool(enabled)
+        self._task_state().can_start = value
+        translate_btn = getattr(self, "translate_btn", None)
+        if translate_btn is not None:
+            translate_btn.setEnabled(value)
+
     def _task_controllers(self) -> TaskControllerRegistry:
         """Return (lazily creating for test stubs) the work-mode TaskControllers."""
         registry = self.__dict__.get("_task_controllers_instance")
@@ -15345,8 +15402,9 @@ class MainWindow(QMainWindow):
         return False
 
     def _set_task_running(self, running: bool):
-        was_running = bool(getattr(self, "_task_running", False))
-        self._task_running = running
+        task_state = self._task_state()
+        was_running = bool(task_state.running)
+        task_state.running = bool(running)
         if running and not was_running and not self._diagnostics_splitter_user_adjusted:
             if self._diagnostics_log_panel_visible:
                 # The panel is already on screen (the user peeked at an empty
@@ -15358,11 +15416,9 @@ class MainWindow(QMainWindow):
                 )
             else:
                 self._set_diagnostics_log_panel_visible(True, active_task=True)
-        # Update the stop action before recomputing resume availability. The
-        # availability check treats an enabled stop action as an active task;
-        # leaving the old running state here would keep resume/status disabled
-        # until another UI refresh (or an application restart).
-        self.kill_btn.setEnabled(running)
+        # Project explicit stop availability from TaskState.can_stop before
+        # recomputing resume availability and syncing shortcuts.
+        self.kill_btn.setEnabled(task_state.can_stop)
         if hasattr(self, "kill_btn"):
             self.kill_btn.setText(self._task_stop_button_label() if running else "停止")
         spec = work_mode_spec(self._current_work_mode())
@@ -15397,7 +15453,7 @@ class MainWindow(QMainWindow):
         if api_btn is not None:
             api_btn.setEnabled(not running)
         bootstrap_ready = self._bootstrap_task_ready(spec)
-        self.translate_btn.setEnabled(
+        self._set_start_action_enabled(
             self._translate_button_enabled(
                 spec=spec,
                 bootstrap_ready=bootstrap_ready,
@@ -15455,15 +15511,16 @@ class MainWindow(QMainWindow):
             self._restore_diagnostics_splitter_idle()
 
     def _sync_task_shortcuts(self) -> None:
-        """Keep task shortcuts aligned with the corresponding action buttons."""
+        """Project task shortcut enablement from explicit TaskState."""
+        shortcuts = self._task_state().shortcut_states()
         if hasattr(self, "_doctor_shortcut"):
-            self._doctor_shortcut.setEnabled(self.doctor_btn.isEnabled())
+            self._doctor_shortcut.setEnabled(shortcuts.doctor)
         if hasattr(self, "_translate_shortcut"):
-            self._translate_shortcut.setEnabled(self.translate_btn.isEnabled())
+            self._translate_shortcut.setEnabled(shortcuts.translate)
         if hasattr(self, "_kill_shortcut"):
-            self._kill_shortcut.setEnabled(self.kill_btn.isEnabled())
+            self._kill_shortcut.setEnabled(shortcuts.kill)
         if hasattr(self, "_save_config_shortcut"):
-            self._save_config_shortcut.setEnabled(self.save_config_btn.isEnabled())
+            self._save_config_shortcut.setEnabled(shortcuts.save_config)
 
     def _resolved_stage_target_fact(self, mode: WorkMode | None = None) -> str:
         """Describe the actual resolved ModelProfile/strategy for this stage."""
@@ -15665,7 +15722,7 @@ class MainWindow(QMainWindow):
         return getattr(self, "_writeback_summary", idle_writeback_summary())
 
     def _on_writeback_info_bar_action(self) -> None:
-        if getattr(self, "kill_btn", None) is not None and self.kill_btn.isEnabled():
+        if self._task_state().running:
             return
         action_kind = getattr(self, "_writeback_info_bar_action_kind", "")
         if action_kind == "open_check_issues":
@@ -15696,16 +15753,11 @@ class MainWindow(QMainWindow):
             return
 
         self._writeback_info_bar_action_kind = bar_state.action_kind
-        action_enabled = False
-        show_action = False
-        if bar_state.action_kind == "open_check_issues":
-            issues_btn = getattr(self, "check_issues_btn", None)
-            action_enabled = bool(issues_btn is not None and issues_btn.isEnabled()) and not running
-            show_action = bool(bar_state.action_label) and action_enabled
-        elif bar_state.action_kind == "recheck":
-            recheck_btn = getattr(self, "recheck_btn", None)
-            action_enabled = bool(recheck_btn is not None and recheck_btn.isEnabled()) and not running
-            show_action = bool(bar_state.action_label) and action_enabled
+        action_enabled = self._task_state().writeback_info_bar_action_enabled(
+            bar_state.action_kind,
+            running=running,
+        )
+        show_action = bool(bar_state.action_label) and action_enabled
 
         info_bar.set_content(
             bar_state.message,
@@ -15732,18 +15784,19 @@ class MainWindow(QMainWindow):
             self.writeback_message_label.setText(summary.message)
             self.writeback_facts_label.setText("\n".join(summary.facts))
             self._set_details_label(self.writeback_details_label, summary.findings)
+        running = self._task_state().running
         self._update_writeback_action_buttons(
             summary,
-            running=self.kill_btn.isEnabled(),
+            running=running,
         )
         self._update_writeback_info_bar(
             summary,
-            running=self.kill_btn.isEnabled(),
+            running=running,
         )
         self._sync_batch_translation_page_controls()
         self._sync_keywords_page_controls()
         self._sync_revision_page_controls()
-        if not self.kill_btn.isEnabled():
+        if not running:
             self.apply_btn.setEnabled(
                 summary.can_apply and not self._uses_revision_writeback()
             )
@@ -15809,19 +15862,21 @@ class MainWindow(QMainWindow):
         self._sync_doctor_coverage_buttons()
         self._update_translate_button_label()
         spec = work_mode_spec(self._current_work_mode())
-        running = self.kill_btn.isEnabled()
+        task_state = self._task_state()
+        running = task_state.running
+        page_running = task_state.page_running_chrome
         bootstrap_ready = self._bootstrap_task_ready(spec)
-        self.translate_btn.setEnabled(
+        self._set_start_action_enabled(
             self._translate_button_enabled(
                 spec=spec,
                 bootstrap_ready=bootstrap_ready,
                 running=running,
             )
         )
-        self._sync_sync_translation_page_controls(running=running)
-        self._sync_batch_translation_page_controls(running=running)
-        self._sync_keywords_page_controls(running=running)
-        self._sync_revision_page_controls(running=running)
+        self._sync_sync_translation_page_controls(running=page_running)
+        self._sync_batch_translation_page_controls(running=page_running)
+        self._sync_keywords_page_controls(running=page_running)
+        self._sync_revision_page_controls(running=page_running)
         self._sync_task_shortcuts()
         # When resume_available is provided (including cold-start False), skip
         # _resume_task_available's manifest history walk.

@@ -248,6 +248,8 @@ class ProfilesSettingsPage(QObject):
 
     def focus_defaults(self) -> None:
         """Reveal the default route when another page opens the model editor."""
+        if self._section is None or self._task_running:
+            return
         self.section_tabs.setCurrentIndex(0)
         self.widget.verticalScrollBar().setValue(0)
         self.default_profile_combo.setFocus(Qt.FocusReason.OtherFocusReason)

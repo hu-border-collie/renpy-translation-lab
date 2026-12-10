@@ -115,6 +115,9 @@
 - `gui_qt/task_controllers.py`：`TaskControllerRegistry` 与 5 个按工作模式划分的
   `TaskController`（Batch / Sync / Keyword / Revision / Bootstrap），各自持有会话、
   缓冲与项目级运行态，`MainWindow._switch_game_root()` 通过 `reset_all_projects()` 统一重置。
+- `gui_qt/task_state.py`：`TaskState` / `ShortcutStates`，集中持有全局任务运行槽、
+  活动 `CommandKind` 与各任务/设置/写回提示动作的显式使能态，替代从控件
+  `.isEnabled()` 反推状态，并在 `_switch_game_root()` 时重置项目级动作状态。
 - `gui_qt/workbench/`：真实工作台页面及页面 contract 的参考实现
   （`gui_qt/workbench/page_contract.py` / `gui_qt/workbench/coordinator.py`）。
 - `gui_qt/workflows/*_workflow.py`：GUI 动作到 CLI/服务调用的包装。
@@ -441,7 +444,8 @@
 
 - CLI 长任务：`gui_qt/runtime/cli_runner.py` 的 `CliRunner`（QProcess，参数列表，流式 stdout/stderr，
   可 kill）；`MainWindow._start_cli_command()`、`_on_workflow_step_finished()` 与
-  `gui_qt/command_dispatch.py` 的 `CommandDispatcher` 协同管理任务槽、输出缓冲与完成回调。
+  `gui_qt/command_dispatch.py` 的 `CommandDispatcher`、`gui_qt/task_state.py` 的 `TaskState`
+  协同管理任务槽、使能派生、输出缓冲与完成回调。
 - QThread worker：`litellm_worker.*`、`font_worker.FontInstallWorker`、
   `games_registry_worker.RegistryRefreshWorker` / `RegistryIngestWorker`、
   `sdk_install_worker.SdkInstallWorker`。

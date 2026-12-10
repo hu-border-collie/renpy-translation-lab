@@ -42,8 +42,10 @@ PR #564 按职责组织 GUI；启动入口仍为 `python -m gui_qt`。
 （`CommandKind` / `CommandDispatcher` / `CommandOutputBuffer`）管理 `MainWindow`
 的 CLI 命令分发与输出缓冲；`gui_qt/task_controllers.py`（`TaskControllerRegistry`
 及 Batch / Sync / Keyword / Revision / Bootstrap 五个 `TaskController`）集中持有
-各工作模式的会话、缓冲、项目级运行态与 `reset_project()`；项目 / 会话状态、共享文案、
-路径与诊断参考仍在 GUI 包根部。模块迁移没有改变命令或配置格式。
+各工作模式的会话、缓冲、项目级运行态与 `reset_project()`；`gui_qt/task_state.py`
+（`TaskState` / `ShortcutStates`）显式持有全局任务槽与动作使能状态，按钮、
+页面控件与快捷键均从该状态派生而不再回读控件 `.isEnabled()`；项目 / 会话状态、
+共享文案、路径与诊断参考仍在 GUI 包根部。模块迁移没有改变命令或配置格式。
 
 `tests/` 按核心职责分包，GUI 测试位于 `tests/gui/`；共享辅助位于
 `tests/support/`，原创夹具位于 `tests/fixtures/`。两套 runner 递归发现并以完整模块名
