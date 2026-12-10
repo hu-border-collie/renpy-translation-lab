@@ -170,7 +170,7 @@ _MACRO = re.compile(
     rf"<<(?P<closing>/)?(?P<name>[a-zA-Z][\w-]*|[=-])"
     rf"(?P<args>(?:{_DQ}|{_SQ}|[^'\"<>\x60]|>(?!>)|<(?!<))*)>>"
 )
-_REPLACE_ARGUMENT_BOUNDARY = re.compile(
+_MACRO_ARGUMENT_BOUNDARY = re.compile(
     rf"{_DQ}|{_SQ}|(?P<ambiguous>/[/*]|\[(?:[<>]?img)?\[)", re.IGNORECASE,
 )
 _LINK_TARGET_REFERENCE = r"[$_][A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
@@ -229,7 +229,11 @@ _PLAIN_TAGS = set(
     "sub sup table tbody td th thead tr u ul".split()
 )
 _OPAQUE_TAGS = {"code", "nowiki", "pre", "script", "style", "textarea"}
-_CONTAINERS = {"if", "link", "nobr", "replace"}
+_CONTAINERS = {"if", "link", "nobr", "replace", "switch"}
+_IF_ARMS = {"elseif", "else"}
+_SWITCH_ARMS = {"case", "default"}
+_BRANCH_TAGS = _IF_ARMS | _SWITCH_ARMS
+_SWITCH_BOUNDARY = re.compile(r"<<(?:/?switch|endswitch|case|default)(?![\w-])")
 _SCRIPT_CONTAINERS = {"script", "widget"}
 _REPLACE_NESTED_CONTAINERS = _CONTAINERS | _SCRIPT_CONTAINERS
 _CONTROL = {"-", "=", "goto", "include", "print", "run", "set", "unset"}
@@ -238,6 +242,8 @@ _OUTPUT_MACROS = {"-", "=", "print"}
 
 @dataclass(frozen=True)
 class BranchArm:
+    """One mutually exclusive arm of an if or switch macro at a source offset."""
+
     group: int
     arm: int
     kind: str
@@ -290,14 +296,15 @@ class _Frame:
     offset: int
     branch: BranchArm | None = None
     selector: str = ""
+    switch_expression: str = ""
 
 
 def _container_frame(match: re.Match[str]) -> _Frame:
     name, args = match["name"], match["args"].strip()
-    if (name == "if" and not args) or (name == "nobr" and args):
+    if (name in {"if", "switch"} and not args) or (name == "nobr" and args):
         raise ValueError("sugarcube.markup.invalid_macro_args")
     branch = BranchArm(match.start(), 0, name, args) if name == "if" else None
-    return _Frame(name, match.start(), branch)
+    return _Frame(name, match.start(), branch, switch_expression=args if name == "switch" else "")
 
 
 def _next_if_arm(previous: BranchArm | None, name: str, args: str) -> BranchArm:
@@ -308,10 +315,38 @@ def _next_if_arm(previous: BranchArm | None, name: str, args: str) -> BranchArm:
                      (*previous.earlier_conditions, previous.condition))
 
 
-def _check_replace_tag_boundary(tag: re.Match[str]) -> None:
+def _advance_branch(frame: _Frame, name: str, args: str) -> None:
+    if frame.name == "if" and name in _IF_ARMS:
+        frame.branch = _next_if_arm(frame.branch, name, args)
+        return
+    values = args.strip()
+    previous = frame.branch
+    if (frame.name != "switch" or name not in _SWITCH_ARMS
+            or bool(values) != (name == "case") or (previous and previous.kind == "default")):
+        raise ValueError("sugarcube.markup.unbalanced_macro")
+    # A value list is the source's case arguments, not an if predicate.
+    case = f"{name} {values}" if values else name
+    frame.branch = BranchArm(
+        frame.offset,
+        previous.arm + 1 if previous else 0,
+        name,
+        f"switch ({frame.switch_expression}) {case}",
+        (*previous.earlier_conditions, previous.condition) if previous else (),
+    )
+
+
+def _close_container(stack: list[_Frame], tag: re.Match[str]) -> None:
+    if tag["args"].strip() or not stack or stack[-1].name != tag["name"]:
+        raise ValueError("sugarcube.markup.unbalanced_macro")
+    frame = stack.pop()
+    if frame.name == "switch" and frame.branch is None:
+        raise ValueError("sugarcube.markup.unbalanced_macro")
+
+
+def _check_macro_tag_boundary(tag: re.Match[str]) -> None:
     # A comment or bracketed argument can legally contain >> in SugarCube.
     # The narrower tag lexer cannot certify where those arguments end.
-    if any(token["ambiguous"] for token in _REPLACE_ARGUMENT_BOUNDARY.finditer(tag["args"])):
+    if any(token["ambiguous"] for token in _MACRO_ARGUMENT_BOUNDARY.finditer(tag["args"])):
         raise ValueError("sugarcube.markup.unsupported_syntax")
 
 
@@ -628,14 +663,14 @@ class _MarkupScan:
 
     def macro(self, match: re.Match[str]) -> int:
         name, args = match["name"], match["args"]
+        if name == "switch" or any(frame.name == "switch" for frame in self.stack):
+            _check_macro_tag_boundary(match)
         if match["closing"]:
-            if args.strip() or not self.stack or self.stack.pop().name != name:
-                raise ValueError("sugarcube.markup.unbalanced_macro")
-        elif name in {"elseif", "else"}:
+            _close_container(self.stack, match)
+        elif name in _BRANCH_TAGS:
             if not self.stack:
                 raise ValueError("sugarcube.markup.unbalanced_macro")
-            frame = self.stack[-1]
-            frame.branch = _next_if_arm(frame.branch, name, args)
+            _advance_branch(self.stack[-1], name, args)
         elif name in _CONTAINERS:
             frame = _container_frame(match)
             if name == "replace":
@@ -661,9 +696,13 @@ class _MarkupScan:
             self.stack.append(frame)
             if name == "link":
                 self.link_label(match, args)
+            elif name == "switch":
+                return self.switch_prelude(match.end())
         elif name in _SCRIPT_CONTAINERS:
             self.events.append(MarkupEvent(match.start(), "opaque", "", *self.context()))
-            return self.opaque(match.end(), f"<</{name}>>", match.start())
+            end = self.opaque(match.end(), f"<</{name}>>", match.start())
+            self.check_skipped_switch_tags(match.end(), end)
+            return end
         elif name in _OUTPUT_MACROS:
             self.add(Region(*match.span(), "dynamic"))
             self.events.append(MarkupEvent(match.start(), "opaque", "", *self.context()))
@@ -673,11 +712,28 @@ class _MarkupScan:
             self.events.append(MarkupEvent(match.start(), name, args.strip(), *self.context()))
         return match.end()
 
+    def switch_prelude(self, start: int) -> int:
+        """Preserve the unevaluated prefix up to the first direct case or default."""
+        stop = self.text.find("<<", start)
+        if stop < 0 or not (first := _MACRO.match(self.text, stop)) or (
+            first["closing"] or first["name"] not in _SWITCH_ARMS
+        ):
+            raise ValueError("sugarcube.markup.unbalanced_macro")
+        if self.text[start:stop].strip():
+            self.add(Region(start, stop, "excluded", detail="sugarcube.markup.switch_prelude"))
+        return stop
+
+    def check_skipped_switch_tags(self, start: int, end: int) -> None:
+        # The runtime looks for arm tags even in raw markup that the text
+        # scanner would ordinarily skip, such as an HTML comment.
+        if _SWITCH_BOUNDARY.search(self.text, start, end) and any(frame.name == "switch" for frame in self.stack):
+            raise ValueError("sugarcube.markup.unsupported_syntax")
+
     def isolate_replace(self, opening: re.Match[str], frame: _Frame) -> int:
         """Consume a noninteractive replace span without extracting or resolving its payload."""
         if not opening["args"].strip():
             raise ValueError("sugarcube.markup.invalid_macro_args")
-        _check_replace_tag_boundary(opening)
+        _check_macro_tag_boundary(opening)
         stack = [frame]
         cursor = opening.end()
         # SugarCube searches macro tags inside container bodies, including
@@ -686,12 +742,11 @@ class _MarkupScan:
             tag = _MACRO.match(self.text, start)
             if not tag:
                 raise ValueError("sugarcube.markup.unsupported_syntax")
-            _check_replace_tag_boundary(tag)
+            _check_macro_tag_boundary(tag)
             cursor = tag.end()
             name, args = tag["name"], tag["args"]
             if tag["closing"]:
-                if args.strip() or stack.pop().name != name:
-                    raise ValueError("sugarcube.markup.unbalanced_macro")
+                _close_container(stack, tag)
                 if not stack:
                     self.add(Region(opening.start(), cursor, "unsupported",
                                     detail="sugarcube.markup.opaque_replace"))
@@ -699,9 +754,8 @@ class _MarkupScan:
                     return cursor
             elif name in _REPLACE_NESTED_CONTAINERS:
                 stack.append(_container_frame(tag))
-            elif name in {"elseif", "else"}:
-                current = stack[-1]
-                current.branch = _next_if_arm(current.branch, name, args)
+            elif name in _BRANCH_TAGS:
+                _advance_branch(stack[-1], name, args)
             elif name.startswith("end") and name[3:] in _REPLACE_NESTED_CONTAINERS:
                 # The runtime also recognizes legacy end tags. Do not look
                 # past one for a slash closer and accidentally extend the span.
@@ -741,6 +795,7 @@ class _MarkupScan:
                 cursor = self.opaque(start + 4, "-->", start, report=False)
             elif self.text.startswith("<<", start) and (match := _MACRO.match(self.text, start)):
                 cursor = self.macro(match)
+                continue
             elif self.text.startswith("[[", start):
                 if match := _WIKI_LINK.match(self.text, start):
                     self.wiki(match)
@@ -763,6 +818,7 @@ class _MarkupScan:
                 cursor = self.opaque(tag.end(), f"</{tag['name']}>", start)
             else:
                 raise ValueError("sugarcube.markup.unsupported_syntax")
+            self.check_skipped_switch_tags(start, cursor)
         self.body(cursor, len(self.text))
         if self.stack:
             raise ValueError("sugarcube.markup.unbalanced_macro")
