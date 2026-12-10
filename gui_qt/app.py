@@ -103,8 +103,6 @@ from gui_qt.widgets.empty_state import EmptyStateWidget
 from gui_qt.dialogs.api_key_dialog import ApiKeyDialog
 from gui_qt.settings.api_key_helpers import mask_api_key
 from gui_qt.reports.bootstrap_report import (
-    BootstrapProgressState,
-    BootstrapProgressTracker,
     BootstrapSummary,
     bootstrap_progress_snapshot,
     create_bootstrap_progress_state,
@@ -159,6 +157,14 @@ from .command_dispatch import (
     CommandKind,
     CommandOutputBuffer,
     CommandSpec,
+)
+from .task_controllers import (
+    BatchTaskController,
+    BootstrapTaskController,
+    KeywordTaskController,
+    RevisionTaskController,
+    SyncTaskController,
+    TaskControllerRegistry,
 )
 from .diagnostics_context import (
     DiagnosticsContext,
@@ -661,7 +667,123 @@ class _SettingsNavListWidget(QListWidget):
             self._ensure_index_within_viewport(self.indexFromItem(item))
 
 
+class _ControllerField:
+    """Data descriptor forwarding a MainWindow field to its owning TaskController."""
+
+    def __init__(self, controller_name: str, attr_name: str) -> None:
+        self._controller_name = controller_name
+        self._attr_name = attr_name
+
+    def __get__(self, instance: Any, owner: type | None = None) -> Any:
+        if instance is None:
+            return self
+        controller = getattr(instance._task_controllers(), self._controller_name)
+        return getattr(controller, self._attr_name)
+
+    def __set__(self, instance: Any, value: Any) -> None:
+        controller = getattr(instance._task_controllers(), self._controller_name)
+        setattr(controller, self._attr_name, value)
+
+
 class MainWindow(QMainWindow):
+    _split_status_entries = _ControllerField("batch", "split_status_entries")
+    _split_status_selected_manifest_path = _ControllerField(
+        "batch", "split_status_selected_manifest_path"
+    )
+    _completed_manifest_snapshot = _ControllerField(
+        "batch", "completed_manifest_snapshot"
+    )
+    _viewing_completed_manifest = _ControllerField(
+        "batch", "viewing_completed_manifest"
+    )
+    _active_apply_export_mode = _ControllerField(
+        "batch", "active_apply_export_mode"
+    )
+    _retry_followup_confirmed = _ControllerField(
+        "batch", "retry_followup_confirmed"
+    )
+    _sugarcube_batch_manifest = _ControllerField(
+        "batch", "sugarcube_batch_manifest"
+    )
+    _sugarcube_batch_identity = _ControllerField(
+        "batch", "sugarcube_batch_identity"
+    )
+    _compare_variants_names = _ControllerField("batch", "compare_variants_names")
+    _compare_variants_temp_file = _ControllerField(
+        "batch", "compare_variants_temp_file"
+    )
+    _pending_translation_start = _ControllerField(
+        "batch", "pending_translation_start"
+    )
+
+    _durable_status_output_lines = _ControllerField(
+        "sync", "durable_status_output_lines"
+    )
+    _durable_status_poll_active = _ControllerField(
+        "sync", "durable_status_poll_active"
+    )
+    _durable_status_run_id = _ControllerField("sync", "durable_status_run_id")
+    _durable_status_project_key = _ControllerField(
+        "sync", "durable_status_project_key"
+    )
+    _durable_status_identity_dir = _ControllerField(
+        "sync", "durable_status_identity_dir"
+    )
+    _workflow_progress = _ControllerField("sync", "workflow_progress")
+    _workflow_progress_base_facts = _ControllerField(
+        "sync", "workflow_progress_base_facts"
+    )
+    _workflow_progress_run_id = _ControllerField(
+        "sync", "workflow_progress_run_id"
+    )
+    _progress_stopping = _ControllerField("sync", "progress_stopping")
+
+    _keyword_merge_candidates_path = _ControllerField(
+        "keyword", "merge_candidates_path"
+    )
+    _keyword_candidate_selection = _ControllerField(
+        "keyword", "candidate_selection"
+    )
+    _keyword_candidate_generation = _ControllerField(
+        "keyword", "candidate_generation"
+    )
+
+    _revision_corpus_export_result = _ControllerField(
+        "revision", "corpus_export_result"
+    )
+    _revision_proposal_stage_result = _ControllerField(
+        "revision", "proposal_stage_result"
+    )
+    _revision_corpus_doctor_report_stale = _ControllerField(
+        "revision", "corpus_doctor_report_stale"
+    )
+    _final_review_findings_cache_key = _ControllerField(
+        "revision", "final_review_findings_cache_key"
+    )
+    _final_review_findings_cache = _ControllerField(
+        "revision", "final_review_findings_cache"
+    )
+
+    _bootstrap_progress = _ControllerField("bootstrap", "bootstrap_progress")
+    _bootstrap_progress_tracker = _ControllerField(
+        "bootstrap", "bootstrap_progress_tracker"
+    )
+    _sugarcube_macro_draft_path = _ControllerField(
+        "bootstrap", "sugarcube_macro_draft_path"
+    )
+    _doctor_summary_mode = _ControllerField("bootstrap", "doctor_summary_mode")
+    _doctor_summary_status = _ControllerField("bootstrap", "doctor_summary_status")
+    _doctor_check_completed = _ControllerField(
+        "bootstrap", "doctor_check_completed"
+    )
+    _doctor_run_identity = _ControllerField("bootstrap", "doctor_run_identity")
+    _doctor_process_error = _ControllerField("bootstrap", "doctor_process_error")
+    _doctor_stop_reason = _ControllerField("bootstrap", "doctor_stop_reason")
+    _last_doctor_report = _ControllerField("bootstrap", "last_doctor_report")
+    _last_doctor_report_game_root = _ControllerField(
+        "bootstrap", "last_doctor_report_game_root"
+    )
+
     def __init__(
         self,
         *,
@@ -742,13 +864,9 @@ class MainWindow(QMainWindow):
         self._loading_theme_to_ui = False
         self._active_command: CommandKind | str = ""
         self._command_dispatcher_instance = self._build_command_dispatcher()
+        self._task_controllers_instance = self._build_task_controllers()
         self._workflow = None
-        self._split_status_entries: list[SplitManifestEntry] = []
-        self._split_status_selected_manifest_path = ""
-        self._completed_manifest_snapshot: dict[str, object] | None = None
-        self._viewing_completed_manifest = False
         self._work_mode = WorkMode.SYNC_TRANSLATION if self._mv_project_setup_available() else WorkMode.BATCH_TRANSLATION
-        self._mode_sessions: dict[WorkMode, WorkbenchModeSession] = {}
         self._workbench_nav_item = WorkbenchNavItem.TRANSLATION
         # Session emptiness is not navigation state: a user can choose 同步
         # before it has produced any workflow or manifest to save.
@@ -767,14 +885,8 @@ class MainWindow(QMainWindow):
         self._resolved_stage_fact_cache: dict[tuple[WorkMode, str, str], str] = {}
         self._translation_supported_strategies: dict[str, tuple[str, ...]] = {}
         self._translation_profile_models: dict[str, str] = {}
-        self._final_review_findings_cache_key: tuple[str, int, bool] | None = None
-        self._final_review_findings_cache: tuple[str, dict[str, object] | None] | None = None
         self._profile_models_profile_id = ""
         self._profile_models_connection_id = ""
-        self._sugarcube_batch_manifest = ""
-        self._sugarcube_batch_identity: tuple | None = None
-        self._sugarcube_macro_draft_path = ''
-        self._pending_translation_start: dict[str, object] | None = None
         self._readiness_doctor_summary = idle_summary()
         self._readiness_doctor_identity = None
         self._readiness_doctor_report = None
@@ -785,55 +897,20 @@ class MainWindow(QMainWindow):
         self._readiness_task_generation = 0
         # Live durable-run progress (#348 P3 A2): a read-only status poller
         # runs beside the main worker and never touches the run state.
-        self._durable_status_output_lines: list[str] = []
-        self._durable_status_poll_active = False
-        self._durable_status_run_id = ""
-        self._durable_status_project_key = ""
-        self._durable_status_identity_dir = None
         self._durable_status_runner = None
         self._durable_status_poll_timer = QTimer(self)
         self._durable_status_poll_timer.setSingleShot(False)
         self._durable_status_poll_timer.timeout.connect(self._poll_durable_status)
-        self._compare_variants_names = ""
-        self._compare_variants_temp_file = ""
-        self._keyword_merge_candidates_path = ""
-        # #539: candidate file the user opened explicitly through the
-        # 关键词 / 术语 page, bound to the project + glossary target it was
-        # opened against. Never reused after a project switch.
-        self._keyword_candidate_selection: KeywordCandidateSelection | None = None
-        # Bumped whenever the current review target changes (open a file, adopt
-        # an extraction result, switch project) so an already-open review can be
-        # refused even when it resolves to the same path again.
-        self._keyword_candidate_generation = 0
-        self._revision_corpus_export_result: RevisionCorpusExportResult | None = None
-        self._revision_proposal_stage_result: dict[str, object] | None = None
-        self._bootstrap_progress: BootstrapProgressState | None = None
-        self._bootstrap_progress_tracker: BootstrapProgressTracker | None = None
-        self._workflow_progress: WorkflowProgressState | None = None
-        self._workflow_progress_base_facts: list[str] = []
-        self._workflow_progress_run_id: str = ""
-        self._progress_stopping: bool = False
         self._bootstrap_progress_eta_timer = QTimer(self)
         self._bootstrap_progress_eta_timer.setInterval(1000)
         self._bootstrap_progress_eta_timer.timeout.connect(
             self._on_bootstrap_progress_eta_tick
         )
-        self._doctor_summary_mode = ""
-        self._doctor_summary_status = ""
-        self._doctor_check_completed = False
-        self._doctor_run_identity: str | None = None
-        self._doctor_process_error = ""
-        self._doctor_stop_reason = ""
         self._doctor_timeout_timer = QTimer(self)
         self._doctor_timeout_timer.setSingleShot(True)
         self._doctor_timeout_timer.setInterval(5 * 60 * 1000)
         self._doctor_timeout_timer.timeout.connect(self._on_doctor_timeout)
-        self._last_doctor_report: dict | None = None
-        self._last_doctor_report_game_root = ""
-        self._revision_corpus_doctor_report_stale = False
-        self._retry_followup_confirmed: set[str] = set()
         self._writeback_manifest_path = ""
-        self._active_apply_export_mode = ""
         self._config_ui_saved_snapshot: dict[str, object] = {}
         self._advanced_setting_widgets: dict[str, QWidget] = {}
         self._advanced_setting_error_labels: dict[str, QLabel] = {}
@@ -8667,16 +8744,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _clear_all_mode_sessions(self) -> None:
-        """Clear per-mode sessions; safe on partially constructed MainWindow test stubs."""
-        sessions = getattr(self, "_mode_sessions", None)
-        if isinstance(sessions, dict):
-            sessions.clear()
-            return
-        try:
-            self._mode_sessions = {}
-        except Exception:
-            # QObject stubs from unit tests may reject new attributes.
-            pass
+        """Clear per-mode sessions across all TaskControllers."""
+        self._task_controllers().clear_all_sessions()
 
     def _reset_last_mode_by_nav(self) -> None:
         """Restore each navigation entry's default mode after a project switch."""
@@ -8709,8 +8778,7 @@ class MainWindow(QMainWindow):
                     break
             self.workbench_nav.blockSignals(blocked)
 
-        sessions = getattr(self, "_mode_sessions", None)
-        session = sessions.get(mode) if isinstance(sessions, dict) else None
+        session = self._task_controllers().session_for(mode)
         self._workbench_coordinator.activate(
             mode,
             session or WorkbenchModeSession(),
@@ -8776,11 +8844,10 @@ class MainWindow(QMainWindow):
         previous = getattr(self, "_work_mode", None)
         if previous != mode or reset_session:
             self._invalidate_task_readiness()
-        if not hasattr(self, "_mode_sessions"):
-            self._mode_sessions = {}
+        controllers = self._task_controllers()
 
         if previous is not None and previous != mode and not reset_session:
-            self._mode_sessions[previous] = self._capture_mode_session()
+            controllers.set_session(previous, self._capture_mode_session())
 
         self._work_mode = mode
         self._workbench_nav_item = workbench_nav_for_work_mode(mode)
@@ -8792,8 +8859,8 @@ class MainWindow(QMainWindow):
         self._pending_restore_workflow_ui = None
         self._pending_restore_writeback_summary = None
 
-        if reset_session or mode not in self._mode_sessions:
-            self._mode_sessions[mode] = WorkbenchModeSession()
+        if reset_session or not controllers.has_session(mode):
+            controllers.set_session(mode, WorkbenchModeSession())
             self._workflow = None
             self._command_dispatcher().clear_buffer(CommandKind.TRANSLATION_WORKFLOW)
             self._writeback_manifest_path = ""
@@ -8806,7 +8873,9 @@ class MainWindow(QMainWindow):
                 self._viewing_completed_manifest = False
             self._keyword_merge_candidates_path = ""
         else:
-            self._restore_mode_session(self._mode_sessions[mode])
+            session = controllers.session_for(mode)
+            if session is not None:
+                self._restore_mode_session(session)
 
         self._apply_work_mode_ui(refresh_manifest_writeback=refresh_manifest_writeback)
         if (
@@ -10239,7 +10308,9 @@ class MainWindow(QMainWindow):
         self._sync_workbench_status_chrome()
 
         # Keep session bag aligned after UI refresh mutates active fields.
-        self._mode_sessions[spec.mode] = self._capture_mode_session()
+        self._task_controllers().set_session(
+            spec.mode, self._capture_mode_session()
+        )
         # Global job gate (disables start/resume) vs page-owned stop chrome.
         running = bool(getattr(self, "_task_running", False)) or (
             hasattr(self, "kill_btn") and self.kill_btn.isEnabled()
@@ -10988,10 +11059,9 @@ class MainWindow(QMainWindow):
         if self._is_doctor_active():
             # Release the old project's UI ownership before a queued terminal
             # callback can interpret an old report as current evidence.
-            self._doctor_timeout_timer.stop()
-            self._doctor_run_identity = None
-            self._command_dispatcher().clear_buffer(CommandKind.DOCTOR)
-            self._doctor_stop_reason = "discarded" if runner_active else ""
+            self._task_controllers().bootstrap.discard_active_doctor(
+                runner_active=runner_active
+            )
             self._active_command = ""
             self._set_doctor_summary(stale_summary())
         if runner_active:
@@ -11022,7 +11092,6 @@ class MainWindow(QMainWindow):
             self._shell_task_status_index = None
             if hasattr(self, "workbench_status_tabs"):
                 self._focus_workbench_status_tab(_BATCH_STAGE_EXECUTE)
-        self._clear_all_mode_sessions()
         previous_mode = getattr(self, "_work_mode", WorkMode.BATCH_TRANSLATION)
         self._workbench_nav_item = workbench_nav_for_work_mode(previous_mode)
         self._reset_last_mode_by_nav()
@@ -11031,28 +11100,10 @@ class MainWindow(QMainWindow):
             self._workbench_nav_item = workbench_nav_for_work_mode(WorkMode.SYNC_TRANSLATION)
             self._work_mode = WorkMode.SYNC_TRANSLATION
             self._last_mode_by_nav[self._workbench_nav_item] = self._work_mode
-        context_page = getattr(self, "context_library_page", None)
-        if context_page is not None:
-            context_page.reset_project()
-        sync_page = getattr(self, "sync_translation_page", None)
-        if sync_page is not None:
-            sync_page.reset_project()
-        keywords_page = getattr(self, "keywords_page", None)
-        if keywords_page is not None:
-            keywords_page.reset_project()
-        revision_page = getattr(self, "revision_page", None)
-        if revision_page is not None:
-            revision_page.reset_project()
         self._workflow = None
-        self._command_dispatcher().clear_all_buffers()
-        self._revision_corpus_export_result = None
-        self._revision_proposal_stage_result = None
-        self._clear_completed_manifest_snapshot()
-        self._doctor_check_completed = False
-        self._doctor_summary_status = ""
-        self._last_doctor_report = None
-        self._last_doctor_report_game_root = ""
-        self._revision_corpus_doctor_report_stale = False
+        self._writeback_manifest_path = ""
+        controllers = self._task_controllers()
+        controllers.reset_all_projects()
         self._set_doctor_summary(stale_summary())
         spec = work_mode_spec(self._current_work_mode())
         if spec.is_bootstrap:
@@ -11063,23 +11114,8 @@ class MainWindow(QMainWindow):
                 "项目已切换",
                 "任务状态已清空；请先针对新项目重新检查。",
             )
-        self._writeback_manifest_path = ""
-        self._keyword_merge_candidates_path = ""
-        # The opened candidate file belongs to the previous project (#539).
-        self._keyword_candidate_selection = None
-        self._keyword_candidate_generation = int(
-            getattr(self, "_keyword_candidate_generation", 0)
-        ) + 1
-        sessions = getattr(self, "_mode_sessions", None)
-        if not isinstance(sessions, dict):
-            try:
-                self._mode_sessions = {}
-                sessions = self._mode_sessions
-            except Exception:
-                sessions = None
-        if isinstance(sessions, dict):
-            work_mode = getattr(self, "_work_mode", WorkMode.BATCH_TRANSLATION)
-            sessions[work_mode] = self._capture_mode_session()
+        work_mode = getattr(self, "_work_mode", WorkMode.BATCH_TRANSLATION)
+        controllers.set_session(work_mode, self._capture_mode_session())
         if spec.supports_translation_writeback:
             self._set_writeback_summary(stale_writeback_summary())
         else:
@@ -13381,7 +13417,7 @@ class MainWindow(QMainWindow):
         timer = getattr(self, "_durable_status_poll_timer", None)
         if timer is not None:
             timer.stop()
-        runner = self._durable_status_runner
+        runner = getattr(self, "_durable_status_runner", None)
         if runner is not None and runner.is_active():
             runner.kill()
         if not preserve_identity:
@@ -13934,11 +13970,7 @@ class MainWindow(QMainWindow):
         self._start_cli_command(CommandKind.PROBE, self.state.get_batch_script_path(), args)
 
     def _cleanup_compare_variants_temp_file(self) -> None:
-        temp_file = self._compare_variants_temp_file
-        self._compare_variants_temp_file = ""
-        if not temp_file:
-            return
-        Path(temp_file).unlink(missing_ok=True)
+        self._task_controllers().batch.cleanup_compare_variants_temp_file()
 
     def _on_run_compare_variants(self) -> None:
         manifest_path, manifest = self._current_diagnostics_manifest()
@@ -14884,6 +14916,56 @@ class MainWindow(QMainWindow):
             dispatcher = self._build_command_dispatcher()
             self._command_dispatcher_instance = dispatcher
         return dispatcher
+
+    def _task_controllers(self) -> TaskControllerRegistry:
+        """Return (lazily creating for test stubs) the work-mode TaskControllers."""
+        registry = self.__dict__.get("_task_controllers_instance")
+        if registry is None:
+            registry = self._build_task_controllers()
+            self._task_controllers_instance = registry
+        return registry
+
+    def _stop_bootstrap_eta_timer(self) -> None:
+        timer = getattr(self, "_bootstrap_progress_eta_timer", None)
+        if timer is not None:
+            timer.stop()
+
+    def _stop_doctor_timeout_timer(self) -> None:
+        timer = getattr(self, "_doctor_timeout_timer", None)
+        if timer is not None:
+            timer.stop()
+
+    def _build_task_controllers(self) -> TaskControllerRegistry:
+        """Instantiate the 5 work-mode TaskControllers sharing CommandDispatcher."""
+        dispatcher = self._command_dispatcher()
+        return TaskControllerRegistry(
+            batch=BatchTaskController(
+                dispatcher,
+                page_getter=lambda: getattr(self, "batch_translation_page", None),
+                on_clear_completed_snapshot=lambda: self._clear_completed_manifest_snapshot(),
+            ),
+            sync=SyncTaskController(
+                dispatcher,
+                page_getter=lambda: getattr(self, "sync_translation_page", None),
+                on_stop_durable_poll=lambda: self._stop_durable_status_poll(
+                    preserve_identity=False
+                ),
+            ),
+            keyword=KeywordTaskController(
+                dispatcher,
+                page_getter=lambda: getattr(self, "keywords_page", None),
+            ),
+            revision=RevisionTaskController(
+                dispatcher,
+                page_getter=lambda: getattr(self, "revision_page", None),
+            ),
+            bootstrap=BootstrapTaskController(
+                dispatcher,
+                page_getter=lambda: getattr(self, "context_library_page", None),
+                on_stop_eta_timer=self._stop_bootstrap_eta_timer,
+                on_stop_doctor_timer=self._stop_doctor_timeout_timer,
+            ),
+        )
 
     def _on_workflow_progress_line(self, text: str) -> None:
         self._workflow_progress = update_workflow_progress_from_line(

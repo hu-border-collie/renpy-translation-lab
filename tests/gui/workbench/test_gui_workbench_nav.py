@@ -130,7 +130,11 @@ class GuiWorkbenchNavTests(unittest.TestCase):
         self.assertIsNone(self.window._completed_manifest_snapshot)
 
         # Batch session still holds prior state.
-        batch_session = self.window._mode_sessions[WorkMode.BATCH_TRANSLATION]
+        batch_session = self.window._task_controllers().session_for(
+            WorkMode.BATCH_TRANSLATION
+        )
+        self.assertIsNotNone(batch_session)
+        assert batch_session is not None
         self.assertEqual(batch_session.writeback_manifest_path, "C:/batch/manifest.json")
         self.assertIsNotNone(batch_session.completed_manifest_snapshot)
 
@@ -187,11 +191,14 @@ class GuiWorkbenchNavTests(unittest.TestCase):
             refresh_manifest_writeback=False,
         )
         self.window.workbench_status_tabs.setCurrentIndex(2)
-        self.window._mode_sessions[WorkMode.KEYWORD_EXTRACTION] = WorkbenchModeSession(
-            writeback_manifest_path="C:/keyword-old.json",
+        controllers = self.window._task_controllers()
+        controllers.set_session(
+            WorkMode.KEYWORD_EXTRACTION,
+            WorkbenchModeSession(writeback_manifest_path="C:/keyword-old.json"),
         )
-        self.window._mode_sessions[WorkMode.BATCH_TRANSLATION] = WorkbenchModeSession(
-            writeback_manifest_path="C:/batch-old.json",
+        controllers.set_session(
+            WorkMode.BATCH_TRANSLATION,
+            WorkbenchModeSession(writeback_manifest_path="C:/batch-old.json"),
         )
         self.window._writeback_manifest_path = "C:/batch-old.json"
 
@@ -211,11 +218,13 @@ class GuiWorkbenchNavTests(unittest.TestCase):
 
         self.assertTrue(ok)
         # The active keyword page receives a new stale session, never the old path.
-        keyword_session = self.window._mode_sessions[WorkMode.KEYWORD_EXTRACTION]
+        keyword_session = controllers.session_for(WorkMode.KEYWORD_EXTRACTION)
+        self.assertIsNotNone(keyword_session)
+        assert keyword_session is not None
         self.assertEqual(keyword_session.writeback_manifest_path, "")
         # Active mode is re-captured after clear; old writeback path must be gone.
         self.assertEqual(self.window._writeback_manifest_path, "")
-        active = self.window._mode_sessions.get(self.window._work_mode)
+        active = controllers.session_for(self.window._work_mode)
         if active is not None:
             self.assertEqual(active.writeback_manifest_path, "")
         self.assertEqual(
