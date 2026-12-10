@@ -1455,6 +1455,38 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), expected)
         self.assertEqual(self.source.read_bytes(), sample)
 
+    def test_top_level_replace_exposes_surrounding_targets_through_checked_sync(self):
+        block = (b'&lt;&lt;replace &quot;#badge&quot;&gt;&gt;Counter status. '
+                 b'&lt;&lt;include &quot;Trip Record&quot;&gt;&gt;&lt;&lt;/replace&gt;&gt;')
+        original = b'The ferry is ready to leave.'
+        row = (b'The courier arrived.\n' + block + b'\nThe parcel is on the pier.\n'
+               b'&lt;&lt;link &quot;Read the log&quot; &quot;Trip Record&quot;&gt;&gt;'
+               b'&lt;&lt;set $route to 3&gt;&gt;&lt;&lt;/link&gt;&gt;')
+        sample = self.original.replace(original, row)
+        self.source.write_bytes(sample)
+        self.approve()
+        received = []
+
+        def respond(payload, *_args, **_kwargs):
+            prompt = json.loads(payload['contents'])
+            received.extend(target['text'] for target in prompt['targets'])
+            self.assertNotIn('Counter status', payload['contents'])
+            return self.respond(payload, *_args, **_kwargs)
+
+        with mock.patch.object(self.model, 'side_effect', respond):
+            _, started = self.cli('sync-start')
+        self.assertEqual(started['status'], 'completed', started)
+        for text in ('The courier arrived.', 'The parcel is on the pier.', 'Read the log'):
+            self.assertIn(text, received)
+        run = started['result']['run_id']
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        output = self.check(run).read_bytes()
+        self.assertEqual(output.count(block), 1)
+        self.assertIn('译文 Read the log'.encode(), output)
+        self.assertTrue(self.cli('apply', run)[1]['ok'])
+        self.assertEqual(self.output.read_bytes(), output)
+        self.assertEqual(self.source.read_bytes(), sample)
+
     def test_stale_body_extraction_binding_requires_new_coverage_and_run(self):
         with mock.patch.object(SugarCubeAdapter, 'behavior_digest', return_value='previous-extraction'):
             run = self.completed()
