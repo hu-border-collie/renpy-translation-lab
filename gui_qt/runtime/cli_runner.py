@@ -35,6 +35,8 @@ class CliRunner(QObject):
     stopping = Signal()
     finished = Signal(int)
     error = Signal(str)
+    # Opt-in capability flag checked by MainWindow instead of isinstance(..., CliRunner).
+    supports_durable_status_polling: bool = True
 
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)

@@ -446,9 +446,9 @@
 ## GUI 局部异步任务与生命周期
 
 - CLI 长任务：`gui_qt/runtime/cli_runner.py` 的 `CliRunner`（QProcess，参数列表，流式 stdout/stderr，
-  可 kill）；`MainWindow._start_cli_command()`、`_on_workflow_step_finished()` 与
-  `gui_qt/command_dispatch.py` 的 `CommandDispatcher`、`gui_qt/task_state.py` 的 `TaskState`
-  协同管理任务槽、使能派生、输出缓冲与完成回调。
+  可 kill，声明 `supports_durable_status_polling = True` 能力标记）；`MainWindow._start_cli_command()`、
+  `_on_workflow_step_finished()` 与 `gui_qt/command_dispatch.py` 的 `CommandDispatcher`、`gui_qt/task_state.py`
+  的 `TaskState` 协同管理任务槽、使能派生、输出缓冲与完成回调，直接读取描述符与不可变类默认值而无测试形态反射分支。
 - QThread worker：`litellm_worker.*`、`font_worker.FontInstallWorker`、
   `games_registry_worker.RegistryRefreshWorker` / `RegistryIngestWorker`、
   `sdk_install_worker.SdkInstallWorker`。
