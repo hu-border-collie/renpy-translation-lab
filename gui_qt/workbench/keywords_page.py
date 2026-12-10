@@ -1,6 +1,8 @@
 """Persistent keywords/terminology page for the workbench stack (#176 P3)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
@@ -13,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.icon_provider import set_fluent_button_icon
 from gui_qt.widgets.empty_state import EmptyStateWidget
 from ..user_copy import KEYWORD_CANDIDATE_COPY, TASK_PROJECT_GATE_COPY
 from ..work_modes import WorkMode, work_mode_submode_label
@@ -223,6 +226,27 @@ class KeywordsPage(QFrame):
             self.resume_btn.setEnabled(False)
             self.open_candidates_btn.setEnabled(False)
             self.merge_btn.setEnabled(False)
+
+    def set_stop_label(self, text: str) -> None:
+        """Update the label of the page-local stop button."""
+        self.stop_btn.setText(text)
+
+    def set_engine_chrome(self, *, start_label: str, mode_selector_visible: bool) -> None:
+        """Update start label and batch/sync mode-selector visibility."""
+        self.start_btn.setText(start_label)
+        self.mode_label.setVisible(mode_selector_visible)
+        self.mode_combo.setVisible(mode_selector_visible)
+
+    def apply_action_icons(self, resources_dir: Path, *, dark: bool) -> None:
+        """Apply theme-aware icons to page-local action buttons."""
+        for button, name, role in (
+            (self.start_btn, "language", "on_accent"),
+            (self.resume_btn, "player-play", "default"),
+            (self.stop_btn, "player-stop", "danger"),
+            (self.merge_btn, "file-import", "default"),
+        ):
+            if isinstance(button, QPushButton):
+                set_fluent_button_icon(button, resources_dir, name, dark=dark, role=role)
 
     def set_controls(
         self,

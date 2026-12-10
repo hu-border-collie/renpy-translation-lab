@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.icon_provider import set_fluent_button_icon
 from gui_qt.reports.progress_display import (
     ProgressIdentity,
     ProgressStage,
@@ -389,6 +390,19 @@ class SyncTranslationPage(QFrame):
 
     def set_start_label(self, text: str) -> None:
         self.start_btn.setText(text)
+
+    def set_stop_label(self, text: str) -> None:
+        """Update the label of the page-local stop button."""
+        self.stop_btn.setText(text)
+
+    def apply_action_icons(self, resources_dir: Path, *, dark: bool) -> None:
+        """Apply theme-aware icons to page-local action buttons."""
+        for button, name, role in (
+            (self.start_btn, "language", "on_accent"),
+            (self.stop_btn, "player-stop", "danger"),
+        ):
+            if isinstance(button, QPushButton):
+                set_fluent_button_icon(button, resources_dir, name, dark=dark, role=role)
 
     def set_resume_enabled(self, enabled: bool) -> None:
         """Host-owned gate (project readiness / environment check) for resume."""

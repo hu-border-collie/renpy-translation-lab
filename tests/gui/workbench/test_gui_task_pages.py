@@ -176,7 +176,7 @@ class GuiTaskPageTests(unittest.TestCase):
         self.assertTrue(self.window.workbench_status_card.isHidden())
         self.assertTrue(hasattr(page, "status_section"))
         self.assertFalse(hasattr(self.window, "workbench_log_drawer"))
-        self.assertTrue(self.window.context_library_panel.isHidden())
+        self.assertTrue(self.window.context_library_page.isHidden())
         self.assertGreaterEqual(
             page.preferred_height(320),
             page.preferred_height(900),
@@ -1211,7 +1211,7 @@ class GuiTaskPageTests(unittest.TestCase):
             WorkMode.BOOTSTRAP_RAG,
             refresh_manifest_writeback=False,
         )
-        self.assertFalse(self.window.context_library_panel.isHidden())
+        self.assertFalse(self.window.context_library_page.isHidden())
         self.assertIs(
             self.window.workbench_stack.currentWidget(),
             self.window.context_library_page,
@@ -1230,9 +1230,10 @@ class GuiTaskPageTests(unittest.TestCase):
         self.assertEqual(page.rag_status_row.title_label.text(), "记忆库")
         self.assertEqual(page.source_index_status_row.title_label.text(), "原文索引")
         self.assertEqual(page.project_analysis_status_row.title_label.text(), "项目分析")
-        self.assertIn("项目", self.window.context_rag_status_label.text())
-        self.assertIn("项目", self.window.context_source_index_status_label.text())
-        self.assertIn("项目", self.window.context_project_analysis_status_label.text())
+        texts = page.status_summary_texts()
+        self.assertIn("项目", texts["rag"])
+        self.assertIn("项目", texts["source_index"])
+        self.assertIn("项目", texts["project_analysis"])
         self.assertIs(
             page.bootstrap_rag_btn.parentWidget(),
             page.rag_status_row,
@@ -1740,32 +1741,33 @@ class GuiTaskPageTests(unittest.TestCase):
             "gui_qt.app.collect_context_library_status",
             return_value=collected,
         ):
+            page = self.window.context_library_page
             self.window._refresh_context_library_panel()
-            self.assertTrue(self.window.context_bootstrap_rag_btn.isEnabled())
-            self.assertFalse(self.window.context_library_page.stop_btn.isHidden())
-            self.assertFalse(self.window.context_library_page.stop_btn.isEnabled())
+            self.assertTrue(page.bootstrap_rag_btn.isEnabled())
+            self.assertFalse(page.stop_btn.isHidden())
+            self.assertFalse(page.stop_btn.isEnabled())
             self.window._set_task_running(True)
-            self.assertFalse(self.window.context_bootstrap_rag_btn.isEnabled())
-            self.assertFalse(self.window.context_bootstrap_source_index_btn.isEnabled())
-            self.assertFalse(self.window.context_library_page.stop_btn.isHidden())
-            self.assertTrue(self.window.context_library_page.stop_btn.isEnabled())
+            self.assertFalse(page.bootstrap_rag_btn.isEnabled())
+            self.assertFalse(page.bootstrap_source_index_btn.isEnabled())
+            self.assertFalse(page.stop_btn.isHidden())
+            self.assertTrue(page.stop_btn.isEnabled())
             self.assertEqual(
-                self.window.context_library_page.stop_btn.objectName(),
+                page.stop_btn.objectName(),
                 "context_library_stop_btn",
             )
-            self.window.context_library_page.set_task_running(
+            page.set_task_running(
                 True, "bootstrap_rag"
             )
             self.assertEqual(
-                self.window.context_library_page.stop_btn.text(),
+                page.stop_btn.text(),
                 "停止预建",
             )
             # Overlapping start must no-op while a task is already running.
             self.assertFalse(self.window._start_bootstrap_task("source_index"))
             self.window._set_task_running(False)
-            self.assertTrue(self.window.context_bootstrap_rag_btn.isEnabled())
-            self.assertFalse(self.window.context_library_page.stop_btn.isHidden())
-            self.assertFalse(self.window.context_library_page.stop_btn.isEnabled())
+            self.assertTrue(page.bootstrap_rag_btn.isEnabled())
+            self.assertFalse(page.stop_btn.isHidden())
+            self.assertFalse(page.stop_btn.isEnabled())
 
     def test_context_invalid_engine_completes_and_refreshes_after_correction(self) -> None:
         from foundation.project_context_settings import save_project_context_settings

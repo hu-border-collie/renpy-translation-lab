@@ -1,6 +1,9 @@
 """Persistent revision page for the workbench stack (#176 P4)."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
@@ -15,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.icon_provider import set_fluent_button_icon
 from gui_qt.widgets.empty_state import EmptyStateWidget
 from gui_qt.reports.revision_corpus_report import RevisionCorpusExportResult
 from gui_qt.reports.revision_guidance import revision_guidance
@@ -473,6 +477,25 @@ class RevisionPage(QFrame):
             self.import_proposals_btn.setEnabled(False)
             self.open_review_btn.setEnabled(False)
             self.select_proposals_btn.setEnabled(False)
+
+    def set_stop_label(self, text: str) -> None:
+        """Update the label of the page-local stop button."""
+        self.stop_btn.setText(text)
+
+    def connect_proposal_ready(self, callback: Callable[[str, str], None]) -> None:
+        """Connect review workspace proposal completion to a host callback."""
+        self.review_workspace.proposal_ready.connect(callback)
+
+    def apply_action_icons(self, resources_dir: Path, *, dark: bool) -> None:
+        """Apply theme-aware icons to page-local action buttons."""
+        for button, name, role in (
+            (self.start_btn, "file-text", "on_accent"),
+            (self.resume_btn, "player-play", "default"),
+            (self.stop_btn, "player-stop", "danger"),
+            (self.writeback_btn, "file-import", "default"),
+        ):
+            if isinstance(button, QPushButton):
+                set_fluent_button_icon(button, resources_dir, name, dark=dark, role=role)
 
     def set_controls(
         self,

@@ -66,7 +66,13 @@ class WorkbenchNavMetaTests(unittest.TestCase):
 
     def test_page_contract_exposes_migration_boundary(self) -> None:
         self.assertIn("supported_modes", WorkbenchPage.__annotations__)
-        for method in ("set_action_callbacks", "activate", "set_task_running", "reset_project"):
+        for method in (
+            "set_action_callbacks",
+            "activate",
+            "set_task_running",
+            "reset_project",
+            "apply_action_icons",
+        ):
             self.assertTrue(hasattr(WorkbenchPage, method))
         self.assertIsNone(WorkbenchPageActions().start)
 

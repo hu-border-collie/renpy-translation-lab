@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from PySide6.QtWidgets import (
     QPushButton,
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.icon_provider import set_fluent_button_icon
 from gui_qt.widgets.empty_state import EmptyStateWidget
 from gui_qt.widgets.responsive_layout import FlowButtonBar
 from ..user_copy import TASK_PROJECT_GATE_COPY
@@ -148,6 +150,20 @@ class BatchTranslationPage(QWidget):
         self.page_stack.setCurrentWidget(
             self.content_page if self._project_ready else self.empty_state
         )
+
+    def is_showing_empty_state(self) -> bool:
+        """Return whether the environment-check empty state is currently active."""
+        return self.page_stack.currentWidget() is self.empty_state
+
+    def apply_action_icons(self, resources_dir: Path, *, dark: bool) -> None:
+        """Apply theme-aware icons to page-local action buttons."""
+        for button, name, role in (
+            (self.buttons.get("start"), "language", "on_accent"),
+            (self.buttons.get("resume"), "player-play", "default"),
+            (self.buttons.get("stop"), "player-stop", "danger"),
+        ):
+            if isinstance(button, QPushButton):
+                set_fluent_button_icon(button, resources_dir, name, dark=dark, role=role)
 
     def _trigger_open_doctor(self) -> None:
         if self._actions.action is not None:

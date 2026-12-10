@@ -119,7 +119,10 @@
   活动 `CommandKind` 与各任务/设置/写回提示动作的显式使能态，替代从控件
   `.isEnabled()` 反推状态，并在 `_switch_game_root()` 时重置项目级动作状态。
 - `gui_qt/workbench/`：真实工作台页面及页面 contract 的参考实现
-  （`gui_qt/workbench/page_contract.py` / `gui_qt/workbench/coordinator.py`）。
+  （`gui_qt/workbench/page_contract.py` / `gui_qt/workbench/coordinator.py`）；
+  页面向宿主暴露语义化方法（如 `apply_action_icons`、`set_stop_label`、
+  `set_engine_chrome`、`is_showing_empty_state`、`connect_proposal_ready`、
+  `status_summary_texts`），`MainWindow` 不再持有页面内部控件别名或直接操作其子控件。
 - `gui_qt/workflows/*_workflow.py`：GUI 动作到 CLI/服务调用的包装。
 - `gui_qt/diagnostics_context.py`：CLI 命令参考与诊断入口。
 - `gui_qt/user_copy.py`：共享用户文案；新增产品能力须同步。

@@ -1645,6 +1645,14 @@ class LiteLLMSettingsPage(QObject):
         self._refresh_litellm_catalog_status()
         self._on_sync_backend_changed(-1)
 
+    def invalidate_saved_key_status(self, provider: str) -> None:
+        """Drop any cached credential-status summary for *provider*."""
+        self._litellm_saved_key_status.pop(provider, None)
+
+    def refresh_version_label(self) -> None:
+        """Refresh the LiteLLM version status label from environment/cache."""
+        self._refresh_litellm_version_label()
+
     def _refresh_litellm_version_label(self) -> None:
         label = getattr(self, "litellm_version_label", None)
         if label is None:

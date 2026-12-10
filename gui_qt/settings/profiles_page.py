@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from PySide6.QtCore import QObject, Qt
@@ -253,6 +253,10 @@ class ProfilesSettingsPage(QObject):
         self.section_tabs.setCurrentIndex(0)
         self.widget.verticalScrollBar().setValue(0)
         self.default_profile_combo.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def connect_section_changed(self, callback: Callable[[int], None]) -> None:
+        """Connect profile section tab changes to a host callback."""
+        self.section_tabs.currentChanged.connect(callback)
 
     def set_task_running(self, running: bool) -> None:
         self._task_running = bool(running)

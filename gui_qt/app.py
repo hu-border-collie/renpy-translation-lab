@@ -2183,7 +2183,7 @@ class MainWindow(QMainWindow):
     def _batch_status_surface_needed(self) -> bool:
         """Show the shared batch card only for active or persisted task state."""
         page = getattr(self, "batch_translation_page", None)
-        if page is not None and page.page_stack.currentWidget() is page.empty_state:
+        if page is not None and page.is_showing_empty_state():
             return False
         if self._task_state().running:
             return True
@@ -2537,13 +2537,6 @@ class MainWindow(QMainWindow):
                     )
                 )
                 self.context_library_page = page
-                self.context_library_panel = page
-                self.context_rag_status_label = page.rag_status_label
-                self.context_source_index_status_label = page.source_index_status_label
-                self.context_project_analysis_status_label = page.project_analysis_status_label
-                self.context_bootstrap_rag_btn = page.bootstrap_rag_btn
-                self.context_bootstrap_source_index_btn = page.bootstrap_source_index_btn
-                self.context_open_settings_btn = page.open_settings_btn
             elif nav_item == WorkbenchNavItem.KEYWORDS:
                 page = KeywordsPage()
                 page.set_action_callbacks(
@@ -2571,9 +2564,7 @@ class MainWindow(QMainWindow):
                     )
                 )
                 self.revision_page = page
-                page.review_workspace.proposal_ready.connect(
-                    self._import_review_workspace_proposals
-                )
+                page.connect_proposal_ready(self._import_review_workspace_proposals)
             else:
                 page = QWidget()
                 page.setObjectName(f"workbench_page_{nav_item.value}")
@@ -2651,7 +2642,6 @@ class MainWindow(QMainWindow):
 
         # Task actions only (project prep is on the global project bar).
         self.action_panel = ResponsiveActionPanel(compact_width=640)
-        self.translate_group_label = self.action_panel.translate_label
         self.translate_btn = self.action_panel.add_translate_button(QPushButton("开始翻译"))
         self.translate_btn.setObjectName("translate_btn")
         self.translate_btn.clicked.connect(self._on_start_translation)
@@ -4439,7 +4429,7 @@ class MainWindow(QMainWindow):
             return existing
         page = ProfilesSettingsPage(self)
         self.__dict__["_profiles_settings_page"] = page
-        page.section_tabs.currentChanged.connect(self._on_profiles_section_tab_changed)
+        page.connect_section_changed(self._on_profiles_section_tab_changed)
         bodies = getattr(self, "_settings_page_bodies", None)
         if isinstance(bodies, dict):
             bodies["settings_profiles"] = page.body
@@ -4848,7 +4838,7 @@ class MainWindow(QMainWindow):
     def _refresh_litellm_version_label(self):
         page = self._litellm_page()
         if page is not None:
-            page._refresh_litellm_version_label()
+            page.refresh_version_label()
 
     def _start_litellm_module_warmup(self, *args, **kwargs):
         return self._delegate_litellm_page("_start_litellm_module_warmup", *args, **kwargs)
@@ -6164,59 +6154,6 @@ class MainWindow(QMainWindow):
             (getattr(self, "save_config_btn", None), "device-floppy", "on_accent"),
         ]
 
-        batch_page = getattr(self, "batch_translation_page", None)
-        if batch_page is not None:
-            specs.extend(
-                (
-                    (batch_page.buttons.get("start"), "language", "on_accent"),
-                    (batch_page.buttons.get("resume"), "player-play", "default"),
-                    (batch_page.buttons.get("stop"), "player-stop", "danger"),
-                )
-            )
-
-        sync_page = getattr(self, "sync_translation_page", None)
-        if sync_page is not None:
-            specs.extend(
-                (
-                    (sync_page.start_btn, "language", "on_accent"),
-                    (sync_page.stop_btn, "player-stop", "danger"),
-                )
-            )
-
-        keywords_page = getattr(self, "keywords_page", None)
-        if keywords_page is not None:
-            specs.extend(
-                (
-                    (keywords_page.start_btn, "language", "on_accent"),
-                    (keywords_page.resume_btn, "player-play", "default"),
-                    (keywords_page.stop_btn, "player-stop", "danger"),
-                    (keywords_page.merge_btn, "file-import", "default"),
-                )
-            )
-
-        revision_page = getattr(self, "revision_page", None)
-        if revision_page is not None:
-            specs.extend(
-                (
-                    (revision_page.start_btn, "file-text", "on_accent"),
-                    (revision_page.resume_btn, "player-play", "default"),
-                    (revision_page.stop_btn, "player-stop", "danger"),
-                    (revision_page.writeback_btn, "file-import", "default"),
-                )
-            )
-
-        context_page = getattr(self, "context_library_page", None)
-        if context_page is not None:
-            specs.extend(
-                (
-                    (context_page.bootstrap_rag_btn, "folder-cog", "default"),
-                    (context_page.bootstrap_source_index_btn, "folder-cog", "default"),
-                    (context_page.project_analysis_generate_btn, "file-text", "on_accent"),
-                    (context_page.open_settings_btn, "folder-cog", "default"),
-                    (context_page.stop_btn, "player-stop", "danger"),
-                )
-            )
-
         for button, name, role in specs:
             if isinstance(button, QPushButton):
                 set_fluent_button_icon(
@@ -6226,6 +6163,17 @@ class MainWindow(QMainWindow):
                     dark=dark,
                     role=role,
                 )
+
+        for page_attr in (
+            "batch_translation_page",
+            "sync_translation_page",
+            "keywords_page",
+            "revision_page",
+            "context_library_page",
+        ):
+            page = getattr(self, page_attr, None)
+            if page is not None:
+                page.apply_action_icons(resources_dir, dark=dark)
 
         nav = getattr(self, "shell_nav", None)
         if nav is not None:
@@ -8547,7 +8495,7 @@ class MainWindow(QMainWindow):
             return False
         page = self._litellm_page()
         if page is not None:
-            page._litellm_saved_key_status.pop(provider, None)
+            page.invalidate_saved_key_status(provider)
         self._refresh_litellm_credential_status()
         self._refresh_litellm_keys_page_status()
         self._refresh_litellm_catalog_status()
@@ -9387,14 +9335,12 @@ class MainWindow(QMainWindow):
         # and running lock, and the loaded candidate context stays visible.
         open_ready, open_message = self._keyword_candidate_open_state(running=running)
         sugarcube = self._active_project_engine() == 'sugarcube'
-        page.start_btn.setText(KEYWORD_CANDIDATE_COPY['sugarcube_start'] if sugarcube else '提取关键词')
-        page.mode_label.setVisible(not sugarcube)
-        page.mode_combo.setVisible(not sugarcube)
+        page.set_engine_chrome(
+            start_label=KEYWORD_CANDIDATE_COPY["sugarcube_start"] if sugarcube else "提取关键词",
+            mode_selector_visible=not sugarcube,
+        )
         page.set_task_running(running)
-        if hasattr(page, "stop_btn"):
-            page.stop_btn.setText(
-                self._task_stop_button_label() if running else "停止"
-            )
+        page.set_stop_label(self._task_stop_button_label() if running else "停止")
         page.set_candidate_context(self._keyword_candidate_info_text())
         task_state = self._task_state()
         page.set_controls(
@@ -9965,10 +9911,7 @@ class MainWindow(QMainWindow):
         else:
             result_message = "生成预览后，可在此确认订正结果并安全写回。"
         page.set_task_running(running)
-        if hasattr(page, "stop_btn"):
-            page.stop_btn.setText(
-                self._task_stop_button_label() if running else "停止"
-            )
+        page.set_stop_label(self._task_stop_button_label() if running else "停止")
         task_state = self._task_state()
         page.set_controls(
             start_enabled=task_state.can_start,
@@ -10014,10 +9957,7 @@ class MainWindow(QMainWindow):
         if running is None:
             running = self._task_page_running_chrome()
         sync_page.set_task_running(running)
-        if hasattr(sync_page, "stop_btn"):
-            sync_page.stop_btn.setText(
-                self._task_stop_button_label() if running else "停止"
-            )
+        sync_page.set_stop_label(self._task_stop_button_label() if running else "停止")
         sync_page.set_start_enabled(self._task_state().can_start)
 
     def _on_open_translation_model_settings(self) -> None:
@@ -10238,7 +10178,7 @@ class MainWindow(QMainWindow):
         }:
             self._refresh_translation_target_choices()
         self._sync_task_selectors_from_work_mode()
-        self.translate_group_label.setText(spec.task_group_label)
+        self.action_panel.set_translate_label(spec.task_group_label)
         self._update_translate_button_label()
         if spec.resume_button_label:
             self.resume_btn.setText(spec.resume_button_label)
