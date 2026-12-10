@@ -4,6 +4,7 @@ from contextlib import ExitStack, chdir, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import datetime, timedelta
 from hashlib import sha256
+from html import escape
 from io import StringIO
 import json
 import os
@@ -1485,6 +1486,47 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertIn('译文 Read the log'.encode(), output)
         self.assertTrue(self.cli('apply', run)[1]['ok'])
         self.assertEqual(self.output.read_bytes(), output)
+        self.assertEqual(self.source.read_bytes(), sample)
+
+    def test_switch_branches_survive_checked_sync_export(self):
+        markup = (
+            '<<switch $weather>>Ignored prelude.\n'
+            '<<case "rain" "storm">>The pier is wet.\n'
+            '<<link "Read the log" "Trip Record">><<set $route to 1>><</link>>\n'
+            '<<default>>The harbor is quiet.\n<</switch>>'
+        )
+        sample = self.original.replace(b'The ferry is ready to leave.', escape(markup).encode())
+        self.source.write_bytes(sample)
+        self.approve()
+        translations = {'The pier is wet.': '码头湿透了。', 'Read the log': '打开日志',
+                        'The harbor is quiet.': '港口很安静。'}
+        seen = []
+
+        def respond(payload, *_args, **_kwargs):
+            prompt = json.loads(payload['contents'])
+            seen.extend(row['text'] for row in prompt['targets'] if row['text'] in translations)
+            self.assertNotIn('Ignored prelude.', payload['contents'])
+            return {'parsed': {'translations': [
+                {'id': row['occurrence_id'], 'translation': translations.get(row['text'], row['text'])}
+                for row in prompt['targets']
+            ]}}
+
+        with mock.patch.object(self.model, 'side_effect', respond):
+            _, started = self.cli('sync-start')
+        self.assertEqual(started['status'], 'completed', started)
+        self.assertCountEqual(seen, translations.keys())
+        run = started['result']['run_id']
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        expected = sample
+        for before, after in translations.items():
+            expected = expected.replace(before.encode(), after.encode())
+        self.assertEqual(self.check(run).read_bytes(), expected)
+        self.source.write_bytes(sample.replace(b'$weather', b'$changed'))
+        self.assertFalse(self.cli('apply', run, '--force')[1]['ok'])
+        self.assertFalse(self.output.exists())
+        self.source.write_bytes(sample)
+        self.assertTrue(self.cli('apply', run)[1]['ok'])
+        self.assertEqual(self.output.read_bytes(), expected)
         self.assertEqual(self.source.read_bytes(), sample)
 
     def test_stale_body_extraction_binding_requires_new_coverage_and_run(self):

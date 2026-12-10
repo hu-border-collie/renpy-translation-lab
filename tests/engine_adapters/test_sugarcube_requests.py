@@ -1,4 +1,5 @@
-from html import unescape
+from dataclasses import replace
+from html import escape, unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
@@ -11,6 +12,7 @@ from engine_adapters import (
     ValidatedTranslation,
 )
 from engine_adapters.coverage import stable_json_dumps
+from engine_adapters.sugarcube_markup import read_story, scan_passage
 from engine_adapters.sugarcube_requests import (
     SugarCubeRequestBudget,
     build_sugarcube_request_preview,
@@ -299,6 +301,92 @@ class SugarCubeRequestTests(unittest.TestCase):
         plan = self.build()
         self.assertEqual([req.passage_id for req in plan.requests], ["2"])
         self.assertIn(("sugarcube.markup.replace_target_unresolved", "1", 0), plan.diagnostics)
+
+    def test_switch_arms_keep_visible_targets_and_distinct_scene_context(self):
+        markup = (
+            'A storm is approaching.\n'
+            '<<switch $weather>>Ignored prelude.\n'
+            '<<case "rain" "storm">>The pier is wet.\n'
+            '<<if $lantern>>Light the beacon.<</if>>\n'
+            '<<link "Read the log" "Trip Record">><<set $route to 1>><</link>>\n'
+            '<<case "sun">>The pier is dry.\n'
+            '<<default>>The harbor is quiet.\n'
+            '<<switch $alarm>><<default>>The bell is ready.<</switch>>\n'
+            '<<link "Return to the ferry" "Canal Crossing">><</link>>\n'
+            '<</switch>>The crossing is ahead.'
+        )
+        self.inputs('short_event.html', lambda html: html.replace('The ferry is ready to leave.', escape(markup)))
+        plan = self.build()
+        by_text = {row.text: (request, row) for request in plan.requests for row in self.targets(request)}
+        first_scene, wet = by_text['The pier is wet.']
+        default_scene, quiet = by_text['The harbor is quiet.']
+        dry = by_text['The pier is dry.'][1]
+        self.assert_target_partition(plan)
+        self.assertNotIn('Ignored prelude.', by_text)
+        first, second, fallback = wet.branches[0], dry.branches[0], quiet.branches[0]
+        self.assertEqual((first.group, second.group), (fallback.group, fallback.group))
+        self.assertEqual([(arm.kind, arm.arm) for arm in (first, second, fallback)],
+                         [('case', 0), ('case', 1), ('default', 2)])
+        self.assertEqual(first.condition, 'switch ($weather) case "rain" "storm"')
+        self.assertEqual(fallback.earlier_conditions, (first.condition, second.condition))
+        self.assertEqual([arm.kind for arm in by_text['Light the beacon.'][1].branches], ['case', 'if'])
+        outer, inner = by_text['The bell is ready.'][1].branches
+        self.assertEqual(outer, fallback)
+        self.assertNotEqual(inner.group, outer.group)
+        self.assertEqual(inner.condition, 'switch ($alarm) default')
+        self.assertEqual(by_text['Read the log'][1].branches, wet.branches)
+        self.assertEqual(by_text['The crossing is ahead.'][1].branches, ())
+        self.assertIsNot(first_scene, default_scene)
+        self.assertNotIn(quiet.occurrence_id, {row.occurrence_id for row in first_scene.texts})
+        self.assertNotIn(wet.occurrence_id, {row.occurrence_id for row in default_scene.texts})
+        occurrence, = self.adapter.extract_occurrences(self.project, self.inventory, [wet.occurrence_id])
+        validation = self.adapter.validate_translation(occurrence, wet.text)
+        preview = self.adapter.render_html(self.project, [ValidatedTranslation(occurrence, wet.text, validation)],
+                                          self.adapter.read_live_documents(self.project))
+        self.assertEqual(preview, self.original.encode())
+
+    def test_switch_arms_route_literal_assignments_on_shared_link(self):
+        markup = (
+            '<<link "Read the report">><<switch $weather>>'
+            '<<case "rain">><<set $points to 1>><<include "Trip Record">>'
+            '<<default>><<set $points to 2>><<include "Trip Record">><</switch>><</link>>'
+        )
+        self.inputs('short_event.html', lambda html: html.replace('The ferry is ready to leave.', escape(markup)))
+        plan = self.build()
+        refs = {ref.branches[-1].kind: ref for request in plan.requests for ref in request.references
+                if ref.kind == 'include' and ref.branches and ref.branches[-1].kind in {'case', 'default'}}
+        self.assertEqual({kind: ref.assignments for kind, ref in refs.items()},
+                         {'case': (('$points', '1'),), 'default': (('$points', '2'),)})
+
+    def test_switch_rejects_invalid_arms_and_crossed_macro_boundaries(self):
+        self.inputs('short_event.html')
+        story = read_story(self.original)
+        names = {passage.attributes['name'] for passage in story.passages}
+        for markup in (
+            '<<case 1>>Stray case.',
+            '<<switch $mode>><</switch>>',
+            '<<switch $mode>><<case>>No values.<</switch>>',
+            '<<switch $mode>><<default 2>>Bad args.<</switch>>',
+            '<<switch $mode>><<default>>Fallback.<<case 2>>Too late.<</switch>>',
+            '<<switch $mode>><<case 1>><<nobr>><<default>>Crossed arm.<</nobr>><</switch>>',
+            '<<if $signal>><<switch $mode>><<case 1>><<else>>Crossed if arm.<</switch>><</if>>',
+            '<<switch $mode>><<case 1>>Missing close.',
+            '<<switch $mode>><<case 1>><!-- <<case 2>> -->Hidden boundary.<</switch>>',
+        ):
+            with self.subTest(markup=markup):
+                raw = escape('Before. ' + markup + ' After.')
+                region, = scan_passage(replace(story.passages[0], raw=raw), names).regions
+                self.assertEqual((region.kind, region.start, region.end), ('unsupported', 0, len(raw)))
+
+    def test_switch_inside_opaque_replace_stays_outside_extraction(self):
+        markup = ('Before. <<replace "#badge">><<switch $mode>><<case 1>>Internal text.'
+                  '<<default>>Internal fallback.<</switch>><</replace>> After.')
+        self.inputs('short_event.html', lambda html: html.replace('The ferry is ready to leave.', escape(markup)))
+        plan = self.build()
+        targets = {row.text for request in plan.requests for row in self.targets(request)}
+        self.assertTrue({'Before.', 'After.'} <= targets)
+        self.assertNotIn('Internal text.', targets)
+        self.assertNotIn('Internal fallback.', targets)
 
     def test_adjacent_template_and_variable_are_both_required(self):
         self.inputs(
