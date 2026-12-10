@@ -3993,7 +3993,7 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         from gui_qt.work_modes import WorkMode
 
         self.window._work_mode = WorkMode.BATCH_TRANSLATION
-        self.window._mode_sessions = {}
+        self.window._task_controllers().clear_all_sessions()
         self.window._workflow = None
         self.window._writeback_manifest_path = ""
         self.window._keyword_merge_candidates_path = ""

@@ -112,6 +112,9 @@
 - `gui_qt/app.py`：应用壳、导航、Settings 总协调和遗留 glue。
 - `gui_qt/command_dispatch.py`：`CommandKind` / `CommandDispatcher` / `CommandOutputBuffer`，
   统一 `MainWindow` 的 CLI 命令分发、进度刷新、错误路由与输出缓冲。
+- `gui_qt/task_controllers.py`：`TaskControllerRegistry` 与 5 个按工作模式划分的
+  `TaskController`（Batch / Sync / Keyword / Revision / Bootstrap），各自持有会话、
+  缓冲与项目级运行态，`MainWindow._switch_game_root()` 通过 `reset_all_projects()` 统一重置。
 - `gui_qt/workbench/`：真实工作台页面及页面 contract 的参考实现
   （`gui_qt/workbench/page_contract.py` / `gui_qt/workbench/coordinator.py`）。
 - `gui_qt/workflows/*_workflow.py`：GUI 动作到 CLI/服务调用的包装。

@@ -468,10 +468,12 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window.workbench_status_tabs.currentIndex(), 0)
 
         self.window._activate_shell_route(keyword_route)
-        self.assertEqual(
-            self.window._mode_sessions[WorkMode.BATCH_TRANSLATION].stage_index,
-            2,
+        batch_session = self.window._task_controllers().session_for(
+            WorkMode.BATCH_TRANSLATION
         )
+        self.assertIsNotNone(batch_session)
+        assert batch_session is not None
+        self.assertEqual(batch_session.stage_index, 2)
         self.window._activate_shell_route(batch_route)
         self.assertEqual(self.window.workbench_status_tabs.currentIndex(), 2)
 
@@ -500,10 +502,12 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window._current_shell_route(), "project_prepare")
         self.assertEqual(self.window.workbench_status_tabs.currentIndex(), 0)
         self.assertEqual(self.window._shell_task_status_index, 1)
-        self.assertEqual(
-            self.window._mode_sessions[WorkMode.BATCH_TRANSLATION].stage_index,
-            1,
+        batch_session = self.window._task_controllers().session_for(
+            WorkMode.BATCH_TRANSLATION
         )
+        self.assertIsNotNone(batch_session)
+        assert batch_session is not None
+        self.assertEqual(batch_session.stage_index, 1)
         self.window._activate_shell_route(batch_route)
         self.assertEqual(self.window.workbench_status_tabs.currentIndex(), 1)
 
