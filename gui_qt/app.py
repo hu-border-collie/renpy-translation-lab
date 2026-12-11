@@ -474,6 +474,7 @@ from .user_copy import (
     SETTINGS_WORKSPACE_UNSAVED_CHANGES,
     SETTINGS_MODEL_ENTRY_COPY,
     PROJECT_ANALYSIS_COPY,
+    CONTEXT_LIBRARY_COPY,
     COVERAGE_REVIEW_COPY,
     KEYWORD_CANDIDATE_COPY,
     SUGARCUBE_MACRO_COPY,
@@ -869,7 +870,11 @@ class MainWindow(QMainWindow):
         self._qt_app = qt_app
         self._resources_dir = resources_dir or Path(__file__).resolve().parent / "resources"
         self.setWindowIcon(application_icon(self._resources_dir))
-        self._theme_preference = DEFAULT_THEME_PREFERENCE
+        self._theme_preference = (
+            read_gui_theme_from_config(bootstrap_config)
+            if isinstance(bootstrap_config, dict)
+            else DEFAULT_THEME_PREFERENCE
+        )
         self._accent_preference = (
             read_gui_accent_from_config(bootstrap_config)
             if isinstance(bootstrap_config, dict)
@@ -3269,6 +3274,16 @@ class MainWindow(QMainWindow):
         if name == 'sugarcube_macro':
             self._open_sugarcube_macro_draft()
             return
+        if name.startswith("project_analysis_"):
+            from engine_adapters.project_config import engine_supports_operation
+
+            if not engine_supports_operation(
+                self._active_project_engine(), "project-analysis-build-structure"
+            ):
+                message_box_information(
+                    self, "当前引擎暂不支持", CONTEXT_LIBRARY_COPY["engine_unsupported"]
+                )
+                return
         if name in {"project_analysis_review", "project_analysis_publish"}:
             self._show_project_analysis_review_dialog()
             return
@@ -7121,12 +7136,15 @@ class MainWindow(QMainWindow):
                 self.retry_followup_btn.setToolTip("")
             self.retry_followup_btn.setEnabled(not running and followup_ready)
 
+        from engine_adapters.project_config import engine_supports_operation
+
+        engine = self._active_project_engine()
         repair_ready = (
             repair_action_ready(manifest, manifest_path=summary.manifest_path)
             if issues_ready and manifest is not None
             else False
         )
-        if (getattr(self, '_context_library_config_snapshot', {}) or {}).get('engine') == 'rpgmaker_mv':
+        if not engine_supports_operation(engine, "repair"):
             repair_ready = False
         if hasattr(self, "repair_btn"):
             self.repair_btn.setVisible(spec.supports_translation_writeback and repair_ready)
@@ -7144,12 +7162,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "apply_btn"):
             self.apply_btn.setVisible(spec.supports_translation_writeback)
         if hasattr(self, "export_writeback_btn"):
-            config = getattr(self, '_context_library_config_snapshot', {}) or {}
-            from engine_adapters.project_config import project_engine
-            try:
-                export_supported = project_engine(config) != 'rpgmaker_mv'
-            except (ValueError, TypeError):
-                export_supported = False
+            # Batch --export-only only supports Ren'Py translation manifests.
+            export_supported = engine == "renpy"
             export_ready = (
                 spec.supports_translation_writeback
                 and export_supported
@@ -7566,8 +7580,14 @@ class MainWindow(QMainWindow):
             running = task_state.running
         if manifest_path is None:
             manifest_path, manifest = self._current_diagnostics_manifest()
+        from engine_adapters.project_config import engine_supports_operation
+
         ready, _message = translation_probe_ready(manifest_path, manifest)
-        enabled = not running and ready
+        enabled = (
+            not running
+            and ready
+            and engine_supports_operation(self._active_project_engine(), "probe")
+        )
         task_state.can_probe = enabled
         self.probe_btn.setEnabled(enabled)
 
@@ -8031,8 +8051,32 @@ class MainWindow(QMainWindow):
 
     def _active_project_engine(self) -> str:
         """Use the saved project configuration already loaded by the workbench."""
-        config = getattr(self, "_context_library_config_snapshot", {})
-        return str(config.get("engine", "renpy"))
+        config = getattr(self, "_context_library_config_snapshot", None)
+        if not isinstance(config, dict):
+            return "renpy"
+        from engine_adapters.project_config import project_engine
+
+        if "engine" in config:
+            try:
+                return project_engine(config)
+            except (ValueError, TypeError):
+                return "renpy"
+        state = getattr(self, "state", None)
+        game_root = (
+            state.get_game_root()
+            if state is not None and callable(getattr(state, "get_game_root", None))
+            else None
+        )
+        config_path = getattr(state, "config_path", None) if state is not None else None
+        probe = (
+            config
+            if "game_root" in config or not game_root
+            else {**config, "game_root": str(game_root)}
+        )
+        try:
+            return project_engine(probe, config_file=config_path)
+        except (ValueError, TypeError, OSError):
+            return "renpy"
 
     def _update_compare_variants_btn_enabled(
         self,
@@ -8078,8 +8122,14 @@ class MainWindow(QMainWindow):
             running = task_state.running
         if manifest_path is None:
             manifest_path, manifest = self._current_diagnostics_manifest()
+        from engine_adapters.project_config import engine_supports_operation
+
         ready, _message = translation_split_ready(manifest_path, manifest)
-        enabled = not running and ready
+        enabled = (
+            not running
+            and ready
+            and engine_supports_operation(self._active_project_engine(), "split")
+        )
         task_state.can_split = enabled
         self.split_btn.setEnabled(enabled)
 
@@ -9425,6 +9475,12 @@ class MainWindow(QMainWindow):
         game_root = state.get_game_root() if state is not None else None
         if game_root is None:
             return False, REVISION_CORPUS_COPY["gate_no_project"]
+        from engine_adapters.project_config import engine_supports_operation
+
+        if not engine_supports_operation(
+            self._active_project_engine(), "export-revision-corpus"
+        ):
+            return False, self._engine_work_mode_hint(WorkMode.REVISION)
         if not self._doctor_check_completed or not self._doctor_allows_translate_action():
             return False, REVISION_CORPUS_COPY["gate_doctor"]
         if self._revision_corpus_doctor_report_stale:
@@ -9701,9 +9757,14 @@ class MainWindow(QMainWindow):
             self._activate_shell_route(_SHELL_ROUTE_PROJECT_PREPARE)
             return
         if action == "open_review_workspace":
+            from engine_adapters.project_config import engine_supports_operation
+
             if (
                 self._task_running
                 or self._current_work_mode() != WorkMode.REVISION
+                or not engine_supports_operation(
+                    self._active_project_engine(), "review-index-build"
+                )
             ):
                 return
             result = self._revision_corpus_result_for_action()
@@ -12746,6 +12807,15 @@ class MainWindow(QMainWindow):
             return False
         if not self.state.get_game_root():
             message_box_information(self, "请先选择项目", "请先选择游戏的 work 目录。")
+            return False
+
+        from engine_adapters.project_config import engine_supports_operation
+
+        op = "bootstrap-rag" if kind == "rag" else "bootstrap-source-index"
+        if not engine_supports_operation(self._active_project_engine(), op):
+            message_box_information(
+                self, "当前引擎暂不支持", CONTEXT_LIBRARY_COPY["engine_unsupported"]
+            )
             return False
 
         flags = self._saved_batch_context_flags()

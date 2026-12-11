@@ -526,16 +526,29 @@ class GuiThemeRuntimeHelpersTests(unittest.TestCase):
 
         window = MainWindow(qt_app=self._app, bootstrap_config={"gui": {"theme": "light", "accent": "default"}})
         try:
+            self.assertEqual(window._theme_preference, "light")
             self.assertEqual(window._accent_preference, "default")
-            window._set_accent_preference(ACCENT_SYSTEM, persist=False)
-            self.assertEqual(window._accent_preference, ACCENT_SYSTEM)
-            self.assertEqual(
-                current_theme_tokens(window)["accent_primary"],
-                derived["accent_primary"],
-            )
+            with (
+                mock.patch("gui_qt.app.system_prefers_dark", return_value=True),
+                mock.patch("gui_qt.appearance.theme.system_prefers_dark", return_value=True),
+            ):
+                window._set_accent_preference(ACCENT_SYSTEM, persist=False)
+                self.assertEqual(window._accent_preference, ACCENT_SYSTEM)
+                self.assertEqual(
+                    current_theme_tokens(window)["accent_primary"],
+                    derived["accent_primary"],
+                )
         finally:
             gui_test_support.close_main_window(window)
             window.deleteLater()
+            self._app.processEvents()
+
+        dark_window = MainWindow(qt_app=self._app, bootstrap_config={"gui": {"theme": "dark"}})
+        try:
+            self.assertEqual(dark_window._theme_preference, "dark")
+        finally:
+            gui_test_support.close_main_window(dark_window)
+            dark_window.deleteLater()
             self._app.processEvents()
 
 

@@ -37,7 +37,7 @@ def collect_context_library_status(
     context_flags: dict[str, bool] = {}
     config_digest = ''
     try:
-        from engine_adapters.project_config import resolve_project_configuration
+        from engine_adapters.project_config import project_engine, resolve_project_configuration
         from gui_qt.reports.bootstrap_report import read_batch_context_flags
 
         try:
@@ -48,7 +48,8 @@ def collect_context_library_status(
                 config or {},
                 game_root=base_dir or None,
             )
-        if (config or {}).get('engine') == 'rpgmaker_mv':
+        engine = project_engine(config or {}, config_file=config_file)
+        if engine == 'rpgmaker_mv':
             from execution.mv_preprocessing import context_status
             config_digest = context_library_config_digest(config, context_flags=context_flags, config_file=config_file)
             preparation = context_status(config, config_file)
@@ -56,6 +57,18 @@ def collect_context_library_status(
                 {'overall_status': 'unsupported', 'mv_preparation': preparation},
                 'MV 项目分析当前未支持', context_flags=context_flags,
                 config_digest=config_digest)
+        if engine == 'sugarcube':
+            config_digest = context_library_config_digest(
+                config, context_flags=context_flags, config_file=config_file
+            )
+            return ContextLibraryStatusResult(
+                base_dir,
+                '',
+                {'overall_status': 'unsupported'},
+                CONTEXT_LIBRARY_COPY['sugarcube_analysis_unsupported'],
+                context_flags=context_flags,
+                config_digest=config_digest,
+            )
         import gemini_translate_batch as batch_mod
         from quality_review.project_analysis import (
             collect_project_analysis_status,

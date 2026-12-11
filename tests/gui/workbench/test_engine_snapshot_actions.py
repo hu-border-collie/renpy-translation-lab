@@ -138,6 +138,22 @@ class EngineSnapshotActionsTests(unittest.TestCase):
             self.assertEqual(payload["snapshots"], [])
             self.assertTrue(Path(payload["coverage_review_path"]).is_file())
 
+    def test_sugarcube_overview_reports_actual_adapter_without_scanning_renpy_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("gui_qt.workbench.engine_snapshot_actions.discover_snapshot_manifests") as discover:
+                payload = collect_engine_snapshot_overview(
+                    game_root=tmp,
+                    snapshot_root=tmp,
+                    engine="sugarcube",
+                )
+            discover.assert_not_called()
+            self.assertEqual(payload["engine"], "sugarcube")
+            self.assertEqual(payload["locator_schema_version"], 1)
+            self.assertEqual(payload["capabilities"]["declarative_writeback"], ["text_span_replace"])
+            self.assertTrue(payload["behavior_digest"])
+            self.assertFalse(payload["snapshot_export_available"])
+            self.assertEqual(payload["snapshots"], [])
+
     def test_reconcile_snapshots_formats_items_and_locators(self):
         base = SimpleNamespace(
             occurrences=(_occurrence("base:1", "old.rpy", 1),),

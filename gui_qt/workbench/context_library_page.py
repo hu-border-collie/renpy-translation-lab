@@ -305,6 +305,9 @@ class ContextLibraryPage(QFrame):
         self._source_index_enabled = source_index_enabled
         self._has_project = bool(game_root)
         self._engine = engine
+        rag_supported = engine_supports_operation(engine, "bootstrap-rag")
+        source_index_supported = engine_supports_operation(engine, "bootstrap-source-index")
+        analysis_supported = engine_supports_operation(engine, "project-analysis-build-structure")
         root_hint = game_root or ""
         project_suffix = (
             f" · 项目 {root_hint}"
@@ -314,14 +317,20 @@ class ContextLibraryPage(QFrame):
         self._project_analysis_enabled = project_analysis_enabled
         self._project_analysis_inject_enabled = project_analysis_inject_enabled
         self._project_analysis_status = dict(project_analysis_status or {})
-        self.rag_status_row.set_status(
-            f"{'已启用' if rag_enabled else '未启用'}{project_suffix}"
-            + ("" if rag_enabled else " · 请先在设置 · 上下文开启并保存")
-        )
-        self.source_index_status_row.set_status(
-            f"{'已启用' if source_index_enabled else '未启用'}{project_suffix}"
-            + ("" if source_index_enabled else " · 请先在设置 · 上下文开启并保存")
-        )
+        if not rag_supported:
+            self.rag_status_row.set_status(f"当前引擎暂不支持{project_suffix}")
+        else:
+            self.rag_status_row.set_status(
+                f"{'已启用' if rag_enabled else '未启用'}{project_suffix}"
+                + ("" if rag_enabled else " · 请先在设置 · 上下文开启并保存")
+            )
+        if not source_index_supported:
+            self.source_index_status_row.set_status(f"当前引擎暂不支持{project_suffix}")
+        else:
+            self.source_index_status_row.set_status(
+                f"{'已启用' if source_index_enabled else '未启用'}{project_suffix}"
+                + ("" if source_index_enabled else " · 请先在设置 · 上下文开启并保存")
+            )
         if project_analysis_status and 'mv_preparation' in project_analysis_status:
             from gui_qt.user_copy import mv_context_status_label, MV_PREPARATION_COPY
             preparation = project_analysis_status['mv_preparation']
@@ -331,6 +340,8 @@ class ContextLibraryPage(QFrame):
             self.source_index_status_row.set_status(scope + ' · ' + mv_context_status_label(preparation.get('source_index')))
         if project_analysis_label:
             analysis_text = project_analysis_label
+        elif not analysis_supported:
+            analysis_text = "当前引擎暂不支持"
         elif project_analysis_status is not None:
             from quality_review.project_analysis import format_status_label
 
@@ -338,16 +349,17 @@ class ContextLibraryPage(QFrame):
         else:
             analysis_text = "未检测"
         overall = ""
-        if not project_analysis_enabled:
-            analysis_text += " · 功能未启用"
-        elif project_analysis_inject_enabled and bool(
-            (project_analysis_status or {}).get("injectable")
-        ):
-            analysis_text += " · 当前会用于翻译"
-        elif project_analysis_inject_enabled:
-            analysis_text += " · 尚不可用于翻译"
-        else:
-            analysis_text += " · 用于翻译：关闭"
+        if analysis_supported:
+            if not project_analysis_enabled:
+                analysis_text += " · 功能未启用"
+            elif project_analysis_inject_enabled and bool(
+                (project_analysis_status or {}).get("injectable")
+            ):
+                analysis_text += " · 当前会用于翻译"
+            elif project_analysis_inject_enabled:
+                analysis_text += " · 尚不可用于翻译"
+            else:
+                analysis_text += " · 用于翻译：关闭"
         self.project_analysis_status_row.set_status(
             f"{analysis_text}{project_suffix}"
         )
@@ -478,9 +490,28 @@ class ContextLibraryPage(QFrame):
         )
 
     def _refresh_action_states(self) -> None:
-        self.bootstrap_rag_btn.setEnabled(not self._running and self._rag_enabled)
+        rag_supported = engine_supports_operation(self._engine, "bootstrap-rag")
+        source_index_supported = engine_supports_operation(
+            self._engine, "bootstrap-source-index"
+        )
+        analysis_supported = engine_supports_operation(
+            self._engine, "project-analysis-build-structure"
+        )
+        self.bootstrap_rag_btn.setEnabled(
+            not self._running and self._rag_enabled and rag_supported
+        )
+        self.bootstrap_rag_btn.setToolTip(
+            "立即预建历史译文记忆库，避免提交翻译时再耗时初始化。"
+            if rag_supported
+            else CONTEXT_LIBRARY_COPY["engine_unsupported"]
+        )
         self.bootstrap_source_index_btn.setEnabled(
-            not self._running and self._source_index_enabled
+            not self._running and self._source_index_enabled and source_index_supported
+        )
+        self.bootstrap_source_index_btn.setToolTip(
+            "立即预建原文索引库，提升上下文检索速度。"
+            if source_index_supported
+            else CONTEXT_LIBRARY_COPY["engine_unsupported"]
         )
         status = self._project_analysis_status
         overall = str(status.get("overall_status") or "missing")
@@ -504,6 +535,7 @@ class ContextLibraryPage(QFrame):
             not self._running
             and self._has_project
             and self._project_analysis_enabled
+            and analysis_supported
         )
 
         if overall == "missing":
@@ -532,11 +564,13 @@ class ContextLibraryPage(QFrame):
             primary_tip = "基于现有结构生成或更新项目摘要；生成后仍需审查并启用。"
 
         self.project_analysis_generate_btn.setText(primary_text)
-        self.project_analysis_generate_btn.setToolTip(
-            primary_tip
-            if can_manage
-            else "请先选择项目，并在设置 · 上下文启用项目剧情分析后保存。"
-        )
+        if not analysis_supported:
+            generate_tip = CONTEXT_LIBRARY_COPY["engine_unsupported"]
+        elif can_manage:
+            generate_tip = primary_tip
+        else:
+            generate_tip = "请先选择项目，并在设置 · 上下文启用项目剧情分析后保存。"
+        self.project_analysis_generate_btn.setToolTip(generate_tip)
         self.project_analysis_generate_btn.setEnabled(can_manage)
         self.project_analysis_review_btn.setText(PROJECT_ANALYSIS_COPY["review"])
         self.project_analysis_review_btn.setEnabled(
