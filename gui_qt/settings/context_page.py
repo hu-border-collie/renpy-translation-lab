@@ -17,13 +17,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from engine_adapters.project_config import SUPPORTED_ENGINES, engine_supports_operation
 from gui_qt.settings.settings_schema import (
     PROJECT_ANALYSIS_CONTEXT_SETTING_KEYS,
     SettingField,
     context_primary_setting_fields,
     validate_value,
 )
-from ..user_copy import CONTEXT_DEFAULTS_COPY
+from gui_qt.widgets.info_bar import InfoBar
+from ..user_copy import CONTEXT_DEFAULTS_COPY, CONTEXT_SETTINGS_ENGINE_COPY
 from .field_widgets import (
     apply_setting_value_to_widget,
     create_basic_setting_widget,
@@ -82,10 +84,13 @@ class ContextSettingsPage(QObject):
         self._on_open_analysis_advanced = on_open_analysis_advanced
         self._loading = False
         self._task_running = False
+        self._engine = "renpy"
         self._baseline: dict[str, object] = {}
         self.field_widgets: dict[str, QWidget] = {}
         self.error_labels: dict[str, QLabel] = {}
+        self._default_tooltips: dict[str, str] = {}
         self.widget, self.body = self._build_widgets()
+        self._refresh_engine_availability()
         self._baseline = dict(self.collect())
 
     def set_action_callbacks(self, actions: SettingsPageActions) -> None:
@@ -129,6 +134,7 @@ class ContextSettingsPage(QObject):
                 )
             if not restore:
                 self._baseline = dict(self.collect())
+            self._refresh_engine_availability()
         finally:
             self._loading = previous
 
@@ -174,13 +180,76 @@ class ContextSettingsPage(QObject):
             return True
         return False
 
+    def set_engine(self, engine: str) -> None:
+        """Update context control availability and notice banner for *engine*."""
+        normalized = str(engine or "").strip()
+        self._engine = normalized if normalized in SUPPORTED_ENGINES else "renpy"
+        self._refresh_engine_availability()
+
+    def _key_supported_by_engine(self, key: str) -> bool:
+        if key in {"rag_enabled", "bootstrap_on_build", "sync_rag_enabled"}:
+            return engine_supports_operation(self._engine, "bootstrap-rag")
+        if key in {"source_index_enabled", "sync_source_index_enabled"}:
+            return engine_supports_operation(self._engine, "bootstrap-source-index")
+        if key == "context_storage_location":
+            return engine_supports_operation(
+                self._engine, "bootstrap-rag"
+            ) or engine_supports_operation(self._engine, "bootstrap-source-index")
+        if key in {"sync_story_memory_enabled", "batch_story_memory_enabled"}:
+            return self._engine == "renpy"
+        if key == "sync_project_analysis_inject_enabled" or key in PROJECT_ANALYSIS_CONTEXT_SETTING_KEYS:
+            return engine_supports_operation(
+                self._engine, "project-analysis-build-structure"
+            )
+        return True
+
+    def _iter_managed_widgets(self) -> list[tuple[str, QWidget]]:
+        items: list[tuple[str, QWidget]] = [
+            (key, getattr(self, attr)) for key, attr in _CHECKBOX_KEYS
+        ]
+        items.append(("context_storage_location", self.context_storage_game_cb))
+        items.extend(self.field_widgets.items())
+        return items
+
+    def _refresh_engine_availability(self) -> None:
+        idle = not self._task_running
+        has_enabled_unsupported = False
+        for key, widget in self._iter_managed_widgets():
+            if key not in self._default_tooltips:
+                self._default_tooltips[key] = widget.toolTip()
+            if self._key_supported_by_engine(key):
+                widget.setEnabled(idle)
+                widget.setToolTip(self._default_tooltips[key])
+            elif isinstance(widget, QCheckBox) and widget.isChecked():
+                # Keep already-enabled unsupported switches clickable so users
+                # can uncheck and save them to clear configuration warnings.
+                widget.setEnabled(idle)
+                widget.setToolTip(CONTEXT_SETTINGS_ENGINE_COPY["unsupported_checked_tip"])
+                has_enabled_unsupported = True
+            else:
+                widget.setEnabled(False)
+                widget.setToolTip(CONTEXT_SETTINGS_ENGINE_COPY["unsupported_tip"])
+
+        if self._engine == "rpgmaker_mv":
+            self.engine_notice.set_content(
+                CONTEXT_SETTINGS_ENGINE_COPY["mv_body"],
+                title=CONTEXT_SETTINGS_ENGINE_COPY["mv_title"],
+                tone="warning" if has_enabled_unsupported else "info",
+            )
+            self.engine_notice.setVisible(True)
+        elif self._engine == "sugarcube":
+            self.engine_notice.set_content(
+                CONTEXT_SETTINGS_ENGINE_COPY["sugarcube_body"],
+                title=CONTEXT_SETTINGS_ENGINE_COPY["sugarcube_title"],
+                tone="warning" if has_enabled_unsupported else "info",
+            )
+            self.engine_notice.setVisible(True)
+        else:
+            self.engine_notice.setVisible(False)
+
     def set_task_running(self, running: bool) -> None:
         self._task_running = bool(running)
-        idle = not self._task_running
-        for attr in CONTEXT_WIDGET_ATTRS:
-            getattr(self, attr).setEnabled(idle)
-        for widget in self.field_widgets.values():
-            widget.setEnabled(idle)
+        self._refresh_engine_availability()
 
     def _open_analysis_advanced(self) -> None:
         if callable(self._on_open_analysis_advanced):
@@ -206,7 +275,13 @@ class ContextSettingsPage(QObject):
     def _build_widgets(self) -> tuple[QScrollArea, QWidget]:
         page, body, layout = build_settings_scroll_page("settings_context")
 
+        self.engine_notice = InfoBar("", tone="info")
+        self.engine_notice.setObjectName("context_engine_notice")
+        self.engine_notice.setVisible(False)
+        layout.addWidget(self.engine_notice)
+
         context_box, context_layout = settings_group("批量上下文")
+        self._batch_context_box = context_box
         context_hint = QLabel(
             "下列三项按【当前项目】保存（work/project_context_settings.json），"
             "切换游戏不会互相覆盖。启用后先保存设置，再到工作台「上下文库」页预建。"
@@ -238,6 +313,7 @@ class ContextSettingsPage(QObject):
         layout.addWidget(context_box)
 
         primary_box, primary_layout = settings_group("同步与剧情记忆")
+        self._primary_context_box = primary_box
         primary_hint = QLabel(
             "下列开关与高级页检索参数共用同一配置键；仅在本页编辑主开关，"
             "高级页只保留调参字段。"
@@ -256,6 +332,7 @@ class ContextSettingsPage(QObject):
         layout.addWidget(primary_box)
 
         analysis_box, analysis_layout = settings_group("项目剧情分析")
+        self._analysis_context_box = analysis_box
         analysis_hint = QLabel(
             "先启用分析并保存，再到「上下文库」开始构建。只有人工确认、"
             "仍与当前脚本一致且开启“用于翻译”的项目摘要才会进入批量提示词。"

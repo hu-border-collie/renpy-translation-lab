@@ -209,6 +209,67 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         self.assertEqual(self.page.collect()["engine"], "renpy")
         self.assertEqual(self.page.validate(), [])
 
+    def test_engine_sections_and_labels_follow_selected_engine(self) -> None:
+        engine_changes: list[str] = []
+        page = ProjectSettingsPage(on_engine_changed=engine_changes.append)
+        self.addCleanup(page.widget.deleteLater)
+        page.widget.show()
+        self._app.processEvents()
+
+        # Default Ren'Py shows prepare group and hides MV/SugarCube groups.
+        self.assertFalse(page._renpy_prepare_group.isHidden())
+        self.assertTrue(page._mv_group.isHidden())
+        self.assertTrue(page._sugarcube_group.isHidden())
+        self.assertFalse(page._common_row_widgets["tl_subdir"].isHidden())
+        self.assertFalse(page._common_row_widgets["include_files"].isHidden())
+        self.assertEqual(page._project_root_label.text(), "游戏 work 目录：")
+        self.assertIn("Ren'Py", page.engine_hint_label.text())
+
+        # Load values for hidden fields before switching engines to confirm preservation.
+        page.load(
+            {
+                "engine": "rpgmaker_mv",
+                "tl_subdir": "game/tl/custom",
+                "sugarcube_source_html": "story.html",
+                "mv_source_root": "C:/MV/src",
+            }
+        )
+        self.assertEqual(engine_changes, [])
+        self.assertTrue(page._renpy_prepare_group.isHidden())
+        self.assertFalse(page._mv_group.isHidden())
+        self.assertTrue(page._sugarcube_group.isHidden())
+        self.assertTrue(page._common_row_widgets["tl_subdir"].isHidden())
+        self.assertFalse(page._common_row_widgets["include_files"].isHidden())
+        self.assertEqual(page._project_root_label.text(), "目标游戏内容目录：")
+
+        engine_combo = page.field_widgets["engine"]
+        engine_combo.setCurrentIndex(engine_combo.findData("sugarcube"))
+        self.assertEqual(engine_changes, ["sugarcube"])
+        self.assertTrue(page._renpy_prepare_group.isHidden())
+        self.assertTrue(page._mv_group.isHidden())
+        self.assertFalse(page._sugarcube_group.isHidden())
+        self.assertTrue(page._common_row_widgets["tl_subdir"].isHidden())
+        self.assertTrue(page._common_row_widgets["include_files"].isHidden())
+        self.assertTrue(page._common_row_widgets["include_prefixes"].isHidden())
+        self.assertEqual(page._project_root_label.text(), "项目根目录：")
+
+        collected = page.collect()
+        self.assertEqual(collected["tl_subdir"], "game/tl/custom")
+        self.assertEqual(collected["mv_source_root"], "C:/MV/src")
+        self.assertEqual(collected["sugarcube_source_html"], "story.html")
+
+        # Invalid engine reveals all sections; focus_issue reveals hidden field's section.
+        page.load({"engine": "godot"})
+        self.assertFalse(page._renpy_prepare_group.isHidden())
+        self.assertFalse(page._mv_group.isHidden())
+        self.assertFalse(page._sugarcube_group.isHidden())
+        self.assertIn("不受支持", page.engine_hint_label.text())
+
+        engine_combo.setCurrentIndex(engine_combo.findData("renpy"))
+        self.assertTrue(page._mv_group.isHidden())
+        self.assertTrue(page.focus_issue(SettingsIssue("project", "mv_source_root", "invalid")))
+        self.assertFalse(page._mv_group.isHidden())
+
 
 if __name__ == "__main__":
     unittest.main()

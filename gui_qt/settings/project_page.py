@@ -10,6 +10,8 @@ from collections.abc import Callable, Mapping, Sequence
 
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from engine_adapters.project_config import SUPPORTED_ENGINES
 from gui_qt.settings.settings_schema import ADVANCED_SETTING_FIELDS, SettingField, validate_value
 from .field_widgets import (
     apply_setting_value_to_widget,
@@ -30,7 +33,7 @@ from .field_widgets import (
 from .page_chrome import build_settings_scroll_page, settings_form
 from .page_contract import SettingsIssue, SettingsPageActions
 from .registry import PROJECT_CONFIG_KEYS, SETTINGS_PAGE_SPEC_OBJECTS
-from gui_qt.user_copy import MV_PROJECT_COPY
+from gui_qt.user_copy import PROJECT_SETTINGS_COPY
 
 PROJECT_PAGE_KEY = "project"
 _PROJECT_SPEC = next(
@@ -42,7 +45,19 @@ PROJECT_IMMEDIATE_ACTION_IDS = _PROJECT_SPEC.immediate_action_ids
 PROJECT_FIELDS: tuple[SettingField, ...] = tuple(
     field for field in ADVANCED_SETTING_FIELDS if field.key in PROJECT_CONFIG_KEYS
 )
-_PROJECT_CATEGORIES: tuple[str, ...] = ("项目与资源", "准备流程")
+_PROJECT_FIELD_BY_KEY: dict[str, SettingField] = {
+    field.key: field for field in PROJECT_FIELDS
+}
+_COMMON_LEADING_KEYS: tuple[str, ...] = (
+    "engine",
+    "glossary_file",
+    "generation_target_language",
+    "tl_subdir",
+    "include_files",
+    "include_prefixes",
+)
+_RENPY_ONLY_COMMON_KEYS: frozenset[str] = frozenset({"tl_subdir"})
+_RENPY_AND_MV_COMMON_KEYS: frozenset[str] = frozenset({"include_files", "include_prefixes"})
 
 PROJECT_WIDGET_ATTRS: tuple[str, ...] = (
     "settings_project_root_value",
@@ -72,6 +87,7 @@ class ProjectSettingsPage(QObject):
         on_find_sdk: SdkPathCallback | None = None,
         on_download_sdk: SdkPathCallback | None = None,
         is_sdk_install_running: Callable[[], bool] | None = None,
+        on_engine_changed: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._actions = actions or SettingsPageActions()
@@ -79,12 +95,16 @@ class ProjectSettingsPage(QObject):
         self._on_find_sdk = on_find_sdk
         self._on_download_sdk = on_download_sdk
         self._is_sdk_install_running = is_sdk_install_running
+        self._on_engine_changed = on_engine_changed
         self._loading = False
         self._task_running = False
         self._baseline: dict[str, object] = {}
         self.field_widgets: dict[str, QWidget] = {}
         self.error_labels: dict[str, QLabel] = {}
+        self._common_row_widgets: dict[str, QWidget] = {}
+        self._field_groups: dict[str, QGroupBox] = {}
         self.widget, self.body = self._build_widgets()
+        self._sync_engine_sections()
         self._baseline = dict(self.collect())
 
     def set_action_callbacks(self, actions: SettingsPageActions) -> None:
@@ -129,6 +149,7 @@ class ProjectSettingsPage(QObject):
                 update_setting_error_label(
                     field, self.error_labels.get(field.key), value
                 )
+            self._sync_engine_sections()
             self._baseline = dict(self.collect())
         finally:
             self._loading = previous
@@ -160,9 +181,87 @@ class ProjectSettingsPage(QObject):
     def focus_issue(self, issue: SettingsIssue) -> bool:
         widget = self.field_widgets.get(issue.field_key)
         if widget is not None and hasattr(widget, "setFocus"):
+            row_widget = self._common_row_widgets.get(issue.field_key)
+            if row_widget is not None:
+                self._common_form.setRowVisible(row_widget, True)
+            group = self._field_groups.get(issue.field_key)
+            if group is not None:
+                group.setVisible(True)
             widget.setFocus()
             return True
         return False
+
+    def current_engine(self) -> str:
+        """Return the currently selected supported engine, or empty string if invalid."""
+        widget = self.field_widgets.get("engine")
+        field = _PROJECT_FIELD_BY_KEY.get("engine")
+        if widget is None or field is None:
+            return "renpy"
+        value = setting_value_from_widget(field, widget)
+        if isinstance(value, str) and value in SUPPORTED_ENGINES:
+            return value
+        return ""
+
+    def _has_field_error(self, key: str) -> bool:
+        label = self.error_labels.get(key)
+        return bool(label is not None and label.text().strip())
+
+    def _sync_engine_sections(self) -> None:
+        engine = self.current_engine()
+        unknown_engine = engine not in SUPPORTED_ENGINES
+
+        for key in _RENPY_ONLY_COMMON_KEYS:
+            row_widget = self._common_row_widgets.get(key)
+            if row_widget is not None:
+                visible = unknown_engine or engine == "renpy" or self._has_field_error(key)
+                self._common_form.setRowVisible(row_widget, visible)
+        for key in _RENPY_AND_MV_COMMON_KEYS:
+            row_widget = self._common_row_widgets.get(key)
+            if row_widget is not None:
+                visible = (
+                    unknown_engine
+                    or engine in {"renpy", "rpgmaker_mv"}
+                    or self._has_field_error(key)
+                )
+                self._common_form.setRowVisible(row_widget, visible)
+
+        self._renpy_prepare_group.setVisible(
+            unknown_engine
+            or engine == "renpy"
+            or any(
+                self._has_field_error(key)
+                for key, group in self._field_groups.items()
+                if group is self._renpy_prepare_group
+            )
+        )
+        self._mv_group.setVisible(
+            unknown_engine
+            or engine == "rpgmaker_mv"
+            or any(
+                self._has_field_error(key)
+                for key, group in self._field_groups.items()
+                if group is self._mv_group
+            )
+        )
+        self._sugarcube_group.setVisible(
+            unknown_engine
+            or engine == "sugarcube"
+            or any(
+                self._has_field_error(key)
+                for key, group in self._field_groups.items()
+                if group is self._sugarcube_group
+            )
+        )
+
+        root_labels = PROJECT_SETTINGS_COPY["root_labels"]
+        self._project_root_label.setText(root_labels.get(engine, root_labels["default"]))
+        engine_hints = PROJECT_SETTINGS_COPY["engine_hints"]
+        self.engine_hint_label.setText(engine_hints.get(engine, engine_hints["unknown"]))
+
+    def _on_engine_combo_changed(self, _index: int = -1) -> None:
+        self._sync_engine_sections()
+        if not self._loading and callable(self._on_engine_changed):
+            self._on_engine_changed(self.current_engine() or "renpy")
 
     def set_task_running(self, running: bool) -> None:
         self._task_running = bool(running)
@@ -228,23 +327,43 @@ class ProjectSettingsPage(QObject):
         if callable(callback):
             callback(line_edit)
 
+    def _add_field_to_form(
+        self,
+        form: QFormLayout,
+        group: QGroupBox,
+        field: SettingField,
+        *,
+        track_common_row: bool = False,
+    ) -> None:
+        editor = create_basic_setting_widget(field)
+        self.field_widgets[field.key] = editor
+        error = QLabel()
+        self.error_labels[field.key] = error
+        row_widget: QWidget = editor
+        if field.key == "prepare_renpy_sdk_dir" and isinstance(editor, QLineEdit):
+            row_widget = self._wrap_sdk_path(editor)
+        if field.key == "engine" and isinstance(editor, QComboBox):
+            editor.currentIndexChanged.connect(self._on_engine_combo_changed)
+        wrapped_row = setting_field_row(field, row_widget, error)
+        form.addRow(f"{field.label}：", wrapped_row)
+        self._field_groups[field.key] = group
+        if track_common_row:
+            self._common_row_widgets[field.key] = wrapped_row
+
     def _build_widgets(self) -> tuple[QScrollArea, QWidget]:
         page, body, layout = build_settings_scroll_page("settings_project")
-        hint = QLabel(
-            "配置当前选中项目的 translator_config.json 参数。"
-            "切换目标目录请前往「项目列表」。MV 须选择独立目标内容副本，并配置原始源与支持窗口文件；"
-            + MV_PROJECT_COPY['unsupported']
-        )
-        hint.setWordWrap(True)
-        hint.setObjectName("config_hint_label")
-        layout.addWidget(hint)
+        self.engine_hint_label = QLabel(PROJECT_SETTINGS_COPY["engine_hints"]["renpy"])
+        self.engine_hint_label.setWordWrap(True)
+        self.engine_hint_label.setObjectName("config_hint_label")
+        layout.addWidget(self.engine_hint_label)
 
         current_box = QGroupBox("当前项目")
         current_form = settings_form(current_box)
+        self._project_root_label = QLabel(PROJECT_SETTINGS_COPY["root_labels"]["renpy"])
         self.settings_project_root_value = QLabel("（尚未选择项目）")
         self.settings_project_root_value.setWordWrap(True)
         self.settings_project_root_value.setObjectName("settings_project_root_value")
-        current_form.addRow("游戏 work 目录：", self.settings_project_root_value)
+        current_form.addRow(self._project_root_label, self.settings_project_root_value)
         switch_row = QHBoxLayout()
         switch_row.addStretch(1)
         self.settings_go_workspace_btn = QPushButton("在项目列表切换…")
@@ -254,27 +373,49 @@ class ProjectSettingsPage(QObject):
         current_form.addRow("", switch_row)
         layout.addWidget(current_box)
 
-        fields_by_category: dict[str, list[SettingField]] = {
-            category: [] for category in _PROJECT_CATEGORIES
-        }
-        for field in PROJECT_FIELDS:
-            if field.category in fields_by_category:
-                fields_by_category[field.category].append(field)
+        titles = PROJECT_SETTINGS_COPY["section_titles"]
+        self._common_group = QGroupBox(titles["common"])
+        self._common_form = settings_form(self._common_group)
+        self._renpy_prepare_group = QGroupBox(titles["renpy_prepare"])
+        renpy_prepare_form = settings_form(self._renpy_prepare_group)
+        self._mv_group = QGroupBox(titles["rpgmaker_mv"])
+        mv_form = settings_form(self._mv_group)
+        self._sugarcube_group = QGroupBox(titles["sugarcube"])
+        sugarcube_form = settings_form(self._sugarcube_group)
 
-        for category in _PROJECT_CATEGORIES:
-            group = QGroupBox(category)
-            form = settings_form(group)
-            for field in fields_by_category[category]:
-                editor = create_basic_setting_widget(field)
-                self.field_widgets[field.key] = editor
-                error = QLabel()
-                self.error_labels[field.key] = error
-                row_widget: QWidget = editor
-                if field.key == "prepare_renpy_sdk_dir" and isinstance(
-                    editor, QLineEdit
-                ):
-                    row_widget = self._wrap_sdk_path(editor)
-                form.addRow(f"{field.label}：", setting_field_row(field, row_widget, error))
-            layout.addWidget(group)
+        common_fields: list[SettingField] = []
+        renpy_prepare_fields: list[SettingField] = []
+        mv_fields: list[SettingField] = []
+        sugarcube_fields: list[SettingField] = []
+        for field in PROJECT_FIELDS:
+            if field.category == "准备流程":
+                renpy_prepare_fields.append(field)
+            elif field.key.startswith("mv_"):
+                mv_fields.append(field)
+            elif field.key.startswith("sugarcube_"):
+                sugarcube_fields.append(field)
+            else:
+                common_fields.append(field)
+
+        leading_rank = {key: idx for idx, key in enumerate(_COMMON_LEADING_KEYS)}
+        common_fields.sort(
+            key=lambda item: (leading_rank.get(item.key, len(_COMMON_LEADING_KEYS)), item.key)
+        )
+
+        for field in common_fields:
+            self._add_field_to_form(
+                self._common_form, self._common_group, field, track_common_row=True
+            )
+        for field in renpy_prepare_fields:
+            self._add_field_to_form(renpy_prepare_form, self._renpy_prepare_group, field)
+        for field in mv_fields:
+            self._add_field_to_form(mv_form, self._mv_group, field)
+        for field in sugarcube_fields:
+            self._add_field_to_form(sugarcube_form, self._sugarcube_group, field)
+
+        layout.addWidget(self._common_group)
+        layout.addWidget(self._renpy_prepare_group)
+        layout.addWidget(self._mv_group)
+        layout.addWidget(self._sugarcube_group)
         layout.addStretch(1)
         return page, body

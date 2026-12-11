@@ -194,6 +194,31 @@ MV_PROJECT_COPY = {
     'unsupported_count': '另有 {count} 个未支持候选，详情与导出材料中保留定位；不计入待译条数。',
 }
 
+PROJECT_SETTINGS_COPY = {
+    'root_labels': {
+        'renpy': '游戏 work 目录：',
+        'rpgmaker_mv': '目标游戏内容目录：',
+        'sugarcube': '项目根目录：',
+        'default': '当前项目目录：',
+    },
+    'engine_hints': {
+        'renpy': "配置当前 Ren'Py 项目的 translator_config.json 参数与准备流程。切换项目目录请前往「项目列表」。",
+        'rpgmaker_mv': (
+            '配置 RPG Maker MV 项目的原始源目录、已核对支持窗口与可选文本范围；'
+            '目标内容副本请在「项目列表」切换。'
+            + MV_PROJECT_COPY['unsupported']
+        ),
+        'sugarcube': '配置 Twine SugarCube 项目的原始 HTML、独立译版输出路径及运行预算。切换项目目录请前往「项目列表」。',
+        'unknown': '当前配置的引擎不受支持，请先在「游戏引擎」中选择 renpy、rpgmaker_mv 或 sugarcube。',
+    },
+    'section_titles': {
+        'common': '项目与资源',
+        'renpy_prepare': "准备流程（Ren'Py）",
+        'rpgmaker_mv': 'RPG Maker MV 配置',
+        'sugarcube': 'Twine SugarCube 配置',
+    },
+}
+
 
 def mv_context_status_label(status):
     """Display enablement and verified preparation separately, preserving unknown counts."""
@@ -365,6 +390,21 @@ CONTEXT_LIBRARY_COPY = {
     "status_timeout": "上下文库状态读取超时，请稍后重试。",
     "engine_unsupported": "当前引擎暂不支持此项上下文能力。",
     "sugarcube_analysis_unsupported": "SugarCube 项目分析当前未支持",
+}
+
+CONTEXT_SETTINGS_ENGINE_COPY = {
+    "mv_title": "RPG Maker MV 上下文支持范围",
+    "mv_body": (
+        "MV 项目支持历史译文检索（RAG）与原文索引；剧情记忆与项目剧情分析暂未适配，"
+        "未适配开关已锁定（已开启项可取消勾选后保存）。"
+    ),
+    "sugarcube_title": "SugarCube 上下文支持范围",
+    "sugarcube_body": (
+        "SugarCube 项目仅使用术语表与全局宏设定，本页的 RAG、原文索引、剧情记忆与"
+        "项目剧情分析均暂未适配（已开启项可取消勾选后保存）。"
+    ),
+    "unsupported_tip": "当前引擎暂不支持此项上下文能力。",
+    "unsupported_checked_tip": "当前引擎暂不支持此项；请取消勾选并保存以关闭。",
 }
 
 TASK_PROJECT_GATE_COPY = {

@@ -113,6 +113,62 @@ class ContextSettingsPageContractTests(unittest.TestCase):
             page.widget.deleteLater()
             self._app.processEvents()
 
+    def test_engine_availability_and_notice_for_mv_sugarcube_and_renpy(self) -> None:
+        self.assertTrue(self.page.engine_notice.isHidden())
+        self.assertTrue(self.page.rag_enabled_cb.isEnabled())
+        self.assertTrue(self.page.field_widgets["sync_story_memory_enabled"].isEnabled())
+        self.assertTrue(self.page.field_widgets["batch_project_analysis_enabled"].isEnabled())
+
+        # MV supports RAG/source-index, locks unchecked unsupported controls, and
+        # keeps already-checked unsupported switches enabled with a warning banner.
+        self.page.load(
+            {
+                "rag_enabled": True,
+                "source_index_enabled": True,
+                "sync_story_memory_enabled": False,
+                "batch_project_analysis_enabled": True,
+            }
+        )
+        self.page.set_engine("rpgmaker_mv")
+        self.assertFalse(self.page.engine_notice.isHidden())
+        self.assertEqual(self.page.engine_notice.tone(), "warning")
+        self.assertIn("RPG Maker MV", self.page.engine_notice.title())
+        self.assertTrue(self.page.rag_enabled_cb.isEnabled())
+        self.assertTrue(self.page.source_index_enabled_cb.isEnabled())
+        self.assertFalse(self.page.field_widgets["sync_story_memory_enabled"].isEnabled())
+        self.assertFalse(self.page.field_widgets["batch_project_analysis_model"].isEnabled())
+        self.assertTrue(self.page.field_widgets["batch_project_analysis_enabled"].isEnabled())
+
+        self.page.field_widgets["batch_project_analysis_enabled"].setChecked(False)
+        self.page.set_engine("rpgmaker_mv")
+        self.assertEqual(self.page.engine_notice.tone(), "info")
+        self.assertFalse(self.page.field_widgets["batch_project_analysis_enabled"].isEnabled())
+
+        # SugarCube disables unchecked RAG/index/analysis controls and allows unchecking enabled ones.
+        self.page.set_engine("sugarcube")
+        self.assertFalse(self.page.engine_notice.isHidden())
+        self.assertEqual(self.page.engine_notice.tone(), "warning")
+        self.assertIn("SugarCube", self.page.engine_notice.title())
+        self.assertTrue(self.page.rag_enabled_cb.isEnabled())
+        self.assertTrue(self.page.source_index_enabled_cb.isEnabled())
+        self.assertFalse(self.page.sync_inject_published_brief_cb.isEnabled())
+        self.assertFalse(self.page.context_storage_game_cb.isEnabled())
+
+        # Task running disables everything, and task stop restores engine-aware gating.
+        self.page.set_task_running(True)
+        self.assertFalse(self.page.rag_enabled_cb.isEnabled())
+        self.page.set_task_running(False)
+        self.assertTrue(self.page.rag_enabled_cb.isEnabled())
+        self.assertFalse(self.page.sync_inject_published_brief_cb.isEnabled())
+
+        # Switching back to Ren'Py hides notice and re-enables all controls.
+        self.page.set_engine("renpy")
+        self.assertTrue(self.page.engine_notice.isHidden())
+        self.assertTrue(self.page.sync_inject_published_brief_cb.isEnabled())
+        self.assertTrue(self.page.context_storage_game_cb.isEnabled())
+        self.assertTrue(self.page.field_widgets["sync_story_memory_enabled"].isEnabled())
+        self.assertTrue(self.page.field_widgets["batch_project_analysis_model"].isEnabled())
+
 
 if __name__ == "__main__":
     unittest.main()
