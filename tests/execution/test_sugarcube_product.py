@@ -18,6 +18,7 @@ from unittest import mock
 import gemini_translate_batch as batch
 import translator_runtime as runtime
 from engine_adapters import SugarCubeAdapter
+from engine_adapters.sugarcube_markup import read_story
 from execution.durable_sync_executor import ProviderFailure
 from execution.sync_run_contracts import ErrorCategory
 from execution.sync_run_store import SyncRunStore
@@ -1754,6 +1755,12 @@ class SugarCubeProductTests(unittest.TestCase):
         diagram = 'An apprentice moved the drawing under the workshop lamp.'
         cargo = 'Dock workers checked the freight manifest before departure.'
         tide = 'The lookout measured the water level at the harbor entrance.'
+        pump = 'The engineer shut the iron valve to drain the flooded pump chamber.'
+        gauge = 'Rust hid the painted marks on the station pressure gauge.'
+        crates = 'The clerk counted the empty crates stacked by the freight shed.'
+        skiff = 'The night crew tied the mail skiff to the post beside the ramp.'
+        lamp_label = 'Inspect the lantern'
+        cargo_label = 'Count the cargo'
         branch_one = 'The captain locked the telescope inside the observatory cabinet.'
         branch_two = 'The navigator untied the supply boat and jumped onto the deck.'
         unrelated_one = 'The sparrows built their nest beneath the roof of the tavern.'
@@ -1764,13 +1771,20 @@ class SugarCubeProductTests(unittest.TestCase):
         isolated_two = 'A train crossed the bridge just as the town hall clock struck noon.'
         key_translation = '黄铜钥匙打开了钟架下方那只狭窄的柜子，里面整齐摆放着工坊的备用工具。'
         diagram_translation = '学徒把一份刚画好的施工图挪到工坊的台灯下，准备检查每个连接处的位置。'
+        pump_translation = '工程师关紧沉重的铸铁阀门，准备排干泵房里不断淹过台阶的积水。'
+        gauge_translation = '调压站压力表上的油漆刻度被一层厚厚的铁锈遮住，已经完全无法辨认。'
+        lamp_label_translation = '检查提灯'
+        cargo_label_revision = '清点货物'
         branch_translation = '船长把那架测绘用的望远镜锁进了观测站的柜子，然后回到走廊里等候消息。'
         unrelated_translation = '他们按照约定把备用物品封在木箱里，仔细核对了箱盖上写下的交接日期。'
         variant_translation = '铃声响过以后，引路人静悄悄地打开了通往前方庭院的那道入口。'
         isolated_translation = '她把替换用的灯泡放在储藏柜的顶层，等太阳落山以后再去修理坏掉的壁灯。'
         pages = (
-            ('Lantern Shop', f'{key}\n{diagram}\n{shared}\nStay here.\n{isolated_one}'),
-            ('Wharf Office', f'{cargo}\n{tide}\n{shared}\nWait here.\n{isolated_two}'),
+            ('Lantern Shop', f'{key}\n{diagram}\n{shared}\nStay here.\n{isolated_one}\n'
+                             f'[[{lamp_label}->Trip Record]]'),
+            ('Pump Station', f'{pump}\n{gauge}'),
+            ('Wharf Office', f'{cargo}\n{tide}\n{crates}\n{skiff}\n{shared}\nWait here.\n{isolated_two}\n'
+                             f'[[{cargo_label}->Trip Record]]'),
             ('Weather Gate', f'<<if $storm>>{branch_one}<<else>>{branch_two}<</if>>\n'
                              f'<<if $north>>{variant_one}<<else>>{variant_two}<</if>>'),
             ('Market Hall', f'<<if $morning>>{unrelated_one}<</if>><<if $evening>>{unrelated_two}<</if>>'),
@@ -1781,6 +1795,8 @@ class SugarCubeProductTests(unittest.TestCase):
         self.source.write_bytes(sample)
         translations = {
             key: key_translation, cargo: key_translation, diagram: diagram_translation, tide: diagram_translation,
+            pump: pump_translation, crates: pump_translation, gauge: gauge_translation, skiff: gauge_translation,
+            lamp_label: lamp_label_translation, cargo_label: lamp_label_translation,
             shared: shared_translation, branch_one: branch_translation, branch_two: branch_translation,
             unrelated_one: unrelated_translation, unrelated_two: unrelated_translation,
             variant_one: variant_translation, variant_two: variant_translation,
@@ -1791,8 +1807,11 @@ class SugarCubeProductTests(unittest.TestCase):
         def translate(row):
             return translations.get(row['text'], row['text'])
 
+        target_ids = {}
+
         def respond(payload, *_args, **_kwargs):
             targets = json.loads(payload['contents'])['targets']
+            target_ids.update((row['text'], row['occurrence_id']) for row in targets)
             return {'parsed': {'translations': [
                 {'id': row['occurrence_id'], 'translation': translate(row)} for row in reversed(targets)
             ]}}
@@ -1812,15 +1831,17 @@ class SugarCubeProductTests(unittest.TestCase):
         self.save_config()
         self.model.side_effect = respond
         run = self.completed()
-        alerts = check_report(run, 3)
-        self.assertCountEqual([row['source'] for row, _ in alerts], [cargo, tide, branch_two])
+        alerts = check_report(run, 5)
+        self.assertCountEqual([row['source'] for row, _ in alerts], [cargo, tide, crates, skiff, branch_two])
+        sources = {cargo: 'Lantern Shop', tide: 'Lantern Shop', crates: 'Pump Station', skiff: 'Pump Station'}
+        support = {cargo: tide, tide: cargo, crates: skiff, skiff: crates}
         for row, evidence in alerts:
             self.assertEqual(evidence['target']['item_id'], row['item_id'])
             self.assertNotEqual(evidence['matched']['item_id'], row['item_id'])
             if evidence['signal'] == 'adjacent_cross_passage':
                 self.assertEqual(evidence['target']['passage'], 'Wharf Office')
-                self.assertEqual(evidence['matched']['passage'], 'Lantern Shop')
-                self.assertIn('adjacent_match', evidence)
+                self.assertEqual(evidence['matched']['passage'], sources[row['source']])
+                self.assertEqual(evidence['adjacent_match']['target_id'], target_ids[support[row['source']]])
             else:
                 self.assertEqual(evidence['signal'], 'exclusive_branch')
                 self.assertEqual(evidence['target']['passage'], 'Weather Gate')
@@ -1828,14 +1849,31 @@ class SugarCubeProductTests(unittest.TestCase):
                 self.assertEqual(evidence['target']['branch'][-1]['kind'], 'else')
                 self.assertEqual(evidence['matched']['branch'][-1]['kind'], 'if')
 
-        cargo_id = next(row['item_id'] for row, _ in alerts if row['source'] == cargo)
-        self.assertTrue(self.cli('sugarcube-revise', run, '--candidate-id', cargo_id,
-                                 '--translated-text', '码头工人核对了货单，准备起航。')[1]['ok'])
-        self.assertEqual([e['signal'] for _, e in check_report(run, 1)], ['exclusive_branch'])
+        _, label_revision = self.cli('sugarcube-revise', run, '--candidate-id', target_ids[cargo_label],
+                                     '--translated-text', cargo_label_revision)
+        self.assertTrue(label_revision['ok'], label_revision)
+        self.assertCountEqual(check_report(run, 5), alerts)
+
+        body_revision = '码头工人核对了货单，准备起航。'
+        _, revised = self.cli('sugarcube-revise', run, '--candidate-id', target_ids[cargo],
+                              '--translated-text', body_revision)
+        self.assertTrue(revised['ok'], revised)
+        self.assertCountEqual(check_report(run, 3), [
+            (row, evidence) for row, evidence in alerts if row['source'] in (crates, skiff, branch_two)
+        ])
         with mock.patch('execution.sugarcube_product.sugarcube_body_mismatch.find_body_mismatches',
                         side_effect=AssertionError('advisories only run during check')):
             self.assertTrue(self.cli('apply', run)[1]['ok'])
-        self.assertIn('码头工人核对了货单，准备起航。'.encode(), self.output.read_bytes())
+        rendered = read_story(self.output.read_text(encoding='utf-8'))
+        passages = {passage.attributes['name']: passage.raw for passage in rendered.passages}
+        wharf = passages['Wharf Office']
+        self.assertIn(body_revision, wharf)
+        self.assertIn(f'[[&quot;{cargo_label_revision}&quot;-&gt;Trip Record]]', wharf)
+        self.assertNotIn(lamp_label_translation, wharf)
+        self.assertIn(f'[[&quot;{lamp_label_translation}&quot;-&gt;Trip Record]]', passages['Lantern Shop'])
+        for translation in (pump_translation, gauge_translation):
+            self.assertIn(translation, passages['Pump Station'])
+            self.assertIn(translation, wharf)
 
         self.output = self.root / 'build' / 'mismatch-batch.html'
         self.config['sugarcube']['output_html'] = str(self.output)
@@ -1847,7 +1885,7 @@ class SugarCubeProductTests(unittest.TestCase):
             self.assertTrue(sent['ok'], sent)
             remote.complete(sent['result']['parts'][0]['job_name'], translate=translate)
             self.assertEqual(self.cli('download', target, '--part', '1')[1]['status'], 'complete')
-        self.assertCountEqual(check_report(target, 3), alerts)
+        self.assertCountEqual(check_report(target, 5), alerts)
         self.assertTrue(self.cli('apply', target)[1]['ok'])
         self.assertEqual(self.source.read_bytes(), sample)
 
