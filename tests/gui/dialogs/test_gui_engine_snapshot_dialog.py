@@ -471,6 +471,20 @@ class GuiEngineSnapshotDialogTests(unittest.TestCase):
         self.assertIn("尚未开放项目快照", dialog.overview_status_label.text())
         self.assertIn("旧译复用", dialog.overview_status_label.text())
 
+    def test_sugarcube_overview_explains_disabled_version_assets(self) -> None:
+        dialog = EngineSnapshotDialog(game_root="C:/Game/sugarcube", engine="sugarcube", start_tab=2)
+        self.addCleanup(dialog.deleteLater)
+        worker = dialog._worker
+        worker.completed.emit(EngineSnapshotTaskResult(ok=True, payload=worker._task()))
+
+        self.assertEqual(dialog.tabs.currentIndex(), 0)
+        self.assertFalse(dialog.tabs.isTabEnabled(1))
+        self.assertFalse(dialog.tabs.isTabEnabled(2))
+        self.assertIn("sugarcube", dialog.engine_summary_label.text())
+        self.assertNotIn("renpy", dialog.engine_summary_label.text())
+        self.assertIn("尚未开放项目快照", dialog.overview_status_label.text())
+        self.assertIn("旧译复用", dialog.overview_status_label.text())
+
     def test_late_overview_from_previous_project_is_discarded(self) -> None:
         current_project = True
         dialog = EngineSnapshotDialog(project_is_current=lambda: current_project)
@@ -568,6 +582,37 @@ class GuiEngineSnapshotEntryTests(unittest.TestCase):
             opener.call_args_list,
             [mock.call(start_tab=0), mock.call(start_tab=2)],
         )
+
+    def test_sugarcube_disables_unsupported_actions_and_keeps_macro_enabled(self) -> None:
+        manifest = {"mode": "translation", "summary": {"chunk_count": 1}}
+        page = self.window.context_library_page
+        self.window._context_library_config_snapshot = {"engine": "sugarcube"}
+        self.window._render_context_library_panel(
+            flags={"rag_enabled": True, "source_index_enabled": True},
+            analysis_flags={"enabled": True, "inject_enabled": True},
+            game_root="C:/Game/sugarcube",
+            result=None,
+            running=False,
+        )
+        self.window._update_compare_variants_btn_enabled(
+            running=False, manifest_path="manifest.json", manifest=manifest,
+        )
+        self.window._update_probe_btn_enabled(
+            running=False, manifest_path="manifest.json", manifest=manifest,
+        )
+        self.window._update_split_btn_enabled(
+            running=False, manifest_path="manifest.json", manifest=manifest,
+        )
+        self.assertFalse(self.window.compare_variants_btn.isEnabled())
+        self.assertFalse(self.window.probe_btn.isEnabled())
+        self.assertFalse(self.window.split_btn.isEnabled())
+        self.assertFalse(page.reuse_candidates_btn.isEnabled())
+        self.assertFalse(page.bootstrap_rag_btn.isEnabled())
+        self.assertFalse(page.bootstrap_source_index_btn.isEnabled())
+        self.assertFalse(page.project_analysis_generate_btn.isEnabled())
+        self.assertTrue(page.engine_snapshot_btn.isEnabled())
+        self.assertFalse(page.sugarcube_macro_btn.isHidden())
+        self.assertTrue(page.sugarcube_macro_btn.isEnabled())
 
 
 if __name__ == "__main__":

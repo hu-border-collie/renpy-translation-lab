@@ -213,6 +213,32 @@ class ContextLibraryStatusCollectionTests(unittest.TestCase):
         self.assertEqual(len(completed), 1)
         self.assertIn('无法启动', completed[0].error)
 
+    def test_sugarcube_status_skips_renpy_analysis_and_disables_unsupported_flags(self) -> None:
+        config = {
+            "engine": "sugarcube",
+            "batch": {
+                "rag": {"enabled": True},
+                "source_index": {"enabled": True},
+                "project_analysis": {"enabled": True, "inject_published_brief": True},
+            },
+            "sync": {
+                "source_index": {"enabled": True},
+                "project_analysis": {"inject_published_brief": True},
+            },
+        }
+        with mock.patch(
+            "gemini_translate_batch.compute_current_project_analysis_fingerprint"
+        ) as renpy_scan:
+            result = collect_context_library_status("C:/Games/SugarDemo", config)
+
+        renpy_scan.assert_not_called()
+        self.assertEqual(result.status, {"overall_status": "unsupported"})
+        self.assertEqual(result.label, "SugarCube 项目分析当前未支持")
+        self.assertFalse(result.context_flags["rag_enabled"])
+        self.assertFalse(result.context_flags["source_index_enabled"])
+        self.assertFalse(result.context_flags["project_analysis_enabled"])
+        self.assertFalse(result.context_flags["project_analysis_inject_enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

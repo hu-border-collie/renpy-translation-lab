@@ -103,10 +103,20 @@ def read_batch_context_flags(
     game_root: str | None = None,
 ) -> dict[str, bool]:
     """Effective batch context flags (global defaults + per-project overrides)."""
+    from engine_adapters.project_config import project_engine
     from foundation.project_context_settings import resolve_batch_context_flags
 
     flags = resolve_batch_context_flags(config, game_root)
-    if config.get('engine') == 'rpgmaker_mv':
+    engine_input = (
+        config
+        if "engine" in config or not game_root
+        else {**config, "game_root": game_root}
+    )
+    try:
+        engine = project_engine(engine_input)
+    except (ValueError, TypeError):
+        engine = "renpy"
+    if engine == 'rpgmaker_mv':
         from execution.mv_preprocessing import context_execution
         try:
             batch = context_execution(config) == 'gemini_batch'
@@ -119,6 +129,15 @@ def read_batch_context_flags(
             flags.update(rag_enabled=coerce_bool((sync.get('rag') or {}).get('enabled')),
                          source_index_enabled=bool(flags.get('sync_source_index_enabled')))
         flags.update(project_analysis_enabled=False, project_analysis_inject_enabled=False)
+    elif engine == 'sugarcube':
+        flags.update(
+            rag_enabled=False,
+            source_index_enabled=False,
+            sync_source_index_enabled=False,
+            project_analysis_enabled=False,
+            project_analysis_inject_enabled=False,
+            sync_project_analysis_inject_enabled=False,
+        )
     return flags
 
 

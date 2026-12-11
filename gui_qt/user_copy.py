@@ -363,6 +363,8 @@ CONTEXT_LIBRARY_COPY = {
     "status_process_start_failed": "无法启动上下文库状态读取进程。",
     "status_process_failed": "上下文库状态读取进程异常退出（code={code}）。",
     "status_timeout": "上下文库状态读取超时，请稍后重试。",
+    "engine_unsupported": "当前引擎暂不支持此项上下文能力。",
+    "sugarcube_analysis_unsupported": "SugarCube 项目分析当前未支持",
 }
 
 TASK_PROJECT_GATE_COPY = {
@@ -1770,6 +1772,7 @@ TRANSLATION_PREPROCESSING_COPY = {
     "enabled": "已开启：{items}",
     "disabled": "未开启：{items}",
     "unsupported": "MV 暂不支持：{items}",
+    "unsupported_sugarcube": "SugarCube 暂不支持：{items}",
     "unsupported_enabled": "（配置已开启，需关闭）",
     "none": "无可选增强",
     "features": {

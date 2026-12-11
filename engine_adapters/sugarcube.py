@@ -56,6 +56,7 @@ from .writeback import render_writeback_plan, source_snapshot_fingerprint
 
 ENGINE = "sugarcube"
 ADAPTER_VERSION = "2"
+LOCATOR_SCHEMA_VERSION = 1
 _MODE = LocalizationMode.SOURCE_EXTRACTION
 _CANDIDATE_ROLES = {
     "body": ("translatable", "include", "static_text"),
@@ -103,6 +104,7 @@ class SugarCubeAdapter:
     protocol_version = ENGINE_ADAPTER_PROTOCOL_VERSION
     engine = ENGINE
     adapter_version = ADAPTER_VERSION
+    locator_schema_version = LOCATOR_SCHEMA_VERSION
 
     def __init__(self, *, wiki_literals_path: Path | None = None) -> None:
         self.wiki_literals_path = wiki_literals_path
@@ -226,7 +228,7 @@ class SugarCubeAdapter:
             classification, scope, reason = _CANDIDATE_ROLES[kind]
             locator = OpaqueLocator(
                 self.engine,
-                1,
+                self.locator_schema_version,
                 {
                     "file_rel_path": doc.file_rel_path,
                     "passage_id": owner,

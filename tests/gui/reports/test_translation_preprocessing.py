@@ -76,6 +76,41 @@ class TranslationPreprocessingTests(unittest.TestCase):
                 self.assertIn("MV 暂不支持：剧情记忆（配置已开启，需关闭）", text)
                 self.assertIn("项目摘要注入", text.splitlines()[2])
 
+    def test_sugarcube_unsupported_flags_do_not_appear_as_enabled_features(self):
+        config = {
+            "engine": "sugarcube",
+            "batch": {
+                "rag": {"enabled": True},
+                "source_index": {"enabled": True},
+                "story_memory": {"enabled": True},
+                "project_analysis": {"enabled": True, "inject_published_brief": True},
+            },
+            "sync": {
+                "rag": {"enabled": True},
+                "source_index": {"enabled": True},
+                "story_memory": {"enabled": True},
+                "project_analysis": {"inject_published_brief": True},
+            },
+        }
+        for strategy in ("gemini_batch", "sync"):
+            with self.subTest(strategy=strategy):
+                summary = self.summary(config, strategy)
+                first_line = summary.text.splitlines()[0]
+                self.assertEqual(first_line, "已开启：无可选增强")
+                self.assertIn("SugarCube 暂不支持：", summary.text)
+                for label in ("历史译文检索（RAG）", "原文索引", "剧情记忆", "项目摘要注入"):
+                    self.assertIn(f"{label}（配置已开启，需关闭）", summary.text)
+                self.assertNotIn("项目分析预建", summary.details)
+                self.assertIn("术语表：已找到文件（按命中使用）", summary.text)
+                self.assertIn("风格设定：已找到文件", summary.text)
+
+    def test_auto_detected_mv_without_explicit_engine_reports_mv_unsupported(self):
+        (self.root / "data").mkdir()
+        (self.root / "js").mkdir()
+        (self.root / "js" / "rpg_core.js").write_text("", encoding="utf-8")
+        summary = self.summary({"batch": {"story_memory": {"enabled": True}}})
+        self.assertIn("MV 暂不支持：剧情记忆（配置已开启，需关闭）", summary.text)
+
     def test_false_strings_and_missing_assets_are_not_reported_as_active(self):
         config = {
             "glossary_file": "absent.json",

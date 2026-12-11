@@ -142,6 +142,13 @@ def collect_engine_snapshot_overview(
 
         capabilities = RpgMakerMvAdapter.capabilities()
         locator_schema_version = RpgMakerMvAdapter.locator_schema_version
+    elif engine == 'sugarcube':
+        from engine_adapters.sugarcube import SugarCubeAdapter
+
+        adapter = SugarCubeAdapter()
+        capabilities = adapter.capabilities()
+        locator_schema_version = adapter.locator_schema_version
+        behavior_digest = adapter.behavior_digest()
     else:
         import gemini_translate_batch as batch_mod
         from engine_adapters.renpy import RenPyAdapter

@@ -339,6 +339,42 @@ class GuiMvSyncTests(unittest.TestCase):
             self.assertTrue(self.window._start_bootstrap_task('source_index'))
             self.assertEqual(start.call_args.args[2], ['bootstrap-source-index', '--skip-prepare'])
 
+    def test_non_renpy_engines_disable_repair_export_and_revision_corpus_actions(self):
+        from types import SimpleNamespace
+
+        summary = SimpleNamespace(
+            manifest_path='C:/Game/manifest.json',
+            can_apply=True,
+            status='allow',
+        )
+        manifest = {'mode': 'translation', 'chunks': [{'id': 'chunk-1'}]}
+        self.window._doctor_check_completed = True
+        self.window._doctor_check_passed = True
+        self.window._doctor_has_errors = False
+        self.window._revision_corpus_doctor_report_stale = False
+        self.window._last_doctor_report_game_root = str(self.root / 'target')
+        self.window._last_doctor_report = {'translated_task_count': 5}
+        self.window._work_mode = WorkMode.REVISION
+
+        for engine in ('rpgmaker_mv', 'sugarcube'):
+            with self.subTest(engine=engine):
+                self.window._context_library_config_snapshot = {'engine': engine}
+                with (
+                    mock.patch.object(self.window, '_current_diagnostics_manifest', return_value=(summary.manifest_path, manifest)),
+                    mock.patch('gui_qt.app.repair_action_ready', return_value=True),
+                ):
+                    self.window._update_writeback_action_buttons(summary, running=False)
+                self.assertFalse(self.window.repair_btn.isVisible())
+                self.assertFalse(self.window.repair_btn.isEnabled())
+                self.assertFalse(self.window.export_writeback_btn.isVisible())
+                self.assertFalse(self.window.export_writeback_btn.isEnabled())
+
+                allowed, _reason = self.window._revision_corpus_export_preflight()
+                self.assertFalse(allowed)
+                self.window._sync_revision_page_controls(running=False)
+                self.assertFalse(self.window.revision_page.export_corpus_btn.isEnabled())
+                self.assertFalse(self.window.revision_page.open_review_btn.isEnabled())
+
 
 if __name__ == '__main__':
     unittest.main()

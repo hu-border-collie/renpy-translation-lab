@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from engine_adapters.project_config import project_engine
 from foundation.project_asset_paths import (
     resolve_configured_glossary_value,
     resolve_glossary_path,
@@ -56,6 +57,15 @@ def summarize_translation_preprocessing(
         return TranslationPreprocessingSummary(COPY["unavailable"], COPY["note"])
 
     batch = strategy == "gemini_batch"
+    engine_input = (
+        config
+        if "engine" in config or "game_root" in config
+        else {**config, "game_root": game_root}
+    )
+    try:
+        engine = project_engine(engine_input)
+    except (ValueError, TypeError):
+        engine = "renpy"
     scope = _section(config, "batch" if batch else "sync")
     flags = resolve_batch_context_flags(config, game_root)
     enabled = {
@@ -71,10 +81,15 @@ def summarize_translation_preprocessing(
             "project_analysis_inject_enabled" if batch else "sync_project_analysis_inject_enabled"
         ],
     }
-    unsupported = (
-        {"story_memory", "project_analysis_brief"}
-        if config.get("engine") == "rpgmaker_mv" else set()
-    )
+    if engine == "rpgmaker_mv":
+        unsupported = {"story_memory", "project_analysis_brief"}
+        unsupported_template = COPY["unsupported"]
+    elif engine == "sugarcube":
+        unsupported = {"rag", "source_index", "story_memory", "project_analysis_brief"}
+        unsupported_template = COPY["unsupported_sugarcube"]
+    else:
+        unsupported = set()
+        unsupported_template = ""
     labels = COPY["features"]
     on = [labels[key] for key, value in enabled.items() if value and key not in unsupported]
     off = [labels[key] for key, value in enabled.items() if not value and key not in unsupported]
@@ -86,16 +101,19 @@ def summarize_translation_preprocessing(
             labels[key] + (COPY["unsupported_enabled"] if value else "")
             for key, value in enabled.items() if key in unsupported
         ]
-        lines.append(COPY["unsupported"].format(items="、".join(items)))
+        lines.append(unsupported_template.format(items="、".join(items)))
 
     glossary_path = resolve_glossary_path(
         resolve_configured_glossary_value(config), game_root=game_root,
     )
     macro_file = scope.get("macro_setting_file")
-    # Sync has a default file; Batch only loads a file when configured.
+    if batch and engine == "sugarcube" and not macro_file:
+        macro_file = _section(config, "sync").get("macro_setting_file")
+    # Sync (and SugarCube Batch, which reuses sync.macro_setting_file) has a
+    # default file; Ren'Py/MV Batch only loads a file when configured.
     macro_path = (
         resolve_macro_setting_path(macro_file, game_root=game_root)
-        if macro_file or not batch else ""
+        if macro_file or not batch or engine == "sugarcube" else ""
     )
     inline_macro = batch and any(
         isinstance(value, str) and bool(value.strip())
@@ -110,7 +128,7 @@ def summarize_translation_preprocessing(
         COPY["glossary_path"].format(path=glossary_path),
         COPY["macro_path"].format(path=macro_path or COPY["not_configured"]),
     ]
-    if batch:
+    if batch and "project_analysis_brief" not in unsupported:
         details.append(COPY["analysis_build"].format(
             state=COPY["on"] if flags["project_analysis_enabled"] else COPY["off"],
         ))
