@@ -215,6 +215,9 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
     SettingField('sugarcube_output_html', ('sugarcube', 'output_html'),
                  SUGARCUBE_PROJECT_COPY['output_label'], SUGARCUBE_PROJECT_COPY['output_description'],
                  'str', '', '项目与资源', allow_empty=True),
+    SettingField('sugarcube_localize_builtin_ui', ('sugarcube', 'localize_builtin_ui'),
+                 SUGARCUBE_PROJECT_COPY['builtin_ui_label'], SUGARCUBE_PROJECT_COPY['builtin_ui_description'],
+                 'bool', False, '项目与资源', inherit_on_null=False),
     SettingField('sugarcube_confirmed_wiki_literals_file', ('sugarcube', 'confirmed_wiki_literals_file'),
                  SUGARCUBE_PROJECT_COPY['wiki_literals_label'], SUGARCUBE_PROJECT_COPY['wiki_literals_description'],
                  'str', '', '项目与资源', allow_empty=True),
@@ -1630,6 +1633,8 @@ def _existing_raw_accepted_by_runtime(
         "sugarcube_confirmed_wiki_literals_file",
     }:
         return isinstance(raw, str)
+    if field.key == "sugarcube_localize_builtin_ui":
+        return type(raw) is bool
     if field.key == "sugarcube_candidate_ids":
         return isinstance(raw, list) and all(isinstance(item, str) for item in raw)
     if field.key in {

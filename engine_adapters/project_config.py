@@ -203,6 +203,7 @@ class SugarCubeProjectConfig:
     batch_max_requests: int = DEFAULT_SUGARCUBE_BATCH_MAX_REQUESTS
     batch_max_enqueued_tokens: int = DEFAULT_SUGARCUBE_BATCH_MAX_ENQUEUED_TOKENS
     confirmed_wiki_literals_file: Path | None = None
+    localize_builtin_ui: bool = False
 
 
 def read_sugarcube_project_config(
@@ -271,8 +272,12 @@ def read_sugarcube_project_config(
         if type(value) is not int or not 1 <= value <= SUGARCUBE_RUN_BUDGET_MAX:
             raise ValueError(f"sugarcube.{name} must be an integer from 1 to {SUGARCUBE_RUN_BUDGET_MAX}.")
         budget[name] = value
+    localize_builtin_ui = section.get("localize_builtin_ui", False)
+    if type(localize_builtin_ui) is not bool:
+        raise ValueError("sugarcube.localize_builtin_ui must be a boolean.")
     return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping,
-                                  confirmed_wiki_literals_file=confirmation, **budget)
+                                  confirmed_wiki_literals_file=confirmation,
+                                  localize_builtin_ui=localize_builtin_ui, **budget)
 
 
 def _path(value: Any, base: Path, label: str) -> Path:

@@ -35,6 +35,7 @@ from .contracts import (
     WritebackPlan,
 )
 from .coverage import build_coverage_report, digest_json
+from .sugarcube_l10n import localize_builtin_ui as localize_runtime_ui
 from .sugarcube_markup import (
     FORMAT_VERSION,
     Story,
@@ -638,7 +639,14 @@ class SugarCubeAdapter:
         project: ProjectDiscovery,
         validated: Sequence[ValidatedTranslation],
         live_sources: Sequence[SourceDocument],
+        *,
+        localize_builtin_ui: bool = False,
     ) -> bytes:
-        """Render the complete export preview, preserving the original BOM and untouched bytes."""
+        """Render the verified passage edits and any opted-in stock runtime UI localization."""
         _, preview = self._plan_and_preview(project, validated, live_sources)
-        return preview
+        if not localize_builtin_ui or not validated:
+            return preview
+        bom = BOM_UTF8 if preview.startswith(BOM_UTF8) else b""
+        html = preview[len(bom):].decode("utf-8")
+        localized = localize_runtime_ui(html, project.target_language)
+        return bom + localized.encode("utf-8")

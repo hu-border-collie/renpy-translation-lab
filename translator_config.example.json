@@ -11,6 +11,7 @@
     "source_html": "",
     "output_html": "",
     "confirmed_wiki_literals_file": "",
+    "localize_builtin_ui": false,
     "request_grouping": "file_order",
     "candidate_ids": [],
     "max_total_attempts_per_run": 100,

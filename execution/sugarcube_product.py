@@ -121,7 +121,12 @@ def _evaluate(store, snapshot, *, quality_policy, glossary_file, include_advisor
         binding["revisions"] = revision_digest
     preview = snapshot.sync.adapter.render_html(
         snapshot.project, validated, snapshot.sync.adapter.read_live_documents(snapshot.project),
+        localize_builtin_ui=snapshot.settings.localize_builtin_ui,
     )
+    if snapshot.settings.localize_builtin_ui:
+        # Keep existing opt-out checks compatible and bind opt-in even when
+        # the current runtime already contains the built-in translations.
+        binding["localize_builtin_ui"] = True
     quality_manifest = {
         **translation_quality.manifest_quality_policy_fields(runtime_policy=quality_policy),
         "glossary_file": str(glossary_file or ""),
@@ -254,7 +259,7 @@ def apply_run(store, load_snapshot, *, quality_policy=None, glossary_file=""):
             or not bound_preview.is_file()
             or atomic_io.file_sha256(bound_preview) != binding["preview_sha256"]
         ):
-            raise ValueError("SugarCube source, results, quality policy, destination or preview changed.")
+            raise ValueError("SugarCube source, results, quality policy, export settings or preview changed.")
         target = snapshot.settings.output_html
         journal = store.run_dir / ".sugarcube_apply_transaction.json"
         lock_name = payload_sha256(os.path.normcase(target)) + ".lock"
@@ -270,7 +275,8 @@ def apply_run(store, load_snapshot, *, quality_policy=None, glossary_file=""):
             if digest is None:
                 def validate_commit():
                     current = load_snapshot()
-                    if current.sync.source_identity != snapshot.sync.source_identity:
+                    if (current.sync.source_identity != snapshot.sync.source_identity
+                            or current.settings.localize_builtin_ui != snapshot.settings.localize_builtin_ui):
                         raise ValueError("SugarCube project changed during export.")
 
                 atomic_io.atomic_write_many_bytes(

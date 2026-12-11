@@ -23693,7 +23693,7 @@ def build_arg_parser():
             'history_recovery_pending while history updates remain, or already_applied '
             'when post-write work is complete. SugarCube checks a run ID and '
             'returns a bound HTML preview when the writeback gate allows it. '
-            'Run check again after sugarcube-revise to refresh the preview.'
+            'Run check again after sugarcube-revise or changing sugarcube.localize_builtin_ui.'
         ),
     )
     add_machine_output_argument(check_parser)
@@ -23797,7 +23797,8 @@ def build_arg_parser():
         help='Apply downloaded results back into tl files, export changed files only, '
              'or write back and export the same rendered result.',
         description='Apply a checked translation preview. Repeating apply for a Durable Sync run '
-                    'can resume pending Ren\'Py history updates and replay saved embedding responses locally.',
+                    'can resume pending Ren\'Py history updates and replay saved embedding responses locally. '
+                    'For SugarCube, apply uses the preview bound to sugarcube.localize_builtin_ui at check time.',
     )
     add_machine_output_argument(apply_parser)
     apply_parser.add_argument(

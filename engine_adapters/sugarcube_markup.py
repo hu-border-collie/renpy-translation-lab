@@ -24,6 +24,7 @@ class Story:
     attributes: dict[str, str]
     passages: tuple[Passage, ...]
     assets: tuple[tuple[str, int], ...]
+    runtime_scripts: tuple[tuple[int, int] | None, ...] = ()
 
 
 class _ExportParser(HTMLParser):
@@ -36,6 +37,8 @@ class _ExportParser(HTMLParser):
         self.active: tuple[dict[str, str], int] | None = None
         self.passages: list[Passage] = []
         self.assets: list[tuple[str, int]] = []
+        self.runtime_scripts: list[tuple[int, int] | None] = []
+        self.runtime_start: int | None = None
 
     def absolute_position(self) -> int:
         line, column = self.getpos()
@@ -62,10 +65,21 @@ class _ExportParser(HTMLParser):
             asset_id = attributes.get("id", "")
             if asset_id in {"twine-user-script", "twine-user-stylesheet"}:
                 self.assets.append((asset_id, self.absolute_position()))
+            if tag == "script" and ("id", "script-sugarcube") in attrs:
+                self.runtime_scripts.append(None)
+                script_type = attributes.get("type", "").strip().lower()
+                if (not self.in_story and len(attributes) == len(attrs)
+                        and not attributes.keys() & {"src", "nomodule"}
+                        and script_type in {"", "text/javascript", "application/javascript"}):
+                    raw_tag = self.get_starttag_text()
+                    assert raw_tag is not None
+                    self.runtime_start = self.absolute_position() + len(raw_tag)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self.active is not None or tag in {"tw-storydata", "tw-passagedata"}:
             raise ValueError("sugarcube.export.invalid_structure")
+        if tag == "script" and ("id", "script-sugarcube") in attrs:
+            self.runtime_scripts.append(None)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "tw-passagedata" and self.active is not None:
@@ -82,6 +96,9 @@ class _ExportParser(HTMLParser):
             self.in_story = False
         elif tag == "tw-passagedata":
             raise ValueError("sugarcube.export.invalid_structure")
+        elif tag == "script" and self.runtime_start is not None:
+            self.runtime_scripts[-1] = (self.runtime_start, self.absolute_position())
+            self.runtime_start = None
 
     def handle_comment(self, data: str) -> None:
         if self.active is not None:
@@ -119,7 +136,7 @@ def read_story(text: str) -> Story:
         or len(ids) != len(parser.passages)
     ):
         raise ValueError("sugarcube.export.invalid_passage_identity")
-    return Story(attrs, tuple(parser.passages), tuple(parser.assets))
+    return Story(attrs, tuple(parser.passages), tuple(parser.assets), tuple(parser.runtime_scripts))
 
 
 _SPECIAL_PASSAGES = {
