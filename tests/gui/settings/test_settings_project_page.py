@@ -150,6 +150,21 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         self.assertEqual(self.page.collect()[key], "scene")
         self.assertEqual(self.page.validate(), [])
 
+
+    def test_builtin_ui_is_optional_and_uses_the_runtime_boolean_contract(self) -> None:
+        from gui_qt.settings.settings_schema import apply_advanced_settings, read_advanced_settings
+
+        key = "sugarcube_localize_builtin_ui"
+        config = {"engine": "sugarcube"}
+        self.page.load(read_advanced_settings(config))
+        self.assertFalse(self.page.field_widgets[key].isChecked())
+        self.page.field_widgets[key].setChecked(True)
+        self.assertEqual(self.page.validate(), [])
+        apply_advanced_settings(config, dict(self.page.collect()))
+        self.assertIs(config["sugarcube"]["localize_builtin_ui"], True)
+        self.page.load(read_advanced_settings(config))
+        self.assertTrue(self.page.field_widgets[key].isChecked())
+
     def test_sugarcube_run_budget_settings_round_trip(self) -> None:
         from gui_qt.settings.settings_schema import apply_advanced_settings, read_advanced_settings
 

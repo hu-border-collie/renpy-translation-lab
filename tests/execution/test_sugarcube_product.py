@@ -23,6 +23,7 @@ from execution.durable_sync_executor import ProviderFailure
 from execution.sync_run_contracts import ErrorCategory
 from execution.sync_run_store import SyncRunStore
 from tests.support.fake_gemini_batch import FakeGeminiBatch
+from tests.support.sugarcube_l10n_fixture import RUNTIME_TAG, fixture_runtime_digests
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / 'fixtures' / 'sugarcube_2373' / 'short_event.html'
@@ -1379,6 +1380,58 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertIn('check', checked['result'], checked)
         self.assertEqual(checked['result']['check']['writeback_gate']['decision'], 'allow', checked)
         return Path(checked['artifacts']['preview_html'])
+
+
+    def test_builtin_ui_setting_is_bound_to_the_checked_sync_export(self):
+        source = b"\xef\xbb\xbf" + self.original.replace(b"</body>", RUNTIME_TAG.encode() + b"</body>")
+        self.source.write_bytes(source)
+        run = self.completed()
+        untranslated_ui = self.check(run).read_bytes()
+        self.assertIn(RUNTIME_TAG.encode(), untranslated_ui)
+        self.config['sugarcube']['localize_builtin_ui'] = True
+        self.save_config()
+        with fixture_runtime_digests():
+            self.assertEqual(self.cli('apply', run, '--force')[1]['error']['code'], 'STALE_CHECK')
+            self.assertFalse(self.output.exists())
+            preview = self.check(run).read_bytes()
+            self.assertTrue(preview.startswith(b"\xef\xbb\xbf"))
+            self.assertIn(rb'textSave:"\u5b58\u6863"', preview)
+            self.assertEqual(read_story(preview.decode('utf-8-sig')).passages,
+                             read_story(untranslated_ui.decode('utf-8-sig')).passages)
+            self.assertTrue(self.cli('apply', run)[1]['ok'])
+        self.assertEqual(self.output.read_bytes(), preview)
+        self.assertEqual(self.source.read_bytes(), source)
+
+    def test_enabled_builtin_ui_blocks_check_when_runtime_is_missing(self):
+        run = self.completed()
+        self.config['sugarcube']['localize_builtin_ui'] = True
+        self.save_config()
+        _, checked = self.cli('check', run)
+        gate = checked['result']['check']['writeback_gate']
+        self.assertEqual(gate['decision'], 'deny', checked)
+        self.assertIn('one inline script-sugarcube', gate['reason'])
+        self.assertFalse((checked.get('artifacts') or {}).get('preview_html'))
+        self.assertEqual(self.cli('apply', run, '--force')[1]['error']['code'], 'STALE_CHECK')
+        self.assertFalse(self.output.exists())
+
+    def test_builtin_ui_uses_the_same_bound_preview_for_batch(self):
+        source = self.original.replace(b"</body>", RUNTIME_TAG.encode() + b"</body>")
+        self.source.write_bytes(source)
+        self.config['sugarcube']['localize_builtin_ui'] = True
+        self.save_config()
+        target = str(self.build_fake_batch(max_requests=30) / 'manifest.json')
+        remote = FakeGeminiBatch()
+        with mock.patch.object(batch, 'create_batch_client', return_value=remote):
+            _, sent = self.cli('submit', target, '--part', '1')
+            self.assertTrue(sent['ok'], sent)
+            remote.complete(sent['result']['parts'][0]['job_name'], translate=lambda row: row['text'])
+            self.assertEqual(self.cli('download', target, '--part', '1')[1]['status'], 'complete')
+        with fixture_runtime_digests():
+            preview = self.check(target).read_bytes()
+            self.assertIn(rb'textSave:"\u5b58\u6863"', preview)
+            self.assertTrue(self.cli('apply', target)[1]['ok'])
+        self.assertEqual(self.output.read_bytes(), preview)
+        self.assertEqual(self.source.read_bytes(), source)
 
     def test_doctor_start_check_preview_apply(self):
         _, doctor = self.cli('doctor')

@@ -1497,12 +1497,12 @@ def sugarcube_cli_commands(python_exe: str, batch_script_path: str) -> list[Diag
         ('回收父任务已提交分包', ['sugarcube-batch-collect', '<PARENT_MANIFEST>']),
         ('为父任务缺口创建小 Batch', ['sugarcube-batch-retry', '<PARENT_MANIFEST>']),
         ('启动或继续父任务 Sync 补译', ['sugarcube-batch-sync', '<PARENT_MANIFEST>']),
-        ('检查 Batch 父任务并生成预览', ['check', '<MANIFEST>']),
+        (SUGARCUBE_PROJECT_COPY['batch_check_command'], ['check', '<MANIFEST>']),
         ('写出 Batch 译版 HTML', ['apply', '<MANIFEST>']),
         ('SugarCube 同步翻译', ['sync-start']),
         (SUGARCUBE_PROJECT_COPY['resume_command'], ['sync-resume', '<RUN>']),
         (SUGARCUBE_PROJECT_COPY['derive_command'], ['sync-derive', '<RUN>']),
-        ('检查 SugarCube 结果并生成 HTML 预览', ['check', '<RUN>']),
+        (SUGARCUBE_PROJECT_COPY['sync_check_command'], ['check', '<RUN>']),
         ('写出 SugarCube 译版 HTML', ['apply', '<RUN>']),
     ]
     return [
