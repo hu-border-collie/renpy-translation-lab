@@ -370,6 +370,13 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
         self.assertIn("compare-variants", by_label["翻译 A/B 对比（试跑）"])
         self.assertIn("--dry-run", by_label["翻译 A/B 对比（试跑）"])
 
+    def test_sugarcube_check_reference_mentions_body_mismatch_for_sync_and_batch(self):
+        from gui_qt.diagnostics_context import sugarcube_cli_commands
+
+        checks = [c for c in sugarcube_cli_commands('python', 'batch.py') if ' check ' in c.command]
+        self.assertEqual(len(checks), 2)
+        self.assertTrue(all('提示疑似正文错配' in c.label for c in checks))
+
     def test_mv_batch_reference_keeps_batch_and_excludes_ab_and_version_assets(self):
         manifest = {
             "mode": "translation",

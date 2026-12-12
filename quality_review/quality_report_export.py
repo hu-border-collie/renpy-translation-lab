@@ -90,8 +90,15 @@ def finding_evidence_lines(reason_code: str, evidence: str) -> tuple[str, ...]:
     if not isinstance(target, Mapping) or not isinstance(matched, Mapping):
         return fallback
 
-    lines = ['跨页正文译文相同，含相邻条目佐证' if data.get('signal') == 'adjacent_cross_passage'
-             else '同页互斥分支的正文译文相同']
+    headings = {
+        'adjacent_cross_passage': '跨页正文译文相同，含相邻条目佐证',
+        'exclusive_branch': '同页互斥分支的正文译文相同',
+        'similar_cross_passage': '跨页正文译文相近，含同序佐证',
+    }
+    lines = [headings.get(str(data.get('signal')), '正文疑似错配')]
+    similarity = data.get('similarity')
+    if isinstance(similarity, (float, int)) and 0 <= similarity <= 1:
+        lines.append(f'译文可见文字相似度 {similarity:.1%}')
     for label, site in (('定位', target), ('对照', matched)):
         location = f"{site.get('passage', '')} · 第 {site.get('line', '?')} 行"
         branches = site.get('branch')
@@ -105,6 +112,11 @@ def finding_evidence_lines(reason_code: str, evidence: str) -> tuple[str, ...]:
         lines.append(f"对照 ID {matched['item_id']}")
     if matched.get('source'):
         lines.append(f"对照原文 {matched['source']}")
+    if matched.get('translation'):
+        lines.append(f"对照译文 {matched['translation']}")
+    supporting = data.get('supporting_match')
+    if isinstance(supporting, Mapping) and supporting.get('target_id') and supporting.get('matched_id'):
+        lines.append(f"同序佐证 ID {supporting['target_id']} ↔ {supporting['matched_id']}")
     adjacent = data.get('adjacent_match')
     if isinstance(adjacent, Mapping) and adjacent.get('target_id') and adjacent.get('matched_id'):
         lines.append(f"相邻匹配 ID {adjacent['target_id']} ↔ {adjacent['matched_id']}")
