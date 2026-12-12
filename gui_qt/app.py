@@ -3585,6 +3585,15 @@ class MainWindow(QMainWindow):
             project_analysis_inject_enabled=analysis_flags["inject_enabled"],
         )
         page.set_task_running(running, self._active_command)
+        context_page = self._context_page()
+        if context_page is not None:
+            project_page = self._project_page()
+            context_engine = (
+                project_page.current_engine()
+                if project_page is not None and project_page.current_engine()
+                else self._active_project_engine()
+            )
+            context_page.set_engine(context_engine)
 
     def _refresh_context_library_panel(self, *, running: bool | None = None) -> None:
         """Synchronously refresh status for explicit lifecycle/config changes."""
@@ -4246,7 +4255,13 @@ class MainWindow(QMainWindow):
         for surface in (page.widget, page.widget.viewport(), page.body):
             if surface is not None:
                 self._style_themed_surface(surface)
+        page.set_engine(self._active_project_engine())
         return page
+
+    def _on_settings_project_engine_changed(self, engine: str) -> None:
+        context_page = self._context_page()
+        if context_page is not None:
+            context_page.set_engine(engine)
 
     def _create_advanced_settings_page(self):
         """Build the migrated Advanced Settings page and alias its widgets."""
@@ -4411,6 +4426,7 @@ class MainWindow(QMainWindow):
                 getattr(self, "_sdk_install_worker", None) is not None
                 and self._sdk_install_worker.isRunning()
             ),
+            on_engine_changed=self._on_settings_project_engine_changed,
         )
         self.__dict__["_project_settings_page"] = page
         page.attach_widget_aliases(self)
@@ -17631,6 +17647,12 @@ class MainWindow(QMainWindow):
                             ):
                                 context_snapshot[key] = advanced_values[key]
                         context_page.load(context_snapshot)
+                        context_engine = (
+                            project_page.current_engine()
+                            if project_page is not None and project_page.current_engine()
+                            else self._active_project_engine()
+                        )
+                        context_page.set_engine(context_engine)
                     advanced_page = self._advanced_page()
                     if advanced_page is not None and (
                         want is None or "advanced" in want
