@@ -114,6 +114,23 @@ class QualityFindingsReportTests(unittest.TestCase):
         self.assertIn('对照 Signal Tower · 第 11 行 · if $storm', details)
         self.assertIn('对照 ID matched-id', details)
 
+    def test_sugarcube_similar_passages_show_comparison_and_witness(self):
+        from quality_review import translation_quality
+
+        item = translation_quality.make_sugarcube_body_mismatch_finding(
+            {'item_id': 'second', 'source': 'The ferry leaves.', 'translation': '塔楼上的钟响了。'},
+            {'signal': 'similar_cross_passage', 'similarity': 0.875,
+             'target': {'passage': 'Pier', 'line': 8, 'item_id': 'second'},
+             'matched': {'passage': 'Tower', 'line': 2, 'item_id': 'first',
+                         'source': 'The bell rings.', 'translation': '塔楼上的钟声响了。'},
+             'supporting_match': {'target_id': 'later', 'matched_id': 'earlier'}},
+        )
+        details = '\n'.join(build_quality_findings_report({}, report_text=json.dumps(item)).detail_lines)
+        self.assertIn('译文可见文字相似度 87.5%', details)
+        self.assertIn('对照译文 塔楼上的钟声响了。', details)
+        self.assertIn('同序佐证 ID later ↔ earlier', details)
+        self.assertNotIn('互斥分支', details)
+
     def test_quality_issues_report_ready_uses_manifest_gate(self):
         self.assertTrue(
             quality_issues_report_ready(

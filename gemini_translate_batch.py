@@ -23693,6 +23693,8 @@ def build_arg_parser():
             'history_recovery_pending while history updates remain, or already_applied '
             'when post-write work is complete. SugarCube checks a run ID and '
             'returns a bound HTML preview when the writeback gate allows it. '
+            'SugarCube quality reports flag corroborated cross-passage translation similarities '
+            'for review without blocking writeback. '
             'Run check again after sugarcube-revise or changing sugarcube.localize_builtin_ui.'
         ),
     )

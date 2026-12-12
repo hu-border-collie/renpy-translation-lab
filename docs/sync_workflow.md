@@ -259,7 +259,11 @@ python gemini_translate_batch.py sugarcube-batch-verify <NEW_DIR>/manifest.json
 
 若要把存档、读档、重启和侧栏无障碍标签等内置界面转为简体中文，将 `sugarcube.localize_builtin_ui` 设为 `true`（默认 `false`）。该选项支持官方标准的 SugarCube 2.37.3 Twine 2 导出，自定义或缺失的运行时会给出检查阻断原因。设置只在预览和独立译版中使用。变更设置后重新运行 `check`、核对浏览器预览，再执行 `apply`。原始 HTML 保持不变。 [SugarCube 2.37.3 官方发布](https://github.com/tmedwards/sugarcube-2/releases/tag/v2.37.3)
 
-SugarCube Sync 和 Gemini Batch 的 `check` 会在质量报告中列出 `quality.sugarcube.body_mismatch`。规则只检查较长且完全相同的有效正文译文，要求两处原文明显不同，并有跨页相邻正文按顺序一致或同页互斥分支的证据。报告给出两个 occurrence 的 passage、行号、分支和对照原文，供人工判断哪处需要订正。没有相同译文作佐证的孤立交换由人工复核。该诊断始终作为报警，既有写回门禁照常生效。`check --output json` 的 `artifacts.quality_findings` 给出报告路径。
+SugarCube Sync 和 Gemini Batch 的 `check` 会在质量报告中列出 `quality.sugarcube.body_mismatch`。规则只检查较长的有效正文，要求两处原文明显不同。完全相同的译文仍按跨页相邻同序或同页互斥分支判定。跨页近似译文还可由附近另一对同序匹配佐证，两组位置不能重叠。报告列出两处的 passage、行号、分支和对照原文。近似匹配另列对照译文、可见文字相似度及佐证 ID，供人工判断哪处需要订正。
+
+近似检查按源文件顺序在前 128 个已校验位置内查找，忽略占位符和标点。仅比较原译文各不超过 1,024 字符、译文至少含 24 个字母或汉字的候选。两对译文的相似度均须达到 65%，其中一对至少达到 80%。重复模板、多重匹配、孤立交换或相距过远的错配可能无法报告，零报警不能证明语义正确。
+
+该诊断始终作为报警，既有写回门禁照常生效。`check --output json` 的 `artifacts.quality_findings` 给出报告路径。
 
 使用同一父清单逐包操作，编号从 1 开始。每个父任务允许一个活动分包。上包进入终态后可提交下一包。远端操作使用冻结 Gemini 配置的凭据，接续时应保留原上传凭据和包目录。
 

@@ -1801,6 +1801,19 @@ class SugarCubeProductTests(unittest.TestCase):
         self.model.assert_not_called()
 
     def test_body_mismatch_reports_cross_passage_and_exclusive_branch_evidence(self):
+        self._exercise_body_mismatch(near=False)
+
+    def test_check_help_describes_advisory_similarity_reports(self):
+        parser = batch.build_arg_parser()
+        with redirect_stdout(StringIO()) as output, self.assertRaises(SystemExit) as status:
+            parser.parse_args(['check', '--help'])
+        self.assertEqual(status.exception.code, 0)
+        self.assertIn('for review without blocking writeback', ' '.join(output.getvalue().split()))
+
+    def test_similar_body_warnings_survive_sync_and_batch_check_without_blocking_apply(self):
+        self._exercise_body_mismatch(near=True)
+
+    def _exercise_body_mismatch(self, *, near):
         reason = 'quality.sugarcube.body_mismatch'
         shared = 'The evening ferry returns to this pier after the final bell.'
         shared_translation = '傍晚的渡船会在最后一遍钟声响过以后回到这座码头，准备接运返航的旅客。'
@@ -1826,6 +1839,8 @@ class SugarCubeProductTests(unittest.TestCase):
         diagram_translation = '学徒把一份刚画好的施工图挪到工坊的台灯下，准备检查每个连接处的位置。'
         pump_translation = '工程师关紧沉重的铸铁阀门，准备排干泵房里不断淹过台阶的积水。'
         gauge_translation = '调压站压力表上的油漆刻度被一层厚厚的铁锈遮住，已经完全无法辨认。'
+        crates_translation = pump_translation.replace('关紧', '关上') if near else pump_translation
+        skiff_translation = gauge_translation.replace('遮住', '覆盖') if near else gauge_translation
         lamp_label_translation = '检查提灯'
         cargo_label_revision = '清点货物'
         branch_translation = '船长把那架测绘用的望远镜锁进了观测站的柜子，然后回到走廊里等候消息。'
@@ -1848,7 +1863,7 @@ class SugarCubeProductTests(unittest.TestCase):
         self.source.write_bytes(sample)
         translations = {
             key: key_translation, cargo: key_translation, diagram: diagram_translation, tide: diagram_translation,
-            pump: pump_translation, crates: pump_translation, gauge: gauge_translation, skiff: gauge_translation,
+            pump: pump_translation, crates: crates_translation, gauge: gauge_translation, skiff: skiff_translation,
             lamp_label: lamp_label_translation, cargo_label: lamp_label_translation,
             shared: shared_translation, branch_one: branch_translation, branch_two: branch_translation,
             unrelated_one: unrelated_translation, unrelated_two: unrelated_translation,
@@ -1891,7 +1906,13 @@ class SugarCubeProductTests(unittest.TestCase):
         for row, evidence in alerts:
             self.assertEqual(evidence['target']['item_id'], row['item_id'])
             self.assertNotEqual(evidence['matched']['item_id'], row['item_id'])
-            if evidence['signal'] == 'adjacent_cross_passage':
+            if near and row['source'] in (crates, skiff):
+                self.assertEqual(evidence['signal'], 'similar_cross_passage')
+                self.assertEqual(evidence['matched']['passage'], 'Pump Station')
+                self.assertIn(evidence['matched']['translation'], (pump_translation, gauge_translation))
+                self.assertLess(evidence['similarity'], 1)
+                self.assertEqual(evidence['supporting_match']['target_id'], target_ids[support[row['source']]])
+            elif evidence['signal'] == 'adjacent_cross_passage':
                 self.assertEqual(evidence['target']['passage'], 'Wharf Office')
                 self.assertEqual(evidence['matched']['passage'], sources[row['source']])
                 self.assertEqual(evidence['adjacent_match']['target_id'], target_ids[support[row['source']]])
@@ -1926,6 +1947,7 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertIn(f'[[&quot;{lamp_label_translation}&quot;-&gt;Trip Record]]', passages['Lantern Shop'])
         for translation in (pump_translation, gauge_translation):
             self.assertIn(translation, passages['Pump Station'])
+        for translation in (crates_translation, skiff_translation):
             self.assertIn(translation, wharf)
 
         self.output = self.root / 'build' / 'mismatch-batch.html'
