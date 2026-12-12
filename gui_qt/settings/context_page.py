@@ -90,6 +90,9 @@ class ContextSettingsPage(QObject):
         self.error_labels: dict[str, QLabel] = {}
         self._default_tooltips: dict[str, str] = {}
         self.widget, self.body = self._build_widgets()
+        for _key, widget in self._iter_managed_widgets():
+            if isinstance(widget, QCheckBox):
+                widget.toggled.connect(self._on_managed_checkbox_toggled)
         self._refresh_engine_availability()
         self._baseline = dict(self.collect())
 
@@ -246,6 +249,10 @@ class ContextSettingsPage(QObject):
             self.engine_notice.setVisible(True)
         else:
             self.engine_notice.setVisible(False)
+
+    def _on_managed_checkbox_toggled(self, _checked: bool = False) -> None:
+        if not self._loading:
+            self._refresh_engine_availability()
 
     def set_task_running(self, running: bool) -> None:
         self._task_running = bool(running)

@@ -140,7 +140,6 @@ class ContextSettingsPageContractTests(unittest.TestCase):
         self.assertTrue(self.page.field_widgets["batch_project_analysis_enabled"].isEnabled())
 
         self.page.field_widgets["batch_project_analysis_enabled"].setChecked(False)
-        self.page.set_engine("rpgmaker_mv")
         self.assertEqual(self.page.engine_notice.tone(), "info")
         self.assertFalse(self.page.field_widgets["batch_project_analysis_enabled"].isEnabled())
 
@@ -160,6 +159,14 @@ class ContextSettingsPageContractTests(unittest.TestCase):
         self.page.set_task_running(False)
         self.assertTrue(self.page.rag_enabled_cb.isEnabled())
         self.assertFalse(self.page.sync_inject_published_brief_cb.isEnabled())
+
+        # Unchecking enabled unsupported switches immediately locks them and clears warning tone.
+        self.page.rag_enabled_cb.setChecked(False)
+        self.assertFalse(self.page.rag_enabled_cb.isEnabled())
+        self.assertEqual(self.page.engine_notice.tone(), "warning")
+        self.page.source_index_enabled_cb.setChecked(False)
+        self.assertFalse(self.page.source_index_enabled_cb.isEnabled())
+        self.assertEqual(self.page.engine_notice.tone(), "info")
 
         # Switching back to Ren'Py hides notice and re-enables all controls.
         self.page.set_engine("renpy")
