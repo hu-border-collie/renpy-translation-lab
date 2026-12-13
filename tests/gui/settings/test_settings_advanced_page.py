@@ -364,6 +364,70 @@ class AdvancedSettingsPageContractTests(unittest.TestCase):
         self.assertEqual(self.page.error_labels["catalog_gemini_models"].text(), "")
         self.assertEqual(self.page.validate(), [])
 
+    def test_engine_filter_hides_unsupported_categories_and_toggles_all(self) -> None:
+        self.page.widget.show()
+        self._app.processEvents()
+
+        # Ren'Py shows all categories and hides engine_notice.
+        self.assertTrue(self.page.engine_notice.isHidden())
+        self.assertFalse(self.page._groups["订正"].isHidden())
+        self.assertFalse(self.page._groups["项目分析"].isHidden())
+        self.assertFalse(self.page._groups["同步剧情记忆"].isHidden())
+
+        # Save a value in a category that will be hidden under MV/SugarCube.
+        self.page.load({"batch_project_analysis_max_brief_chars": 1234})
+
+        # MV hides unsupported categories (订正, 项目分析, 最终审校, 剧情记忆) while keeping RAG/原文索引.
+        self.page.set_engine("rpgmaker_mv")
+        self.assertFalse(self.page.engine_notice.isHidden())
+        self.assertIn("RPG Maker MV", self.page.engine_notice.title())
+        self.assertEqual(self.page.engine_notice.action_button.text(), "显示全部参数")
+        self.assertFalse(self.page._groups["翻译吞吐"].isHidden())
+        self.assertFalse(self.page._groups["同步 RAG"].isHidden())
+        self.assertFalse(self.page._groups["原文索引"].isHidden())
+        self.assertTrue(self.page._groups["订正"].isHidden())
+        self.assertTrue(self.page._groups["项目分析"].isHidden())
+        self.assertTrue(self.page._groups["最终审校"].isHidden())
+        self.assertTrue(self.page._groups["同步剧情记忆"].isHidden())
+        mv_categories = [
+            self.page.category_combo.itemData(i)
+            for i in range(1, self.page.category_combo.count())
+        ]
+        self.assertIn("同步 RAG", mv_categories)
+        self.assertNotIn("项目分析", mv_categories)
+        self.assertEqual(self.page.collect()["batch_project_analysis_max_brief_chars"], 1234)
+
+        # Toggle button reveals all categories, and clicking again re-filters.
+        self.page.engine_notice.action_button.click()
+        self.assertFalse(self.page._groups["项目分析"].isHidden())
+        self.assertEqual(self.page.engine_notice.action_button.text(), "仅显示当前引擎")
+        self.page.engine_notice.action_button.click()
+        self.assertTrue(self.page._groups["项目分析"].isHidden())
+        self.assertEqual(self.page.engine_notice.action_button.text(), "显示全部参数")
+
+        # SugarCube hides RAG, 原文索引, 关键词提取, 订正, 项目分析, 最终审校, 剧情记忆.
+        self.page.set_engine("sugarcube")
+        self.assertFalse(self.page.engine_notice.isHidden())
+        self.assertIn("SugarCube", self.page.engine_notice.title())
+        self.assertFalse(self.page._groups["翻译吞吐"].isHidden())
+        self.assertFalse(self.page._groups["术语与风格"].isHidden())
+        self.assertTrue(self.page._groups["同步 RAG"].isHidden())
+        self.assertTrue(self.page._groups["原文索引"].isHidden())
+        self.assertTrue(self.page._groups["关键词提取"].isHidden())
+
+        # focus_issue on a hidden field reveals it so validation/jump works.
+        self.assertTrue(
+            self.page.focus_issue(
+                SettingsIssue("advanced", "batch_project_analysis_max_brief_chars", "invalid")
+            )
+        )
+        self.assertFalse(self.page._groups["项目分析"].isHidden())
+
+        # Switching back to Ren'Py hides the notice and restores all categories.
+        self.page.set_engine("renpy")
+        self.assertTrue(self.page.engine_notice.isHidden())
+        self.assertFalse(self.page._groups["同步剧情记忆"].isHidden())
+
 
 if __name__ == "__main__":
     unittest.main()

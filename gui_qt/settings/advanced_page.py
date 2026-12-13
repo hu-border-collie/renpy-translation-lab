@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from engine_adapters.project_config import SUPPORTED_ENGINES, engine_supports_operation
 from providers.gemini_model_catalog import allowed_gemini_rotation_models, write_model_catalog_extras
 
 from gui_qt.settings.settings_schema import (
@@ -33,6 +34,7 @@ from gui_qt.settings.settings_schema import (
     validate_value,
 )
 from ..user_copy import ADVANCED_SETTINGS_NAV_COPY as COPY
+from gui_qt.widgets.info_bar import InfoBar
 from gui_qt.widgets.widget_helpers import NoWheelComboBox
 from .field_widgets import (
     apply_setting_value_to_widget,
@@ -92,10 +94,13 @@ class AdvancedSettingsPage(QObject):
         self._actions = actions or SettingsPageActions()
         self._loading = False
         self._task_running = False
+        self._engine = "renpy"
+        self._show_all_engines = False
         self._baseline: dict[str, object] = {}
         self.field_widgets: dict[str, QWidget] = {}
         self.error_labels: dict[str, QLabel] = {}
         self._groups: dict[str, QGroupBox] = {}
+        self._category_order: list[str] = []
         self._field_rows: dict[str, tuple[object, object]] = {}
         self._matches: list[str] = []
         self._match_index = -1
@@ -150,6 +155,7 @@ class AdvancedSettingsPage(QObject):
                         translator_config=rotation_cfg,
                     )
             self._sync_rotation_enabled()
+            self._filter_fields()
             if not restore:
                 self._baseline = dict(self.collect())
         finally:
@@ -187,7 +193,15 @@ class AdvancedSettingsPage(QObject):
     def focus_issue(self, issue: SettingsIssue) -> bool:
         widget = self.field_widgets.get(issue.field_key)
         if widget is not None and hasattr(widget, "setFocus"):
+            field = next((f for f in ADVANCED_FIELDS if f.key == issue.field_key), None)
+            if (
+                field is not None
+                and not self._show_all_engines
+                and not self._category_supported_by_engine(field.category)
+            ):
+                self._show_all_engines = True
             self.search_edit.clear()
+            self._filter_fields()
             self.widget.ensureWidgetVisible(widget)
             widget.setFocus()
             return True
@@ -353,13 +367,115 @@ class AdvancedSettingsPage(QObject):
             self._field_rows[field.key] = (section, None)
         return group
 
+    def set_engine(self, engine: str) -> None:
+        """Filter unsupported categories for *engine*, preserving all values."""
+        cleaned = str(engine or "").strip()
+        normalized = cleaned if cleaned in SUPPORTED_ENGINES else "renpy"
+        if normalized == self._engine:
+            return
+        self._engine = normalized
+        self._show_all_engines = False
+        self._filter_fields()
+
+    def _toggle_show_all_engines(self) -> None:
+        self._show_all_engines = not self._show_all_engines
+        self._filter_fields()
+
+    def _category_supported_by_engine(self, category: str) -> bool:
+        if category == "关键词提取":
+            return engine_supports_operation(
+                self._engine, "build-keywords"
+            ) or engine_supports_operation(self._engine, "sync-keywords")
+        if category == "订正":
+            return engine_supports_operation(
+                self._engine, "build-revisions"
+            ) or engine_supports_operation(self._engine, "sync-revisions")
+        if category in {"同步 RAG", "批量 RAG"}:
+            return engine_supports_operation(self._engine, "bootstrap-rag")
+        if category in {"原文索引", "同步原文索引"}:
+            return engine_supports_operation(self._engine, "bootstrap-source-index")
+        if category == "上下文路径":
+            return engine_supports_operation(
+                self._engine, "bootstrap-rag"
+            ) or engine_supports_operation(self._engine, "bootstrap-source-index")
+        if category == "项目分析":
+            return engine_supports_operation(
+                self._engine, "project-analysis-build-structure"
+            )
+        if category == "最终审校":
+            return engine_supports_operation(self._engine, "final-review-start")
+        if category in {"同步剧情记忆", "批量剧情记忆"}:
+            return self._engine == "renpy"
+        return True
+
+    def _has_field_error(self, key: str) -> bool:
+        label = self.error_labels.get(key)
+        return bool(label is not None and label.text().strip())
+
+    def _category_eligible_for_engine(self, category: str) -> bool:
+        if self._show_all_engines or self._category_supported_by_engine(category):
+            return True
+        return any(
+            field.category == category and self._has_field_error(field.key)
+            for field in ADVANCED_FIELDS
+        )
+
+    def _refresh_category_combo(self) -> None:
+        blocked = self.category_combo.blockSignals(True)
+        try:
+            self.category_combo.clear()
+            self.category_combo.addItem(COPY["all_categories"], "")
+            for category in self._category_order:
+                if self._category_eligible_for_engine(category):
+                    self.category_combo.addItem(category, category)
+        finally:
+            self.category_combo.blockSignals(blocked)
+
+    def _refresh_engine_notice(self) -> None:
+        unsupported = [
+            category
+            for category in self._category_order
+            if not self._category_supported_by_engine(category)
+        ]
+        if not unsupported:
+            self.engine_notice.setVisible(False)
+            return
+        title_key = (
+            "engine_notice_title_mv"
+            if self._engine == "rpgmaker_mv"
+            else "engine_notice_title_sugarcube"
+        )
+        body_key = (
+            "engine_notice_showing_all"
+            if self._show_all_engines
+            else "engine_notice_hidden"
+        )
+        action_key = (
+            "show_current_engine"
+            if self._show_all_engines
+            else "show_all_engines"
+        )
+        self.engine_notice.set_content(
+            COPY[body_key].format(hidden=len(unsupported)),
+            title=COPY[title_key],
+            tone="info",
+            action_text=COPY[action_key],
+        )
+        self.engine_notice.setVisible(True)
+
     def _filter_fields(self) -> None:
         """Hide rows only; collection and the coordinator baseline stay intact."""
         query = self.search_edit.text().strip().casefold()
         self._matches = []
         for field in ADVANCED_FIELDS:
+            engine_visible = (
+                self._show_all_engines
+                or self._category_supported_by_engine(field.category)
+                or self._has_field_error(field.key)
+            )
             searchable = " ".join((field.label, field.key, ".".join(field.path))).casefold()
-            visible = not query or query in searchable
+            query_visible = not query or query in searchable
+            visible = engine_visible and query_visible
             owner, row = self._field_rows[field.key]
             if row is None:
                 owner.setVisible(visible)
@@ -369,6 +485,8 @@ class AdvancedSettingsPage(QObject):
                 self._matches.append(field.key)
         for category, group in self._groups.items():
             group.setVisible(any(f.category == category and f.key in self._matches for f in ADVANCED_FIELDS))
+        self._refresh_category_combo()
+        self._refresh_engine_notice()
         self._match_index = -1
         for button in (self.next_match_btn, self.previous_match_btn):
             button.setEnabled(bool(self._matches))
@@ -394,6 +512,8 @@ class AdvancedSettingsPage(QObject):
             return
         self.search_edit.clear()
         key = next(f.key for f in ADVANCED_FIELDS if f.category == category)
+        if key not in self._matches:
+            return
         self._match_index = (self._matches.index(key) - 1) % len(self._matches)
         self._focus_match()
         self.category_combo.setCurrentIndex(0)
@@ -409,6 +529,11 @@ class AdvancedSettingsPage(QObject):
         hint.setWordWrap(True)
         hint.setObjectName("config_hint_label")
         layout.addWidget(hint)
+        self.engine_notice = InfoBar("", tone="info")
+        self.engine_notice.setObjectName("advanced_engine_notice")
+        self.engine_notice.setVisible(False)
+        self.engine_notice.action_clicked.connect(self._toggle_show_all_engines)
+        layout.addWidget(self.engine_notice)
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(COPY["search"])
         self.search_edit.setAccessibleName(COPY["search_label"])
@@ -451,6 +576,7 @@ class AdvancedSettingsPage(QObject):
             if group_title == "模型目录":
                 group = self._build_model_catalog_group(owned)
                 self._groups[group_title] = group
+                self._category_order.append(group_title)
                 self.category_combo.addItem(group_title, group_title)
                 layout.addWidget(group)
                 continue
@@ -472,6 +598,7 @@ class AdvancedSettingsPage(QObject):
                 continue
             layout.addWidget(group)
             self._groups[group_title] = group
+            self._category_order.append(group_title)
             self.category_combo.addItem(group_title, group_title)
         layout.addStretch(1)
         return page, body

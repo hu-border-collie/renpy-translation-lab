@@ -1,10 +1,7 @@
 """Settings · 上下文 primary switches (GUI IA P2b / #165)."""
 from __future__ import annotations
 
-import json
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from gui_qt.settings.settings_schema import (

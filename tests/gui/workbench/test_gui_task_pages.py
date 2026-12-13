@@ -8,8 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import gemini_translate_batch as batch
-
 try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QScrollArea

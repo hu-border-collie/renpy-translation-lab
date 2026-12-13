@@ -2265,6 +2265,12 @@ ADVANCED_SETTINGS_NAV_COPY = {
     "matches": "匹配 {count} 项；按 Enter 定位，Tab 可进入字段。",
     "empty": "共 {count} 项设置；可搜索或跳转类别。",
     "no_matches": "没有匹配的设置；请修改关键词或清除搜索。",
+    "engine_notice_title_mv": "RPG Maker MV 高级参数过滤",
+    "engine_notice_title_sugarcube": "SugarCube 高级参数过滤",
+    "engine_notice_hidden": "已隐藏当前引擎未适配的 {hidden} 个分组，可随时展开查看全部参数。",
+    "engine_notice_showing_all": "当前正在显示全部引擎的高级参数（含 {hidden} 个当前引擎未适配分组）。",
+    "show_all_engines": "显示全部参数",
+    "show_current_engine": "仅显示当前引擎",
 }
 
 MODEL_PROFILES_PAGE_COPY = {

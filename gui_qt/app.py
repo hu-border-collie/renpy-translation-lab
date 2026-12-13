@@ -438,6 +438,7 @@ from .settings.gemini_catalog_widgets import (
     set_gemini_catalog_list_values,
     set_gemini_model_checklist_values,
 )
+from .settings.page_contract import SettingsIssue
 from .settings.registry import (
     CONFIG_SNAPSHOT_KEYS_BY_PAGE as _CONFIG_SNAPSHOT_KEYS_BY_PAGE,
     SETTINGS_CONFIG_PAGE_KEYS as _SETTINGS_CONFIG_PAGE_KEYS,
@@ -3586,14 +3587,18 @@ class MainWindow(QMainWindow):
         )
         page.set_task_running(running, self._active_command)
         context_page = self._context_page()
-        if context_page is not None:
+        advanced_page = self._advanced_page()
+        if context_page is not None or advanced_page is not None:
             project_page = self._project_page()
             context_engine = (
                 project_page.current_engine()
                 if project_page is not None and project_page.current_engine()
                 else self._active_project_engine()
             )
-            context_page.set_engine(context_engine)
+            if context_page is not None:
+                context_page.set_engine(context_engine)
+            if advanced_page is not None:
+                advanced_page.set_engine(context_engine)
 
     def _refresh_context_library_panel(self, *, running: bool | None = None) -> None:
         """Synchronously refresh status for explicit lifecycle/config changes."""
@@ -4262,6 +4267,9 @@ class MainWindow(QMainWindow):
         context_page = self._context_page()
         if context_page is not None:
             context_page.set_engine(engine)
+        advanced_page = self._advanced_page()
+        if advanced_page is not None:
+            advanced_page.set_engine(engine)
 
     def _create_advanced_settings_page(self):
         """Build the migrated Advanced Settings page and alias its widgets."""
@@ -4278,6 +4286,7 @@ class MainWindow(QMainWindow):
         for surface in (page.widget, page.widget.viewport(), page.body):
             if surface is not None:
                 self._style_themed_surface(surface)
+        page.set_engine(self._active_project_engine())
         return page
 
     def _create_appearance_settings_page(self):
@@ -11647,6 +11656,12 @@ class MainWindow(QMainWindow):
         else:
             page_key = "advanced"
         self._focus_settings_section(page_key)
+        if page_key == "advanced" and self._advanced_page() is not None:
+            self._advanced_page().focus_issue(SettingsIssue("advanced", key, ""))
+            return
+        if page_key == "project" and self._project_page() is not None:
+            self._project_page().focus_issue(SettingsIssue("project", key, ""))
+            return
         widget = getattr(self, "_advanced_setting_widgets", {}).get(key)
         if widget is not None:
             widget.setFocus()
@@ -17664,6 +17679,12 @@ class MainWindow(QMainWindow):
                         }
                         if advanced_snapshot:
                             advanced_page.load(advanced_snapshot)
+                        advanced_engine = (
+                            project_page.current_engine()
+                            if project_page is not None and project_page.current_engine()
+                            else self._active_project_engine()
+                        )
+                        advanced_page.set_engine(advanced_engine)
 
             if want is None or "project" in want:
                 # Project page is mostly read-only labels; refresh if present.
