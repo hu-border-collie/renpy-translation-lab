@@ -8,7 +8,7 @@ from providers.litellm_provider_config import custom_provider_registry
 
 try:
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication, QCompleter, QGroupBox, QLineEdit
+    from PySide6.QtWidgets import QApplication, QCompleter, QGroupBox
 
     from gui_qt.app import _RETIRED_LITELLM_WARMUP_WORKERS, MainWindow
 except ImportError as exc:

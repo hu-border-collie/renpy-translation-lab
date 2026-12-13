@@ -3815,7 +3815,6 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         self.assertFalse(self.window.recheck_btn.enabled)
 
     def test_copy_keyword_reports_to_game_parent_copies_successfully(self):
-        import shutil
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp_dir:

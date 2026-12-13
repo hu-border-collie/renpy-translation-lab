@@ -3,7 +3,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gui_qt.reports.check_failures_report import REASON_CATEGORY_REPAIR, REASON_CATEGORY_RETRY
 from gui_qt.reports.repair_report import (
     assess_repair_eligibility,
     build_derived_repair_report_path,

@@ -8,7 +8,6 @@ from unittest.mock import MagicMock
 
 try:
     from PySide6.QtCore import QPoint, Qt
-    from PySide6.QtGui import QGuiApplication
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (
         QApplication,
@@ -235,8 +234,19 @@ class GuiLogFocusTests(unittest.TestCase):
             for button in edits[-1].parentWidget().findChildren(QPushButton)
             if button.text() == "复制"
         )
-        copy_button.click()
-        self.assertEqual(QGuiApplication.clipboard().text(), fixture_command)
+        clipboard_state = {"text": ""}
+
+        class _StubClipboard:
+            def setText(self, value: str) -> None:
+                clipboard_state["text"] = value
+
+            def text(self) -> str:
+                return clipboard_state["text"]
+
+        stub_clipboard = _StubClipboard()
+        with mock.patch("gui_qt.app.QGuiApplication.clipboard", return_value=stub_clipboard):
+            copy_button.click()
+        self.assertEqual(stub_clipboard.text(), fixture_command)
 
     def test_task_output_is_visible_and_does_not_keep_resizing(self) -> None:
         self.window.resize(1280, 900)

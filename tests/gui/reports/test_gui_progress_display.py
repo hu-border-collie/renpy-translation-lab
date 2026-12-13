@@ -27,7 +27,6 @@ from gui_qt.reports.progress_display import (
     ProgressCounter,
     ProgressIdentity,
     ProgressMetric,
-    ProgressStage,
     UnifiedProgressSnapshot,
     coerce_progress_snapshot,
     format_progress_accessible_name,
