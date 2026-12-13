@@ -1,6 +1,7 @@
 """Fluent Design P3 feedback component tests (#606)."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -21,8 +22,9 @@ from gui_qt.user_copy import WRITEBACK_INFO_BAR_COPY
 
 try:
     from PySide6.QtGui import QImage
-    from PySide6.QtTest import QSignalSpy
-    from PySide6.QtWidgets import QApplication, QProgressBar, QScrollArea
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QSignalSpy, QTest
+    from PySide6.QtWidgets import QApplication, QProgressBar, QScrollArea, QTextEdit
 
     from gui_qt.app import MainWindow
     from gui_qt.widgets.info_bar import InfoBar, normalize_info_bar_tone
@@ -230,7 +232,7 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._app = QApplication.instance() or QApplication([])
 
-    def _batch_warning_window(self, width: int, height: int) -> MainWindow:
+    def _batch_warning_window(self, width: int, height: int, *, long_details: bool = False) -> MainWindow:
         resources = Path(__file__).resolve().parents[3] / "gui_qt" / "resources"
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         manifest = {
@@ -248,6 +250,9 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
         (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         summary = summarize_manifest_writeback(manifest)
         self.assertIsNotNone(summary)
+        if long_details:
+            records = [f"检查记录 {i}" for i in range(40)]
+            summary = replace(summary, facts=summary.facts + records)
         win = MainWindow(bootstrap_config={})
         self.addCleanup(win.deleteLater)
         self.addCleanup(gui_test_support.close_main_window, win)
@@ -271,7 +276,7 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
     def _assert_writeback_actions_visible(self, win: MainWindow) -> None:
         for widget in (
             win.apply_btn, win.export_writeback_btn, win.writeback_issues_toggle_btn,
-            win.writeback_info_bar.action_button,
+            win.writeback_info_bar.action_button, win.writeback_key_facts,
         ):
             self.assertTrue(widget.isVisible())
             self.assertEqual(widget.visibleRegion().boundingRect(), widget.rect(), widget.objectName())
@@ -279,7 +284,7 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
     def test_batch_warning_and_writeback_actions_fit_result_viewport(self) -> None:
         win = self._batch_warning_window(1280, 800)
         scroll = win.findChild(QScrollArea, "workbench_content_scroll")
-        for width, height in ((1280, 800), (960, 640)):
+        for width, height in ((1280, 800), (960, 640), (1600, 900)):
             with self.subTest(width=width, height=height):
                 win.resize(width, height)
                 win._finish_sidebar_animation()
@@ -291,9 +296,75 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
                     self._app.processEvents()
                 self.assertEqual(win.writeback_info_bar.tone(), "warning")
                 self.assertTrue(win.writeback_status_label.isHidden())
-                self.assertTrue(win.writeback_message_label.isVisible())
+                self.assertTrue(win.writeback_details.isVisible())
+                self.assertIn("3 个文件，约 120 处译文行", win.writeback_key_facts.text())
+                self.assertIn("未确认 2", win.writeback_key_facts.text())
                 self.assertTrue(win.apply_btn.isEnabled())
                 self._assert_writeback_actions_visible(win)
+
+    def test_writeback_summary_precedes_apply_in_keyboard_order(self) -> None:
+        win = self._batch_warning_window(960, 640, long_details=True)
+        win.activateWindow()
+        win._finish_sidebar_animation()
+        win._focus_workbench_status_tab(2)
+        win._finish_page_transition()
+        for _ in range(8):
+            self._app.processEvents()
+
+        action = win.writeback_info_bar.action_button
+        action.setFocus()
+        QTest.keyClick(action, Qt.Key.Key_Tab)
+        details = self._app.focusWidget()
+        self.assertIsInstance(details, QTextEdit)
+        self.assertTrue(details.isReadOnly())
+        self.assertTrue(details.accessibleName())
+        self.assertIn("3 个文件", details.accessibleDescription())
+        self.assertIn("未确认 2", details.accessibleDescription())
+        self.assertEqual(details.visibleRegion().boundingRect(), details.rect())
+        self.assertIn("可交付", details.toPlainText())
+        self.assertIn("manifest.json", details.toPlainText())
+        self.assertNotIn("将影响", details.toPlainText())
+        self.assertNotIn("未确认", details.toPlainText())
+        self.assertIn("将影响", "\n".join(win._current_writeback_summary().facts))
+
+        bar = details.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        QTest.keyClick(details, Qt.Key.Key_PageDown)
+        self.assertGreater(bar.value(), 0)
+        QTest.keyClick(details, Qt.Key.Key_PageUp)
+        self.assertEqual(bar.value(), 0)
+        QTest.keyClick(details, Qt.Key.Key_Down)
+        self.assertGreater(bar.value(), 0)
+        self._assert_writeback_actions_visible(win)
+        self.assertTrue(win.writeback_key_facts.isVisible())
+        QTest.keyClick(details, Qt.Key.Key_Tab)
+        self.assertIs(self._app.focusWidget(), win.apply_btn)
+        QTest.keyClick(win.apply_btn, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+        self.assertIs(self._app.focusWidget(), details)
+        QTest.keyClick(details, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+        self.assertIs(self._app.focusWidget(), action)
+
+    def test_writeback_summary_replaces_old_scope_and_scroll_position(self) -> None:
+        win = self._batch_warning_window(960, 640, long_details=True)
+        win._focus_workbench_status_tab(2)
+        for _ in range(8):
+            self._app.processEvents()
+        details = win.writeback_details
+        bar = details.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self.assertGreater(bar.value(), 0)
+        win._set_writeback_summary(WritebackSummary(
+            status="block", heading="检查未通过", message="源文件已变化。",
+            facts=[f"文件 {i}" for i in range(30)], findings=[], can_apply=False,
+        ))
+        self._app.processEvents()
+        self.assertTrue(win.writeback_key_facts.isHidden())
+        self.assertNotIn("3 个文件", details.accessibleDescription())
+        self.assertEqual(bar.value(), 0)
+        self.assertIn("文件 29", details.toPlainText())
+        self.assertNotIn("源文件已变化", details.toPlainText())
+        self.assertNotIn("manifest.json", details.toPlainText())
+        self.assertFalse(win.apply_btn.isEnabled())
 
     def test_rapid_result_switch_keeps_actions_visible_after_reflow(self) -> None:
         for animate in (True, False):
@@ -421,7 +492,7 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
                 self.assertFalse(win.writeback_info_bar.isHidden())
                 self.assertEqual(win.writeback_info_bar.property("tone"), "danger")
                 self.assertTrue(win.writeback_status_label.isHidden())
-                self.assertTrue(win.writeback_message_label.isHidden())
+                self.assertTrue(win.writeback_details.isHidden())
                 self.assertIn("被阻断。", win.writeback_info_bar.text())
                 self.assertFalse(win.apply_btn.isEnabled())
                 self.assertFalse(win.writeback_info_bar.action_button.isHidden())
@@ -436,7 +507,8 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
                 ))
                 self.assertTrue(win.writeback_info_bar.isHidden())
                 self.assertFalse(win.writeback_status_label.isHidden())
-                self.assertFalse(win.writeback_message_label.isHidden())
+                self.assertFalse(win.writeback_details.isHidden())
+                self.assertEqual(win.writeback_details.toPlainText(), "该任务已经写回过。")
                 self.assertFalse(win.apply_btn.isEnabled())
             finally:
                 gui_test_support.close_main_window(win)

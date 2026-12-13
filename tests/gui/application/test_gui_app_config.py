@@ -3972,9 +3972,6 @@ class GuiAppConfigHelperTests(unittest.TestCase):
         self.window.doctor_details_label = RaisingLabel("doctor details")
         self.window.workflow_message_label = MeasuredLabel("workflow message")
         self.window.workflow_facts_label = MeasuredLabel()
-        self.window.writeback_message_label = MeasuredLabel()
-        self.window.writeback_facts_label = MeasuredLabel()
-        self.window.writeback_details_label = MeasuredLabel()
 
         self.window._sync_layout_sizes()
 

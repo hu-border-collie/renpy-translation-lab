@@ -299,6 +299,7 @@ from .user_copy import (
     READINESS_COPY,
     RETRY_FOLLOWUP_COPY,
     REVISION_WRITEBACK_DIALOG_COPY,
+    WRITEBACK_SUMMARY_COPY,
     SETTINGS_SAVE_COPY,
     SPLIT_DIALOG_COPY,
     SYNC_ACTION_DIALOG_COPY,
@@ -1361,9 +1362,6 @@ class MainWindow(QMainWindow):
         # synchronous on the GUI thread and makes checks/tab switches feel slow.
         sync_label(self.workflow_message_label)
         sync_label(self.workflow_facts_label)
-        sync_label(self.writeback_message_label)
-        sync_label(self.writeback_facts_label)
-        sync_label(self.writeback_details_label)
 
         if hasattr(self, "split_status_table") and self.split_status_table.isVisible():
             self._sync_split_status_table_columns()
@@ -3028,43 +3026,24 @@ class MainWindow(QMainWindow):
         self.writeback_info_bar.action_clicked.connect(self._on_writeback_info_bar_action)
         self._writeback_info_bar_action_kind = ""
         writeback_layout.addWidget(self.writeback_info_bar)
-        writeback_scroll = QScrollArea()
-        writeback_scroll.setObjectName("writeback_summary_scroll")
-        writeback_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._style_themed_surface(writeback_scroll)
-        writeback_scroll.setWidgetResizable(True)
-        writeback_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        writeback_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        writeback_viewport = writeback_scroll.viewport()
-        writeback_viewport.setObjectName("writeback_summary_viewport")
-        self._style_themed_surface(writeback_viewport)
-        writeback_content = QWidget()
-        writeback_content.setObjectName("writeback_summary_content")
-        self._style_themed_surface(writeback_content)
-        writeback_content_layout = QVBoxLayout(writeback_content)
-        writeback_content_layout.setContentsMargins(0, 0, 0, 0)
-        writeback_content_layout.setSpacing(6)
-        self.writeback_message_label = QLabel()
-        self.writeback_message_label.setWordWrap(True)
-        self.writeback_message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.writeback_message_label.setObjectName("summary_body_label")
-        writeback_content_layout.addWidget(self.writeback_message_label)
-        self.writeback_facts_label = QLabel()
-        self.writeback_facts_label.setWordWrap(True)
-        self.writeback_facts_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.writeback_facts_label.setObjectName("writeback_facts_label")
-        writeback_content_layout.addWidget(self.writeback_facts_label)
-        self.writeback_details_label = QLabel()
-        self.writeback_details_label.setWordWrap(True)
-        self.writeback_details_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.writeback_details_label.setObjectName("config_hint_label")
-        self.writeback_details_label.setVisible(False)
-        writeback_content_layout.addWidget(self.writeback_details_label)
-        writeback_content_layout.addStretch()
-        writeback_scroll.setWidget(writeback_content)
-        writeback_layout.addWidget(writeback_scroll, 1)
+        self.writeback_key_facts = QLabel()
+        self.writeback_key_facts.setObjectName("writeback_key_facts")
+        self.writeback_key_facts.setTextFormat(Qt.TextFormat.PlainText)
+        self.writeback_key_facts.setWordWrap(True)
+        self.writeback_key_facts.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.writeback_key_facts.hide()
+        writeback_layout.addWidget(self.writeback_key_facts)
+
+        # Keep the impact visible while long paths and notices scroll independently.
+        self.writeback_details = QTextEdit()
+        self.writeback_details.setObjectName("writeback_details")
+        self.writeback_details.setReadOnly(True)
+        self.writeback_details.setTabChangesFocus(True)
+        self.writeback_details.setAccessibleName(WRITEBACK_SUMMARY_COPY["details"])
+        self.writeback_details.setToolTip(WRITEBACK_SUMMARY_COPY["scroll_hint"])
+        self.writeback_details.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.writeback_details.setMinimumHeight(self.writeback_details.fontMetrics().lineSpacing() * 5 + 16)
+        writeback_layout.addWidget(self.writeback_details, 1)
 
         # Primary writeback row: main action(s) + 「问题处理」 toggle on one strip
         # so fullscreen result view is not a vertical stack of separate toolbars.
@@ -7515,12 +7494,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "diagnostics_inner_tabs"):
             self.diagnostics_inner_tabs.setCurrentIndex(1)
         self.statusBar().showMessage("已打开补救命令参考。", 3000)
-
-    def _set_details_label(self, label: QLabel, findings: list[str]) -> None:
-        # Writeback details stay collapsed-away for now; doctor uses its own toggle.
-        del findings
-        label.setText("")
-        label.setVisible(False)
 
     def _sync_doctor_details_toggle_chrome(self) -> None:
         set_disclosure_state(self.doctor_details_toggle, self._doctor_details_expanded)
@@ -15831,9 +15804,6 @@ class MainWindow(QMainWindow):
                 page.set_writeback_status(summary)
         else:
             self.writeback_status_label.set_status(summary.status, summary.heading)
-            self.writeback_message_label.setText(summary.message)
-            self.writeback_facts_label.setText("\n".join(summary.facts))
-            self._set_details_label(self.writeback_details_label, summary.findings)
         running = self._task_state().running
         self._update_writeback_action_buttons(
             summary,
@@ -15843,10 +15813,21 @@ class MainWindow(QMainWindow):
             summary,
             running=running,
         )
-        # The danger bar repeats the full summary message. Allow states retain
-        # extra backup/delivery guidance below the bar, and facts stay available.
         self.writeback_status_label.setVisible(not bar_state.visible)
-        self.writeback_message_label.setVisible(not bar_state.visible or bar_state.tone != "danger")
+        self.writeback_key_facts.setText("　·　".join(summary.key_facts))
+        self.writeback_key_facts.setVisible(bool(summary.key_facts))
+        self.writeback_details.setAccessibleDescription(
+            "\n".join((*summary.key_facts, WRITEBACK_SUMMARY_COPY["scroll_hint"]))
+        )
+        # The danger banner already contains the full message. Keep backup and
+        # delivery guidance for allowed results, and leave confirmation facts intact.
+        lines = [fact for fact in summary.facts if fact not in summary.key_facts]
+        if summary.message and not (bar_state.visible and bar_state.tone == "danger"):
+            lines.insert(0, summary.message)
+        details = "\n".join(lines)
+        if self.writeback_details.toPlainText() != details:
+            self.writeback_details.setPlainText(details)
+        self.writeback_details.setVisible(bool(details))
         self._sync_batch_translation_page_controls()
         self._sync_keywords_page_controls()
         self._sync_revision_page_controls()
