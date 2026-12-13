@@ -2496,6 +2496,12 @@ class MainWindow(QMainWindow):
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         right_scroll.setWidget(right)
         outer.addWidget(right_scroll, 1)
+        self._keep_writeback_visible = False
+        scrollbar = right_scroll.verticalScrollBar()
+        scrollbar.valueChanged.connect(self._release_writeback_scroll)
+        scrollbar.rangeChanged.connect(
+            self._reveal_writeback_actions, Qt.ConnectionType.QueuedConnection,
+        )
 
         # P1: context is the first real, persistent stack page. Other entries
         # remain migration placeholders until their own phase.
@@ -5987,19 +5993,29 @@ class MainWindow(QMainWindow):
             refresh_readiness=refresh_readiness,
         )
         # Result tab hosts writeback flow bars that may have reflowed while off-tab.
+        self._keep_writeback_visible = stage_index == _BATCH_STAGE_RESULT
         if stage_index == _BATCH_STAGE_RESULT:
             self._reflow_button_bars()
-            QTimer.singleShot(0, self._reveal_writeback_actions)
+            QTimer.singleShot(0, self, self._reveal_writeback_actions)
+
+    def _release_writeback_scroll(self) -> None:
+        """Respect scrolling by the user or keyboard focus after the initial reveal."""
+        self._keep_writeback_visible = False
 
     def _reveal_writeback_actions(self) -> None:
-        """Reveal the result actions once after tab layout, without moving focus."""
+        """Follow late workbench reflows until the user scrolls or leaves the result."""
+        if not self._keep_writeback_visible:
+            return
         if not self.writeback_primary_bar.isVisible():
+            self._keep_writeback_visible = False
             return
         scroll = self._workbench_content_scroll
         target = self.workbench_status_tabs
         if target.height() > scroll.viewport().height():
             target = self.writeback_primary_bar
         scroll.ensureWidgetVisible(target, 0, 8)
+        # Our own synchronous valueChanged also releases the scroll position.
+        self._keep_writeback_visible = True
 
     # Back-compat alias for older call sites / tests.
     def _sync_batch_stage_chrome(
