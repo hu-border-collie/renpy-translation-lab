@@ -1,6 +1,7 @@
 """Fluent Design P3 feedback component tests (#606)."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -13,12 +14,14 @@ from gui_qt.appearance.theme_helpers import load_theme_stylesheet
 from gui_qt.reports.check_report import (
     WritebackSummary,
     build_writeback_info_bar_state,
+    summarize_manifest_writeback,
 )
+from gui_qt.reports.doctor_report import DoctorSummary
 from gui_qt.user_copy import WRITEBACK_INFO_BAR_COPY
 
 try:
     from PySide6.QtGui import QImage
-    from PySide6.QtWidgets import QApplication, QProgressBar
+    from PySide6.QtWidgets import QApplication, QProgressBar, QScrollArea
 
     from gui_qt.app import MainWindow
     from gui_qt.widgets.info_bar import InfoBar, normalize_info_bar_tone
@@ -226,6 +229,64 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._app = QApplication.instance() or QApplication([])
 
+    def test_batch_warning_and_writeback_actions_fit_result_viewport(self) -> None:
+        resources = Path(__file__).resolve().parents[3] / "gui_qt" / "resources"
+        self.addCleanup(self._app.setStyleSheet, self._app.styleSheet())
+        self._app.setStyleSheet(load_theme_stylesheet(resources, "light"))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        manifest = {
+            "_manifest_path": str(root / "manifest.json"),
+            "job_state": "JOB_STATE_SUCCEEDED",
+            "last_check_summary": {
+                "safety_level": "safe",
+                "pending_files": 3,
+                "pending_lines": 120,
+                "writeback_gate": {"decision": "allow", "can_apply": True},
+                "quality_gate": {"decision": "needs_review", "warning_count": 2},
+                "quality_reason_counts": {"glossary_miss": 2},
+            },
+        }
+        (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        summary = summarize_manifest_writeback(manifest)
+        self.assertIsNotNone(summary)
+        win = MainWindow(bootstrap_config={})
+        self.addCleanup(win.deleteLater)
+        self.addCleanup(gui_test_support.close_main_window, win)
+        win.resize(1280, 800)
+        win.show()
+        self._app.processEvents()
+        self.enterContext(mock.patch.object(win.state, "get_game_root", return_value=root))
+        win._refresh_project_label()
+        win._activate_shell_route("workbench:translation")
+        win._set_work_mode(WorkMode.BATCH_TRANSLATION, refresh_manifest_writeback=False)
+        win._doctor_check_completed = True
+        win._set_doctor_summary(DoctorSummary(
+            status="ready", heading="项目检查通过", message="可以翻译。",
+            facts=[], findings=[], mode="existing_tl_only",
+        ))
+        win._set_writeback_summary(summary)
+        win._sync_workbench_status_surface()
+        scroll = win.findChild(QScrollArea, "workbench_content_scroll")
+        for width, height in ((1280, 800), (960, 640)):
+            with self.subTest(width=width, height=height):
+                win.resize(width, height)
+                win._finish_sidebar_animation()
+                win._focus_workbench_status_tab(1)
+                scroll.verticalScrollBar().setValue(0)
+                win._focus_workbench_status_tab(2)
+                win._finish_page_transition()
+                for _ in range(8):
+                    self._app.processEvents()
+                self.assertEqual(win.writeback_info_bar.tone(), "warning")
+                self.assertTrue(win.writeback_status_label.isHidden())
+                self.assertTrue(win.writeback_message_label.isVisible())
+                self.assertTrue(win.apply_btn.isEnabled())
+                for widget in (win.apply_btn, win.export_writeback_btn, win.writeback_info_bar.action_button):
+                    self.assertTrue(widget.isVisible())
+                    self.assertEqual(
+                        widget.visibleRegion().boundingRect(), widget.rect(), widget.objectName(),
+                    )
+
     def test_writeback_info_bar_reflects_check_states_without_altering_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             manifest_file = Path(tmpdir) / "manifest.json"
@@ -317,11 +378,24 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
                 )
                 self.assertFalse(win.writeback_info_bar.isHidden())
                 self.assertEqual(win.writeback_info_bar.property("tone"), "danger")
+                self.assertTrue(win.writeback_status_label.isHidden())
+                self.assertTrue(win.writeback_message_label.isHidden())
+                self.assertIn("被阻断。", win.writeback_info_bar.text())
                 self.assertFalse(win.apply_btn.isEnabled())
                 self.assertFalse(win.writeback_info_bar.action_button.isHidden())
                 with mock.patch.object(win, "_on_recheck_writeback") as recheck_mock:
                     win.writeback_info_bar.action_button.click()
                 recheck_mock.assert_called_once()
+
+                # Leaving a blocked result must restore the normal status and body.
+                win._set_writeback_summary(WritebackSummary(
+                    status="applied", heading="翻译已写回", message="该任务已经写回过。",
+                    facts=[], findings=[], can_apply=False, manifest_path=str(manifest_file),
+                ))
+                self.assertTrue(win.writeback_info_bar.isHidden())
+                self.assertFalse(win.writeback_status_label.isHidden())
+                self.assertFalse(win.writeback_message_label.isHidden())
+                self.assertFalse(win.apply_btn.isEnabled())
             finally:
                 gui_test_support.close_main_window(win)
                 win.deleteLater()

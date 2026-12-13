@@ -138,6 +138,7 @@ from gui_qt.reports.quality_findings_report import (
     quality_issues_report_ready,
 )
 from gui_qt.reports.check_report import (
+    WritebackInfoBarState,
     WritebackSummary,
     build_recheck_cli_args,
     build_writeback_info_bar_state,
@@ -2473,6 +2474,7 @@ class MainWindow(QMainWindow):
         # Scroll the workbench body so dense chrome (stacked actions + advanced +
         # stages + writeback) never crushes buttons into each other on short windows.
         right_scroll = QScrollArea()
+        self._workbench_content_scroll = right_scroll
         right_scroll.setObjectName("workbench_content_scroll")
         # Scroll areas must not take Tab focus themselves: an invisible focus
         # rect between buttons reads as a jumping focus frame (#299).
@@ -3011,6 +3013,11 @@ class MainWindow(QMainWindow):
         writeback_layout.addWidget(self.writeback_status_label)
         self.writeback_info_bar = InfoBar("", parent=writeback_tab)
         self.writeback_info_bar.setObjectName("writeback_info_bar")
+        # The default Minimum policy reserves the wrapped label's unconstrained
+        # size hint even when the actual tab width fits the text in one line.
+        self.writeback_info_bar.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred,
+        )
         self.writeback_info_bar.setVisible(False)
         self.writeback_info_bar.action_clicked.connect(self._on_writeback_info_bar_action)
         self._writeback_info_bar_action_kind = ""
@@ -5979,6 +5986,17 @@ class MainWindow(QMainWindow):
         # Result tab hosts writeback flow bars that may have reflowed while off-tab.
         if stage_index == _BATCH_STAGE_RESULT:
             self._reflow_button_bars()
+            QTimer.singleShot(0, self._reveal_writeback_actions)
+
+    def _reveal_writeback_actions(self) -> None:
+        """Reveal the result actions once after tab layout, without moving focus."""
+        if not self.writeback_primary_bar.isVisible():
+            return
+        scroll = self._workbench_content_scroll
+        target = self.workbench_status_tabs
+        if target.height() > scroll.viewport().height():
+            target = self.writeback_primary_bar
+        scroll.ensureWidgetVisible(target, 0, 8)
 
     # Back-compat alias for older call sites / tests.
     def _sync_batch_stage_chrome(
@@ -15747,10 +15765,10 @@ class MainWindow(QMainWindow):
         summary: WritebackSummary,
         *,
         running: bool,
-    ) -> None:
+    ) -> WritebackInfoBarState:
         info_bar = getattr(self, "writeback_info_bar", None)
         if info_bar is None:
-            return
+            return WritebackInfoBarState(visible=False)
         manifest = None
         state = getattr(self, "state", None)
         if summary.manifest_path and state is not None:
@@ -15762,7 +15780,7 @@ class MainWindow(QMainWindow):
         if not bar_state.visible:
             self._writeback_info_bar_action_kind = ""
             info_bar.setVisible(False)
-            return
+            return bar_state
 
         self._writeback_info_bar_action_kind = bar_state.action_kind
         action_enabled = self._task_state().writeback_info_bar_action_enabled(
@@ -15779,6 +15797,7 @@ class MainWindow(QMainWindow):
             action_enabled=action_enabled,
         )
         info_bar.setVisible(True)
+        return bar_state
 
     def _set_writeback_summary(self, summary: WritebackSummary) -> None:
         self._writeback_summary = summary
@@ -15801,10 +15820,14 @@ class MainWindow(QMainWindow):
             summary,
             running=running,
         )
-        self._update_writeback_info_bar(
+        bar_state = self._update_writeback_info_bar(
             summary,
             running=running,
         )
+        # The danger bar repeats the full summary message. Allow states retain
+        # extra backup/delivery guidance below the bar, and facts stay available.
+        self.writeback_status_label.setVisible(not bar_state.visible)
+        self.writeback_message_label.setVisible(not bar_state.visible or bar_state.tone != "danger")
         self._sync_batch_translation_page_controls()
         self._sync_keywords_page_controls()
         self._sync_revision_page_controls()
