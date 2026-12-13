@@ -1128,6 +1128,12 @@ QComboBox::drop-down {
     width: 24px;
 }
 
+QComboBox::down-arrow {
+    image: url("${indicator_dir}/down.svg");
+    width: 12px;
+    height: 12px;
+}
+
 /* ComboBox dropdown list styling */
 QComboBox QAbstractItemView,
 QAbstractItemView#profiles_model_completions {
@@ -1148,6 +1154,16 @@ QAbstractItemView#profiles_model_completions::item {
 }
 
 /* Default Buttons styling */
+QAbstractButton[disclosure="right"] {
+    qproperty-icon: url("${indicator_dir}/right.svg");
+    qproperty-iconSize: 12px 12px;
+}
+
+QAbstractButton[disclosure="down"] {
+    qproperty-icon: url("${indicator_dir}/down.svg");
+    qproperty-iconSize: 12px 12px;
+}
+
 QPushButton {
     background-color: ${bg_button};
     border: 1px solid ${border_button};
@@ -1629,8 +1645,9 @@ QTableWidget#custom_provider_table:focus {
     border-color: ${accent_primary};
 }
 
-QTableWidget#revision_selection_table::indicator,
-QTableWidget#keyword_merge_table::indicator {
+/* Keep the same marks on standalone controls and checkable review cells. */
+QCheckBox::indicator,
+QTableWidget::indicator {
     width: 14px;
     height: 14px;
     border: 1px solid ${fg_table_header};
@@ -1638,10 +1655,43 @@ QTableWidget#keyword_merge_table::indicator {
     background-color: ${bg_table};
 }
 
-QTableWidget#revision_selection_table::indicator:checked,
-QTableWidget#keyword_merge_table::indicator:checked {
+QCheckBox::indicator:checked,
+QCheckBox::indicator:indeterminate,
+QTableWidget::indicator:checked,
+QTableWidget::indicator:indeterminate {
     border-color: ${accent_primary};
     background-color: ${accent_primary};
+    image: url("${indicator_dir}/check.svg");
+}
+
+QCheckBox::indicator:indeterminate,
+QTableWidget::indicator:indeterminate {
+    image: url("${indicator_dir}/partial.svg");
+}
+
+QCheckBox::indicator:enabled:hover {
+    border-color: ${accent_primary_hover};
+}
+
+QCheckBox::indicator:enabled:focus {
+    border-color: ${focus_stroke_outer};
+}
+
+QCheckBox:disabled {
+    color: ${fg_disabled};
+}
+
+QCheckBox::indicator:disabled,
+QTableWidget::indicator:disabled {
+    border-color: ${fg_disabled};
+    background-color: ${bg_disabled};
+}
+
+QCheckBox::indicator:disabled:checked,
+QCheckBox::indicator:disabled:indeterminate,
+QTableWidget::indicator:disabled:checked,
+QTableWidget::indicator:disabled:indeterminate {
+    background-color: ${fg_disabled};
 }
 
 QTableWidget#revision_selection_table QHeaderView,

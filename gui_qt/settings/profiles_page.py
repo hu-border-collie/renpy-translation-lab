@@ -40,7 +40,7 @@ from providers import profile_model_catalog
 from providers import openai_compatible_provider_config as openai_compatible_presets
 from providers.openai_compatible_contract import STRUCTURED_OUTPUT_MODE_ORDER
 from ..user_copy import MODEL_PROFILES_PAGE_COPY
-from gui_qt.widgets.widget_helpers import NoWheelComboBox, add_editable_combo_popup_action
+from gui_qt.widgets.widget_helpers import NoWheelComboBox
 from .page_chrome import (
     SettingsMasterDetail, add_model_navigation, build_settings_scroll_page,
     limit_short_field, settings_form, settings_group,
@@ -493,7 +493,6 @@ class ProfilesSettingsPage(QObject):
         self.profile_model_combo.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self.profile_model_combo.completer().popup().setObjectName("profiles_model_completions")
         self.profile_model_combo.completer().activated[str].connect(self._on_model_completed)
-        add_editable_combo_popup_action(self.profile_model_combo)
         self.profile_model_combo.currentIndexChanged.connect(self._on_profile_fields_changed)
         self.profile_model_edit = self.profile_model_combo.lineEdit()
         self.profile_model_edit.setObjectName("profiles_profile_model_edit")

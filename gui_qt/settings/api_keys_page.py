@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui_qt.widgets.widget_helpers import NoWheelComboBox, add_editable_combo_popup_action
+from gui_qt.widgets.widget_helpers import NoWheelComboBox
 from .page_chrome import build_settings_scroll_page, settings_group
 from .page_contract import SettingsIssue, SettingsPageActions
 from .registry import SETTINGS_PAGE_SPEC_OBJECTS
@@ -117,7 +117,6 @@ class ApiKeysSettingsPage(QObject):
     def _configure_provider_combo(self, combo: NoWheelComboBox) -> None:
         combo.setEditable(True)
         combo.setInsertPolicy(combo.InsertPolicy.NoInsert)
-        add_editable_combo_popup_action(combo)
         completer = combo.completer()
         if completer is not None:
             completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)

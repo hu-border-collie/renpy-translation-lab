@@ -150,7 +150,7 @@ class GuiGamesRegistryPanelLayoutTests(unittest.TestCase):
                 "刷新全部",
                 "games_registry_mode_host",
                 "停止",
-                "维护 ▾",
+                "维护",
             ],
         )
         # Expanded maintenance: section labels + four actions, nested left flow.
@@ -175,7 +175,8 @@ class GuiGamesRegistryPanelLayoutTests(unittest.TestCase):
         for _ in range(4):
             self._app.processEvents()
         self.assertFalse(panel._more_host.isHidden())
-        self.assertEqual(panel._more_btn.text(), "维护 ▴")
+        self.assertEqual(panel._more_btn.text(), "维护")
+        self.assertEqual(panel._more_btn.property("disclosure"), "down")
 
         self.window.resize(960, 700)
         self.window.show()

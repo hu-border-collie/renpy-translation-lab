@@ -69,6 +69,7 @@ from gui_qt.path_utils import canonical_abs_path
 from gui_qt.widgets.responsive_layout import FlowButtonBar
 from gui_qt.widgets.widget_helpers import (
     NoWheelComboBox,
+    set_disclosure_state,
     message_box_information,
     message_box_question,
     message_box_warning,
@@ -108,7 +109,7 @@ from gui_qt.widgets.games_registry_view import (
     resolve_registry_path,
     row_matches_game_root,
 )
-from gui_qt.user_copy import GAMES_REGISTRY_SOURCE_URL_COPY
+from gui_qt.user_copy import DISCLOSURE_COPY, GAMES_REGISTRY_SOURCE_URL_COPY
 
 # Prefer giving the overview table real height inside the settings viewport.
 _REGISTRY_TABLE_MIN_HEIGHT = 280
@@ -340,8 +341,9 @@ class GamesRegistryPanel(QWidget):
         self._stop_refresh_btn.clicked.connect(self._on_stop_refresh)
         self._toolbar.add_widget(self._stop_refresh_btn, min_width=64)
 
-        self._more_btn = QPushButton("维护 ▾")
+        self._more_btn = QPushButton(DISCLOSURE_COPY["maintenance"])
         self._more_btn.setObjectName("secondary_btn")
+        set_disclosure_state(self._more_btn, False)
         self._more_btn.setCheckable(True)
         self._more_btn.setChecked(False)
         self._more_btn.setToolTip(
@@ -1349,7 +1351,7 @@ class GamesRegistryPanel(QWidget):
         if host is not None:
             host.setVisible(bool(checked))
         if button is not None:
-            button.setText("维护 ▴" if checked else "维护 ▾")
+            set_disclosure_state(button, checked)
         self._reflow_toolbars(force=True)
 
     def _collapse_detail_panel(self) -> None:

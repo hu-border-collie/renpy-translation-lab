@@ -82,7 +82,6 @@ from ..user_copy import (
 )
 from gui_qt.widgets.widget_helpers import (
     NoWheelComboBox,
-    add_editable_combo_popup_action,
     message_box_information,
     message_box_question,
     message_box_warning,
@@ -708,7 +707,6 @@ class LiteLLMSettingsPage(QObject):
     def _configure_editable_model_combo(self, combo: NoWheelComboBox) -> None:
         combo.setEditable(True)
         combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        add_editable_combo_popup_action(combo)
 
     def _build_widgets(self) -> tuple[QScrollArea, QWidget]:
         page, body, layout = self._build_scroll_page("settings_litellm")

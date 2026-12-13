@@ -1774,6 +1774,9 @@ DOCTOR_RUN_COPY = {
     "registry_missing": "项目检查完成。当前项目未在总表中登记。",
 }
 
+DISCLOSURE_COPY = {"issues": "问题处理", "maintenance": "维护"}
+
+
 # Unified translation entry copy (#348 P3): choose a ModelProfile first, then
 # the ExecutionStrategy that profile supports.
 READINESS_COPY = {

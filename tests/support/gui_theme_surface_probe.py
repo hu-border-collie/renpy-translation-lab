@@ -161,10 +161,19 @@ class GuiThemeControlSurfaceTests(unittest.TestCase):
                 self._app.processEvents()
                 checked = table.viewport().grab(check_rect).toImage()
                 checked_color = QColor(tokens["accent_primary"]).name()
-                self.assertTrue(any(
-                    checked.pixelColor(x, y).name() == checked_color
+                fill = [
+                    (x, y)
                     for x in range(checked.width()) for y in range(checked.height())
-                ), "The checked review indicator must differ from the unchecked box")
+                    if checked.pixelColor(x, y).name() == checked_color
+                ]
+                self.assertTrue(fill, "The checked review indicator must differ from the unchecked box")
+                xs, ys = zip(*fill)
+                mark_color = QColor(tokens["fg_on_accent"]).name()
+                self.assertTrue(any(
+                    checked.pixelColor(x, y).name() == mark_color
+                    for x in range(min(xs) + 2, max(xs) - 1)
+                    for y in range(min(ys) + 2, max(ys) - 1)
+                ), "The accent fill must contain a visible check mark")
                 self.assertEqual(dialog._selected_indices(), {0})
                 check_item.setCheckState(Qt.CheckState.Unchecked)
                 table.setCurrentCell(0, 1)

@@ -168,7 +168,10 @@ def _render_template(
 
     raw = template_path.read_text(encoding="utf-8")
     tokens = tokens_for_theme(effective_theme, accent_hex=accent_hex)
-    return Template(raw).safe_substitute(tokens)
+    # Qt resolves relative QSS URLs against the process working directory.
+    variant = "dark" if effective_theme == THEME_DARK else "light"
+    icons = template_path.resolve().parent / "icons" / "indicators" / variant
+    return Template(raw).safe_substitute(tokens, indicator_dir=icons.as_posix().replace('"', r'\"'))
 
 
 def _load_legacy_stylesheet(resources_dir: Path, effective_theme: str) -> str:

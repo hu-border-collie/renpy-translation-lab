@@ -128,8 +128,7 @@ class GuiLiteLLMSettingsPageTests(unittest.TestCase):
             action.objectName(): action
             for action in self.window.litellm_model_combo.lineEdit().actions()
         }
-        self.assertIn("combo_popup_action", actions)
-        self.assertFalse(actions["combo_popup_action"].icon().isNull())
+        self.assertNotIn("combo_popup_action", actions, "The themed drop-down already opens the list")
 
     def test_common_providers_are_listed_before_dynamic_providers(self):
         self.window._litellm_page()._populate_litellm_providers(
