@@ -10,13 +10,15 @@ from contextlib import nullcontext
 import json
 from typing import Any
 
-from PySide6.QtCore import QObject, QSignalBlocker
+from PySide6.QtCore import QEvent, QObject, QSignalBlocker, QTimer
+from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QLabel,
     QLineEdit,
+    QScrollArea,
     QSpinBox,
     QTextEdit,
     QVBoxLayout,
@@ -165,6 +167,67 @@ def format_setting_text(field: SettingField, value: object) -> str:
     return str(value or "")
 
 
+class _SettingsTextEdit(QTextEdit):
+    """Keep the active form field in view inside a scrolling settings page."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setTabChangesFocus(True)
+        self._page: QScrollArea | None = None
+        # Let Qt finish scrolling the text and handling the focus change first.
+        self._reveal_timer = QTimer(self)
+        self._reveal_timer.setSingleShot(True)
+        self._reveal_timer.timeout.connect(self._reveal_in_page)
+        self.cursorPositionChanged.connect(self._reveal_timer.start)
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        super().focusInEvent(event)
+        page = self.parentWidget()
+        while page is not None and not isinstance(page, QScrollArea):
+            page = page.parentWidget()
+        if page is not None:
+            self._page = page
+            page.viewport().installEventFilter(self)
+            self._reveal_timer.start()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        if self._page is not None:
+            self._page.viewport().removeEventFilter(self)
+            self._page = None
+        super().focusOutEvent(event)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.Resize
+            and self._page is not None
+            and watched is self._page.viewport()
+        ):
+            self._reveal_timer.start()
+        return super().eventFilter(watched, event)
+
+    def _reveal_in_page(self) -> None:
+        page = self._page
+        if page is None or not self.hasFocus() or not self.isVisible():
+            return
+
+        self.ensureCursorVisible()
+        # ensureWidgetVisible(QTextEdit) can target just the input method cursor.
+        # Show the entire field when it fits, otherwise follow the insertion point.
+        viewport = page.viewport()
+        target: QWidget = self
+        rect = self.rect()
+        if rect.height() > viewport.height():
+            target, rect = self.viewport(), self.cursorRect()
+        top = target.mapTo(viewport, rect.topLeft()).y()
+        space = viewport.height() - rect.height()
+        padding = min(8, space // 2)
+        bar = page.verticalScrollBar()
+        if top < padding:
+            bar.setValue(bar.value() + top - padding)
+        elif top + padding > space:
+            bar.setValue(bar.value() + top + padding - space)
+
+
 def create_basic_setting_widget(field: SettingField) -> QWidget:
     if field.kind == "bool":
         checkbox = QCheckBox()
@@ -192,7 +255,7 @@ def create_basic_setting_widget(field: SettingField) -> QWidget:
             spin_f.lineEdit().textEdited.connect(lambda _txt="", w=spin_f: _clear_invalid_raw(w))
         widget = spin_f
     elif field.kind in {"text", "list", "path_list", "json"}:
-        text = QTextEdit()
+        text = _SettingsTextEdit()
         text.setAcceptRichText(False)
         text.setMinimumHeight(72 if field.kind != "text" else 96)
         text.setPlaceholderText(setting_placeholder(field))
