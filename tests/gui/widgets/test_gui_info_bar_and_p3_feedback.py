@@ -21,6 +21,7 @@ from gui_qt.user_copy import WRITEBACK_INFO_BAR_COPY
 
 try:
     from PySide6.QtGui import QImage
+    from PySide6.QtTest import QSignalSpy
     from PySide6.QtWidgets import QApplication, QProgressBar, QScrollArea
 
     from gui_qt.app import MainWindow
@@ -229,10 +230,8 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls._app = QApplication.instance() or QApplication([])
 
-    def test_batch_warning_and_writeback_actions_fit_result_viewport(self) -> None:
+    def _batch_warning_window(self, width: int, height: int) -> MainWindow:
         resources = Path(__file__).resolve().parents[3] / "gui_qt" / "resources"
-        self.addCleanup(self._app.setStyleSheet, self._app.styleSheet())
-        self._app.setStyleSheet(load_theme_stylesheet(resources, "light"))
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         manifest = {
             "_manifest_path": str(root / "manifest.json"),
@@ -252,7 +251,8 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
         win = MainWindow(bootstrap_config={})
         self.addCleanup(win.deleteLater)
         self.addCleanup(gui_test_support.close_main_window, win)
-        win.resize(1280, 800)
+        win.setStyleSheet(load_theme_stylesheet(resources, "light"))
+        win.resize(width, height)
         win.show()
         self._app.processEvents()
         self.enterContext(mock.patch.object(win.state, "get_game_root", return_value=root))
@@ -266,6 +266,18 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
         ))
         win._set_writeback_summary(summary)
         win._sync_workbench_status_surface()
+        return win
+
+    def _assert_writeback_actions_visible(self, win: MainWindow) -> None:
+        for widget in (
+            win.apply_btn, win.export_writeback_btn, win.writeback_issues_toggle_btn,
+            win.writeback_info_bar.action_button,
+        ):
+            self.assertTrue(widget.isVisible())
+            self.assertEqual(widget.visibleRegion().boundingRect(), widget.rect(), widget.objectName())
+
+    def test_batch_warning_and_writeback_actions_fit_result_viewport(self) -> None:
+        win = self._batch_warning_window(1280, 800)
         scroll = win.findChild(QScrollArea, "workbench_content_scroll")
         for width, height in ((1280, 800), (960, 640)):
             with self.subTest(width=width, height=height):
@@ -281,11 +293,41 @@ class MainWindowWritebackInfoBarTests(unittest.TestCase):
                 self.assertTrue(win.writeback_status_label.isHidden())
                 self.assertTrue(win.writeback_message_label.isVisible())
                 self.assertTrue(win.apply_btn.isEnabled())
-                for widget in (win.apply_btn, win.export_writeback_btn, win.writeback_info_bar.action_button):
-                    self.assertTrue(widget.isVisible())
-                    self.assertEqual(
-                        widget.visibleRegion().boundingRect(), widget.rect(), widget.objectName(),
-                    )
+                self._assert_writeback_actions_visible(win)
+
+    def test_rapid_result_switch_keeps_actions_visible_after_reflow(self) -> None:
+        for animate in (True, False):
+            with self.subTest(animate=animate), mock.patch(
+                "gui_qt.appearance.motion.system_animations_enabled", return_value=animate,
+            ):
+                win = self._batch_warning_window(960, 640)
+                win._finish_sidebar_animation()
+                win._focus_workbench_status_tab(1)
+                win._focus_workbench_status_tab(2)
+                self.assertEqual(win._page_transition.is_running, animate)
+                animation = win._page_transition.active_animation
+                if animate:
+                    animation.pause()
+                for _ in range(8):
+                    self._app.processEvents()
+                # Reproduce one extra row above the tabs after the first scroll,
+                # independently of local font metrics and timer scheduling.
+                bar = win.global_project_bar
+                bar.setMinimumHeight(bar.height() + win.apply_btn.height())
+                if animate:
+                    finished = QSignalSpy(animation.finished)
+                    animation.resume()
+                    self.assertTrue(finished.wait(3000))
+                for _ in range(8):
+                    self._app.processEvents()
+                self._assert_writeback_actions_visible(win)
+
+                scroll = win._workbench_content_scroll.verticalScrollBar()
+                scroll.setValue(0)
+                bar.setMinimumHeight(bar.height() + win.apply_btn.height())
+                for _ in range(8):
+                    self._app.processEvents()
+                self.assertEqual(scroll.value(), 0)
 
     def test_writeback_info_bar_reflects_check_states_without_altering_gate(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
