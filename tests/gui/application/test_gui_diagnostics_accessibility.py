@@ -151,7 +151,6 @@ class GuiDiagnosticsAccessibilityTests(unittest.TestCase):
         for name in (
             "workbench_content_scroll",
             "workflow_summary_scroll",
-            "writeback_summary_scroll",
             "diagnostics_context_scroll",
             "diagnostics_commands_scroll",
         ):

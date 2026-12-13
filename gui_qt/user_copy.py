@@ -2804,6 +2804,12 @@ INFO_BAR_COPY = {
     "close_tooltip": "关闭提示",
 }
 
+WRITEBACK_SUMMARY_COPY = {
+    "impact": "将影响 {files} 个文件，约 {lines} 处译文行",
+    "details": "写回详情",
+    "scroll_hint": "按方向键或 Page Up、Page Down 滚动查看，按 Tab 移到下一项。",
+}
+
 WRITEBACK_INFO_BAR_COPY = {
     "allow_title": "检查通过，可以写回",
     "allow_body": "最近一次检查满足写回条件；写回前请确认已备份项目。",

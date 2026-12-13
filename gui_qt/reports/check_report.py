@@ -11,6 +11,7 @@ from gui_qt.user_copy import (
     BATCH_CHECK_WORKFLOW_COPY,
     QUALITY_DELIVERY_NOTICE,
     WRITEBACK_INFO_BAR_COPY,
+    WRITEBACK_SUMMARY_COPY,
     format_manifest_path_fact,
     format_quality_gate_fact,
     safety_level_label,
@@ -46,6 +47,8 @@ class WritebackInfoBarState:
 
 @dataclass(frozen=True)
 class WritebackSummary:
+    """GUI writeback result. Key facts stay in the complete list used by dialogs."""
+
     status: str
     heading: str
     message: str
@@ -53,6 +56,15 @@ class WritebackSummary:
     findings: list[str]
     can_apply: bool
     manifest_path: str = ""
+    key_facts: tuple[str, ...] = ()
+
+
+def _impact_facts(check: Mapping[str, object]) -> list[str]:
+    files = check.get("pending_files")
+    lines = check.get("pending_lines")
+    if isinstance(files, int) and isinstance(lines, int):
+        return [WRITEBACK_SUMMARY_COPY["impact"].format(files=files, lines=lines)]
+    return []
 
 
 def _parse_int_field(output: str, prefix: str) -> int | None:
@@ -230,10 +242,8 @@ def summarize_check_output(
     if manifest_path:
         facts.append(format_manifest_path_fact(manifest_path))
 
-    pending_files = parsed.get("pending_files")
-    pending_lines = parsed.get("pending_lines")
-    if isinstance(pending_files, int) and isinstance(pending_lines, int):
-        facts.append(f"将影响 {pending_files} 个文件，约 {pending_lines} 处译文行")
+    key_facts = _impact_facts(parsed)
+    facts.extend(key_facts)
 
     failure_items = parsed.get("failure_items")
     if isinstance(failure_items, int):
@@ -258,16 +268,16 @@ def summarize_check_output(
             parsed.get("quality_gate_decision")
             or ("needs_review" if warning_count or blocker_count else "pass")
         )
-        facts.append(
-            format_quality_gate_fact(
-                {
-                    "decision": quality_decision,
-                    "warning_count": warning_count,
-                    "blocker_count": blocker_count,
-                    "acknowledged_count": acknowledged_count,
-                }
-            )
+        quality_fact = format_quality_gate_fact(
+            {
+                "decision": quality_decision,
+                "warning_count": warning_count,
+                "blocker_count": blocker_count,
+                "acknowledged_count": acknowledged_count,
+            }
         )
+        key_facts.append(quality_fact)
+        facts.append(quality_fact)
 
     findings = [
         _format_check_finding(finding)
@@ -298,6 +308,7 @@ def summarize_check_output(
                 "请点击「重新检查」后再写回。"
             ),
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=False,
             manifest_path=manifest_path,
@@ -314,6 +325,7 @@ def summarize_check_output(
                     + QUALITY_DELIVERY_NOTICE
                 ),
                 facts=extend_facts_with_notices(facts, findings),
+                key_facts=tuple(key_facts),
                 findings=findings,
                 can_apply=True,
                 manifest_path=manifest_path,
@@ -323,6 +335,7 @@ def summarize_check_output(
             heading="可以写回翻译",
             message="检查结果为可写回。写回前请确认已备份项目，写回会修改游戏脚本。",
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=True,
             manifest_path=manifest_path,
@@ -339,6 +352,7 @@ def summarize_check_output(
                 "当前不能写回。请先处理对应质量报警并重新检查。"
             ),
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=False,
             manifest_path=manifest_path,
@@ -356,6 +370,7 @@ def summarize_check_output(
             if safety_text == "warn"
             else "检查结果为禁止写回。请修复源文件变化或重新生成任务后再检查。",
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=False,
             manifest_path=manifest_path,
@@ -366,6 +381,7 @@ def summarize_check_output(
         heading="检查结果不明确",
         message="未能识别检查结果，请查看诊断日志后重新检查。",
         facts=extend_facts_with_notices(facts, findings),
+        key_facts=tuple(key_facts),
         findings=findings,
         can_apply=False,
         manifest_path=manifest_path,
@@ -611,10 +627,8 @@ def summarize_manifest_writeback(
     if manifest_path:
         facts.append(format_manifest_path_fact(manifest_path))
 
-    pending_files = last_summary.get("pending_files")
-    pending_lines = last_summary.get("pending_lines")
-    if isinstance(pending_files, int) and isinstance(pending_lines, int):
-        facts.append(f"将影响 {pending_files} 个文件，约 {pending_lines} 处译文行")
+    key_facts = _impact_facts(last_summary)
+    facts.extend(key_facts)
 
     failure_items = last_summary.get("failure_items")
     if isinstance(failure_items, int):
@@ -630,7 +644,9 @@ def summarize_manifest_writeback(
 
     quality_gate = last_summary.get("quality_gate")
     if isinstance(quality_gate, dict):
-        facts.append(format_quality_gate_fact(quality_gate))
+        quality_fact = format_quality_gate_fact(quality_gate)
+        key_facts.append(quality_fact)
+        facts.append(quality_fact)
 
     findings: list[str] = []
     safety_reasons = last_summary.get("safety_reasons")
@@ -655,6 +671,7 @@ def summarize_manifest_writeback(
                 "请点击「重新检查」后再写回。"
             ),
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=False,
             manifest_path=manifest_path,
@@ -671,6 +688,7 @@ def summarize_manifest_writeback(
             heading=heading,
             message=message,
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=False,
             manifest_path=manifest_path,
@@ -694,6 +712,7 @@ def summarize_manifest_writeback(
                     + QUALITY_DELIVERY_NOTICE
                 ),
                 facts=extend_facts_with_notices(facts, findings),
+                key_facts=tuple(key_facts),
                 findings=findings,
                 can_apply=True,
                 manifest_path=manifest_path,
@@ -703,6 +722,7 @@ def summarize_manifest_writeback(
             heading="可以写回翻译",
             message="最近一次检查结果为可写回。写回前请确认已备份项目。",
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=True,
             manifest_path=manifest_path,
@@ -720,6 +740,7 @@ def summarize_manifest_writeback(
                 "请先处理对应质量报警并重新检查。"
             ),
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=False,
             manifest_path=manifest_path,
@@ -735,6 +756,7 @@ def summarize_manifest_writeback(
                 "处理完重新检查后，显示「可写回」才能写入项目。"
             ),
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=False,
             manifest_path=manifest_path,
@@ -745,6 +767,7 @@ def summarize_manifest_writeback(
             heading="当前不能写回",
             message="最近一次检查结果为禁止写回。",
             facts=extend_facts_with_notices(facts, findings),
+            key_facts=tuple(key_facts),
             findings=findings,
             can_apply=False,
             manifest_path=manifest_path,

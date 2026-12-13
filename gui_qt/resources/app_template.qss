@@ -882,10 +882,7 @@ QScrollArea#doctor_summary_scroll,
 QWidget#doctor_summary_viewport,
 QScrollArea#workflow_summary_scroll,
 QWidget#workflow_summary_viewport,
-QWidget#workflow_summary_content,
-QScrollArea#writeback_summary_scroll,
-QWidget#writeback_summary_viewport,
-QWidget#writeback_summary_content {
+QWidget#workflow_summary_content {
     background-color: transparent;
     border: none;
 }
@@ -1403,6 +1400,20 @@ QTextEdit#log_view {
     font-family: "Consolas", "Courier New", monospace;
     font-size: 12px;
     padding: 14px;
+}
+
+QLabel#writeback_key_facts {
+    color: ${fg_primary};
+    font-weight: 600;
+}
+
+QTextEdit#writeback_details {
+    border: 2px solid transparent;
+    padding: 2px 6px;
+}
+
+QTextEdit#writeback_details:focus {
+    border-color: ${accent_primary};
 }
 
 QLabel#doctor_facts_label,

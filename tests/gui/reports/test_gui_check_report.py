@@ -107,6 +107,9 @@ class GuiCheckReportTests(unittest.TestCase):
         self.assertIn("质量报警", summary.heading)
         self.assertIn("可交付", summary.message)
         self.assertIn("质量", "\n".join(summary.facts))
+        self.assertIn("1 个文件，约 4 处译文行", summary.key_facts[0])
+        self.assertIn("未确认 2", summary.key_facts[1])
+        self.assertTrue(set(summary.key_facts).issubset(summary.facts))
 
     def test_summarize_manifest_with_quality_warnings_still_enables_apply(self):
         summary = summarize_manifest_writeback(
