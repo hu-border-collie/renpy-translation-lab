@@ -490,6 +490,94 @@ class SettingsEntryTests(unittest.TestCase):
         self.assertIn("校验通过", page.readiness_label.text())
         self.save_mock.assert_not_called()
 
+    def assert_cursor_visible(self, editor, page) -> None:
+        cursor = editor.cursorRect()
+        self.assertTrue(editor.viewport().rect().contains(cursor))
+        cursor.moveTopLeft(editor.viewport().mapTo(page.viewport(), cursor.topLeft()))
+        self.assertTrue(page.viewport().rect().contains(cursor), cursor)
+
+    def test_multiline_focus_and_typing_stay_above_settings_footer(self) -> None:
+        self.window._focus_settings_section("advanced")
+        self.process()
+        fields = self.window._advanced_setting_widgets
+        page = self.window.settings_stack.currentWidget()
+        editor = fields["batch_safety_settings"]
+        previous = fields["batch_retry_max_source_chars"]
+        previous.setFocus()
+        QTest.keyClick(previous, Qt.Key.Key_Tab)
+        self.process()
+        self.assertIs(self.app.focusWidget(), editor)
+        self.assert_in_viewport(editor, page.viewport())
+
+        # Manual page scrolling stays possible until the next edit or cursor move.
+        page.verticalScrollBar().setValue(0)
+        self.process()
+        self.assertEqual(page.verticalScrollBar().value(), 0)
+        QTest.keyClick(editor, Qt.Key.Key_End)
+        for _ in range(6):
+            QTest.keyClick(editor, Qt.Key.Key_Return)
+        QTest.keyClicks(editor, "EXAMPLE")
+        self.process()
+        self.assertTrue(editor.toPlainText().endswith("\n" * 6 + "EXAMPLE"))
+        self.assert_cursor_visible(editor, page)
+
+    def test_focused_multiline_field_stays_visible_when_page_shrinks(self) -> None:
+        self.window.resize(960, 960)
+        self.window._focus_settings_section("advanced")
+        self.process()
+        editor = self.window._advanced_setting_widgets["batch_safety_settings"]
+        page = self.window.settings_stack.currentWidget()
+        editor.setFocus()
+        self.process()
+        self.assert_in_viewport(editor, page.viewport())
+        self.window.resize(960, 640)
+        self.process()
+        self.assertIs(self.app.focusWidget(), editor)
+        self.assert_in_viewport(editor, page.viewport())
+
+    def test_multiline_tab_navigation_preserves_project_and_advanced_values(self) -> None:
+        for section, first, second in (
+            ("project", "include_files", "include_prefixes"),
+            ("advanced", "batch_safety_settings", "sync_chunk_size"),
+        ):
+            with self.subTest(section=section):
+                self.window._focus_settings_section(section)
+                self.process()
+                fields = self.window._advanced_setting_widgets
+                editor, following = fields[first], fields[second]
+                original = editor.toPlainText()
+                editor.setFocus()
+                QTest.keyClick(editor, Qt.Key.Key_Tab)
+                self.process()
+                self.assertEqual(editor.toPlainText(), original)
+                self.assertIs(self.app.focusWidget(), following)
+                viewport = self.window.settings_stack.currentWidget().viewport()
+                self.assert_in_viewport(following, viewport)
+                QTest.keyClick(following, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+                self.process()
+                self.assertIs(self.app.focusWidget(), editor)
+                self.assert_in_viewport(editor, viewport)
+
+    def test_tall_multiline_field_tracks_only_the_active_cursor(self) -> None:
+        self.window._focus_settings_section("project")
+        self.process()
+        fields = self.window._advanced_setting_widgets
+        page = self.window.settings_stack.currentWidget()
+        editor = fields["include_files"]
+        editor.setMinimumHeight(page.viewport().height() + 100)
+        editor.setPlainText("\n".join(f"part{i}.rpy" for i in range(100)))
+        editor.setFocus()
+        self.process()
+        for key in (Qt.Key.Key_End, Qt.Key.Key_Home):
+            QTest.keyClick(editor, key, Qt.KeyboardModifier.ControlModifier)
+            self.process()
+            self.assert_cursor_visible(editor, page)
+
+        QTest.keyClick(editor, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
+        fields["tl_subdir"].setFocus()
+        self.process()
+        self.assert_in_viewport(fields["tl_subdir"], page.viewport())
+
     def test_advanced_save_preserves_inherited_settings_and_writes_explicit_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             game_root = Path(directory) / "work"
