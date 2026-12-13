@@ -98,10 +98,13 @@ from gui_qt.widgets.games_registry_view import (
     REGISTRY_PREF_AUTO_DISCOVER,
     REGISTRY_SORT_NAME_ASC,
     REGISTRY_SORT_OPTIONS,
+    REGISTRY_STATUS_MESSAGE_MAX_CHARS,
     RegistryRow,
+    compact_registry_summary,
     count_undiscovered_projects,
     filter_and_sort_registry_rows,
     format_registry_status_message,
+    format_registry_status_tooltip,
     load_registry_preferences,
     load_registry_rows,
     registry_engine_filter_options,
@@ -679,7 +682,7 @@ class GamesRegistryPanel(QWidget):
             self._registry_summary = ""
             self._missing_message = "工作区未设置。"
             self._table.setRowCount(0)
-            self._status_label.setText(self._missing_message)
+            self._set_status_text(self._missing_message)
             self._set_detail_visible(False)
             self._switch_btn.setEnabled(False)
 
@@ -1094,7 +1097,7 @@ class GamesRegistryPanel(QWidget):
             self._filtered_rows = []
             self._missing_message = "工作区未设置。"
             self._table.setRowCount(0)
-            self._status_label.setText(self._missing_message)
+            self._set_status_text(self._missing_message)
             return
 
         signature = self._registry_disk_signature_now()
@@ -1174,23 +1177,37 @@ class GamesRegistryPanel(QWidget):
         self._on_selection_changed()
         # Do not re-clamp column widths on every data refresh (preserves user drag).
 
+    def _set_status_text(self, text: str, *, tooltip: str = "") -> None:
+        """Render a bounded status message and expose overflow text on hover."""
+        raw_text = str(text or "").strip()
+        normalized_raw = " ".join(raw_text.split()).strip()
+        display_text = compact_registry_summary(
+            raw_text,
+            max_chars=REGISTRY_STATUS_MESSAGE_MAX_CHARS,
+        )
+        effective_tooltip = tooltip
+        if not effective_tooltip and normalized_raw and display_text != normalized_raw:
+            effective_tooltip = format_registry_status_tooltip(normalized_raw)
+        self._status_label.setText(display_text)
+        self._status_label.setToolTip(effective_tooltip)
+
     def _update_status_label(self, visible_count: int) -> None:
         if self._progress_bar.isVisible():
             return
 
         total_count = len(self._all_rows)
+        summary_for_tooltip = ""
         if self._missing_message:
             status_message = self._missing_message
         elif total_count <= 0:
             status_message = format_registry_status_message(0, "")
-        elif visible_count < total_count:
-            status_message = (
-                f"工作区项目总览：显示 {visible_count} / {total_count} 个项目。"
-            )
-            if self._registry_summary:
-                status_message = f"{status_message} {self._registry_summary}"
         else:
-            status_message = format_registry_status_message(total_count, self._registry_summary)
+            status_message = format_registry_status_message(
+                total_count,
+                self._registry_summary,
+                visible_count=visible_count,
+            )
+            summary_for_tooltip = self._registry_summary
 
         undiscovered = count_undiscovered_projects(
             workspace_root=self._workspace_root,
@@ -1201,7 +1218,14 @@ class GamesRegistryPanel(QWidget):
                 f"{status_message} 发现 {undiscovered} 个未登记的 Game_* 目录，"
                 "可在「维护」中点击「扫描新项目」。"
             )
-        self._status_label.setText(status_message)
+        normalized_summary = " ".join(str(summary_for_tooltip or "").split()).strip()
+        compact_summary = compact_registry_summary(normalized_summary)
+        tooltip = (
+            format_registry_status_tooltip(normalized_summary)
+            if (normalized_summary and compact_summary != normalized_summary)
+            else ""
+        )
+        self._set_status_text(status_message, tooltip=tooltip)
 
     def _selected_row(self) -> RegistryRow | None:
         selected = self._table.selectionModel().selectedRows()
@@ -1614,7 +1638,7 @@ class GamesRegistryPanel(QWidget):
             return
         self._active_registry_operation = "ingest"
         self._set_refresh_busy(True)
-        self._status_label.setText(f"正在导入：{game_name}")
+        self._set_status_text(f"正在导入：{game_name}")
         worker = RegistryIngestWorker(
             workspace_root=workspace,
             source=source,
@@ -1642,7 +1666,7 @@ class GamesRegistryPanel(QWidget):
                 workspace_root=str(self._workspace_root or ""),
             ),
         )
-        self._status_label.setText(f"正在导入：{name}（{current}/{total}）")
+        self._set_status_text(f"正在导入：{name}（{current}/{total}）")
 
     def _on_ingest_finished(self, result: object) -> None:
         self._ingest_worker = None
@@ -1652,7 +1676,7 @@ class GamesRegistryPanel(QWidget):
         if not isinstance(result, RegistryActionResult):
             result = RegistryActionResult(False, "导入失败：未知结果。")
         if result.cancelled:
-            self._status_label.setText(result.message)
+            self._set_status_text(result.message)
             return
         if result.project_id:
             self._preserved_project_id = result.project_id
@@ -1740,7 +1764,7 @@ class GamesRegistryPanel(QWidget):
                 self._preserved_project_id = selected.project_id
         self._reload_table_from_disk()
         if result.message:
-            self._status_label.setText(result.message)
+            self._set_status_text(result.message)
         if not result.ok:
             message_box_warning(self, title, result.message)
 
@@ -1758,7 +1782,7 @@ class GamesRegistryPanel(QWidget):
                 workspace_root=str(self._workspace_root or ""),
             ),
         )
-        self._status_label.setText(f"正在刷新：{name}（{current}/{total}）")
+        self._set_status_text(f"正在刷新：{name}（{current}/{total}）")
 
     def _on_stop_refresh(self) -> None:
         stopped = False
@@ -1772,7 +1796,7 @@ class GamesRegistryPanel(QWidget):
             return
         self._registry_stopping = True
         self._stop_refresh_btn.setEnabled(False)
-        self._status_label.setText("正在停止…（等待当前任务完成）")
+        self._set_status_text("正在停止…（等待当前任务完成）")
         last_cur, last_tot, last_name = self._last_registry_progress_args or (0, 0, "")
         op = self._active_registry_operation or (
             "ingest"
@@ -1852,15 +1876,15 @@ class GamesRegistryPanel(QWidget):
         self._reload_table_from_disk()
         message = result.message
         if result.cancelled:
-            self._status_label.setText(message)
+            self._set_status_text(message)
             return
         if not result.ok:
             message_box_warning(self, "刷新失败", message)
-            self._status_label.setText(message)
+            self._set_status_text(message)
             return
 
         if self._workspace_root is None:
-            self._status_label.setText(message)
+            self._set_status_text(message)
             return
         report = report_registry_refresh_completion(
             self,
@@ -1872,7 +1896,7 @@ class GamesRegistryPanel(QWidget):
             message = report.message
         if not report.ok:
             message_box_warning(self, "同步失败", message)
-        self._status_label.setText(message)
+        self._set_status_text(message)
 
     def _on_row_activated(self, row_index: int, _column: int) -> None:
         if self._is_registry_task_running() or self._host_task_running:

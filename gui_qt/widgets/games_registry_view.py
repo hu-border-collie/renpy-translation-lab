@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import textwrap
 from typing import Any
 
 from execution.games_registry import (
@@ -48,6 +49,9 @@ REGISTRY_SORT_OPTIONS: tuple[tuple[str, str], ...] = (
 )
 
 REGISTRY_PREF_AUTO_DISCOVER = "auto_discover_on_open"
+REGISTRY_STATUS_SUMMARY_MAX_CHARS = 64
+REGISTRY_STATUS_MESSAGE_MAX_CHARS = 160
+REGISTRY_STATUS_TOOLTIP_MAX_CHARS = 800
 
 
 @dataclass(frozen=True)
@@ -362,12 +366,57 @@ def registry_translation_filter_options() -> list[str]:
     return ["全部", *sorted(TRANSLATION_STATUSES)]
 
 
-def format_registry_status_message(row_count: int, summary: str, *, missing_message: str = "") -> str:
+def compact_registry_summary(
+    summary: str,
+    *,
+    max_chars: int = REGISTRY_STATUS_SUMMARY_MAX_CHARS,
+) -> str:
+    """Collapse whitespace and bound a registry summary for single-bar display."""
+    normalized = " ".join(str(summary or "").split()).strip()
+    if not normalized or max_chars <= 0 or len(normalized) <= max_chars:
+        return normalized
+    if max_chars == 1:
+        return "…"
+    return f"{normalized[: max_chars - 1].rstrip()}…"
+
+
+def format_registry_status_tooltip(
+    summary: str,
+    *,
+    max_chars: int = REGISTRY_STATUS_TOOLTIP_MAX_CHARS,
+    line_width: int = 56,
+) -> str:
+    """Wrap and cap full registry summary text for hover tooltip display."""
+    bounded = compact_registry_summary(summary, max_chars=max_chars)
+    if not bounded:
+        return ""
+    if line_width <= 0 or len(bounded) <= line_width:
+        return bounded
+    return textwrap.fill(
+        bounded,
+        width=line_width,
+        break_long_words=True,
+        break_on_hyphens=False,
+    )
+
+
+def format_registry_status_message(
+    row_count: int,
+    summary: str,
+    *,
+    missing_message: str = "",
+    visible_count: int | None = None,
+    max_summary_chars: int = REGISTRY_STATUS_SUMMARY_MAX_CHARS,
+) -> str:
     if missing_message:
         return missing_message
     if row_count <= 0:
         return "工作区项目总览：暂无记录。"
-    message = f"工作区项目总览：共 {row_count} 个项目。"
-    if summary:
-        message = f"{message} {summary}"
+    if visible_count is not None and visible_count < row_count:
+        message = f"工作区项目总览：显示 {visible_count} / {row_count} 个项目。"
+    else:
+        message = f"工作区项目总览：共 {row_count} 个项目。"
+    compact = compact_registry_summary(summary, max_chars=max_summary_chars)
+    if compact:
+        message = f"{message} {compact}"
     return message
