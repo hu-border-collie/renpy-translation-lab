@@ -6,10 +6,9 @@ from typing import TYPE_CHECKING, Literal
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QComboBox,
-    QLineEdit,
     QMessageBox,
-    QStyle,
     QTabWidget,
 )
 
@@ -30,22 +29,14 @@ class NoWheelComboBox(QComboBox):
         event.ignore()
 
 
-def add_editable_combo_popup_action(combo: QComboBox) -> None:
-    """Give an editable combo an explicit, visible way to open its item list."""
-    line_edit = combo.lineEdit()
-    if not combo.isEditable() or line_edit is None:
-        raise ValueError("popup actions require an editable QComboBox")
-    if line_edit.property("popup_action_installed"):
-        return
-    action = line_edit.addAction(
-        combo.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown),
-        QLineEdit.ActionPosition.TrailingPosition,
-    )
-    action.setObjectName("combo_popup_action")
-    action.setToolTip("选择模型")
-    action.triggered.connect(combo.showPopup)
-    line_edit.setProperty("popup_action_installed", True)
-    combo._popup_action = action
+def set_disclosure_state(button: QAbstractButton, expanded: bool) -> None:
+    """Keep the accessible label stable while QSS switches the chevron."""
+    direction = "down" if expanded else "right"
+    if button.property("disclosure") != direction:
+        button.setProperty("disclosure", direction)
+        button.style().unpolish(button)
+        button.style().polish(button)
+        button.update()
 
 
 def _build_ok_box(

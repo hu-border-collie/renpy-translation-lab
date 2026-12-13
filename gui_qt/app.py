@@ -295,6 +295,7 @@ from .user_copy import (
     DIAGNOSTICS_LOG_COPY,
     DOCTOR_RUN_COPY,
     PROGRESS_DISPLAY_COPY,
+    DISCLOSURE_COPY,
     READINESS_COPY,
     RETRY_FOLLOWUP_COPY,
     REVISION_WRITEBACK_DIALOG_COPY,
@@ -546,7 +547,7 @@ from gui_qt.reports.workflow_progress import (
 from gui_qt.widgets.widget_helpers import (
     NoWheelComboBox,
     NoWheelTabWidget,
-    add_editable_combo_popup_action,
+    set_disclosure_state,
 )
 from gui_qt.widgets.wizard_timeline import WizardTimeline
 from gui_qt.widgets.log_highlighter import LogHighlighter
@@ -2807,7 +2808,8 @@ class MainWindow(QMainWindow):
         self.doctor_details_toggle.setCheckable(False)
         self.doctor_details_toggle.setAutoRaise(True)
         self.doctor_details_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.doctor_details_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.doctor_details_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.doctor_details_toggle.setText(READINESS_COPY["details"])
         self.doctor_details_toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.doctor_details_toggle.setAccessibleName(READINESS_COPY["details"])
         self.doctor_details_toggle.installEventFilter(self)
@@ -2816,10 +2818,7 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Fixed,
             QSizePolicy.Policy.Fixed,
         )
-        # Pin width so ▸/▾ expand/collapse does not nudge layout.
-        # Measure only the stable Chinese label — never pass ▾/▸ to
-        # QFontMetrics.horizontalAdvance at cold start: the first resolve of
-        # those decorative glyphs can cost hundreds of ms via font fallback.
+        # Reserve a fixed icon slot to keep the toggle stable across states.
         _toggle_fm = self.doctor_details_toggle.fontMetrics()
         _label_w = _toggle_fm.horizontalAdvance(READINESS_COPY["details"])
         _marker_w = max(_toggle_fm.averageCharWidth() * 2, 16)
@@ -3103,7 +3102,7 @@ class MainWindow(QMainWindow):
         primary_row.addWidget(self.writeback_primary_bar, 1)
 
         # Recovery tools collapse under 「问题处理」 (GUI IA P0b / #159; 重新检查 included).
-        self.writeback_issues_toggle_btn = QPushButton("问题处理 ▸")
+        self.writeback_issues_toggle_btn = QPushButton(DISCLOSURE_COPY["issues"])
         self.writeback_issues_toggle_btn.setObjectName("secondary_btn")
         self.writeback_issues_toggle_btn.setToolTip(
             "展开补译、修补、问题清单、重新检查等恢复操作；检查为「需处理」时会自动提示。"
@@ -5371,14 +5370,9 @@ class MainWindow(QMainWindow):
         self._append_log(f"查找 Ren'Py SDK：已选择 {chosen}")
 
     def _configure_editable_model_combo(self, combo: NoWheelComboBox) -> None:
-        """Editable model field that still has a clear dropdown for picking list items.
-
-        On Windows/stylesheets, ``setEditable(True)`` can hide the native combo
-        arrow; mirror LiteLLM and install an explicit popup action.
-        """
+        """Use the combo's own drop-down alongside free model entry."""
         combo.setEditable(True)
         combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        add_editable_combo_popup_action(combo)
 
     def _gemini_catalog_list_values(self, widget: QWidget) -> list[str]:
         return gemini_catalog_list_values(widget)
@@ -6835,9 +6829,7 @@ class MainWindow(QMainWindow):
             if callable(reflow) and expanded:
                 reflow(force=False)
         if hasattr(self, "writeback_issues_toggle_btn"):
-            self.writeback_issues_toggle_btn.setText(
-                "问题处理 ▾" if expanded else "问题处理 ▸"
-            )
+            set_disclosure_state(self.writeback_issues_toggle_btn, expanded)
 
     def _toggle_writeback_issues_panel(self) -> None:
         self._set_writeback_issues_expanded(not getattr(self, "_writeback_issues_expanded", False))
@@ -7515,10 +7507,7 @@ class MainWindow(QMainWindow):
         label.setVisible(False)
 
     def _sync_doctor_details_toggle_chrome(self) -> None:
-        """Keep disclosure label width-stable; only the marker character changes."""
-        # Same character width for ▸/▾ avoids horizontal drift when expanding.
-        marker = "▾" if self._doctor_details_expanded else "▸"
-        self.doctor_details_toggle.setText(f"{marker} {READINESS_COPY['details']}")
+        set_disclosure_state(self.doctor_details_toggle, self._doctor_details_expanded)
 
     def _on_doctor_details_clicked(self) -> None:
         self._doctor_details_expanded = not self._doctor_details_expanded
@@ -8739,7 +8728,6 @@ class MainWindow(QMainWindow):
         elif hasattr(self, "workflow_status_label"):
             raw = self.workflow_status_label.property("status")
             wf_status = str(raw) if raw is not None else ""
-            # StatusBadge text includes an icon prefix; keep raw heading if tracked.
             wf_heading = str(getattr(self, "_workflow_heading_text", "") or "")
             if not wf_heading:
                 wf_heading = self.workflow_status_label.text()

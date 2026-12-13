@@ -1,8 +1,8 @@
 """Fluent 2 styled InfoBar widget for inline page and writeback feedback."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QPainter, QPen
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.status_icons import paint_status_mark
 from gui_qt.user_copy import INFO_BAR_COPY
 
 INFO_BAR_GLYPHS: dict[str, str] = {
@@ -43,40 +44,18 @@ def _repolish(widget: QWidget) -> None:
 
 
 class GlyphBadgeLabel(QLabel):
-    """QLabel badge that draws a vector checkmark when displaying ``✓``.
+    """Paint InfoBar and toast symbols independently of the installed fonts."""
 
-    Avoids missing-glyph tofu boxes on environments whose UI font lacks U+2713
-    while preserving ``label.text() == "✓"`` and QSS pill background/color.
-    """
-
-    def paintEvent(self, event) -> None:  # noqa: N802 — Qt override
-        if self.text() != "✓":
+    def paintEvent(self, event) -> None:
+        if self.text() not in INFO_BAR_GLYPHS.values():
             super().paintEvent(event)
             return
-        painter = QPainter(self)
         opt = QStyleOption()
         opt.initFrom(self)
-        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, painter, self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        fg_color = self.palette().color(self.foregroundRole())
-        pen = QPen(
-            fg_color,
-            1.8,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-        painter.setPen(pen)
-        cx = self.width() / 2.0
-        cy = self.height() / 2.0
-        painter.drawPolyline(
-            [
-                QPointF(cx - 3.6, cy + 0.2),
-                QPointF(cx - 1.0, cy + 2.8),
-                QPointF(cx + 3.8, cy - 2.6),
-            ]
-        )
-        painter.end()
+        with QPainter(self) as painter:
+            self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, painter, self)
+            rect = QRectF((self.width() - 12) / 2, (self.height() - 12) / 2, 12, 12)
+            paint_status_mark(painter, self.text(), rect, self.palette().color(self.foregroundRole()))
 
 
 class InfoBar(QFrame):

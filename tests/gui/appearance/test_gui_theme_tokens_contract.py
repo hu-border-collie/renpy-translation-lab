@@ -168,8 +168,8 @@ class GuiThemeTokensContractTests(unittest.TestCase):
 
         template = _TEMPLATE_PATH.read_text(encoding="utf-8")
         placeholders = set(re.findall(r"\$\{([a-zA-Z0-9_]+)\}", template))
-        self.assertEqual(set(), placeholders - set(LIGHT_TOKENS))
-        self.assertEqual(set(), placeholders - set(DARK_TOKENS))
+        self.assertEqual({"indicator_dir"}, placeholders - set(LIGHT_TOKENS))
+        self.assertEqual({"indicator_dir"}, placeholders - set(DARK_TOKENS))
 
     def test_probe_and_direct_paint_tokens_are_opaque_hex(self) -> None:
         opaque_keys = (
