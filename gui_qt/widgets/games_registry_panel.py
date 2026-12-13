@@ -4,8 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QShowEvent
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFocusEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSplitter,
     QStyle,
@@ -178,6 +179,60 @@ def _set_status_combo_value(combo: NoWheelComboBox, value: str) -> None:
     if text not in existing:
         combo.addItem(text)
     combo.setCurrentText(text)
+
+
+class _RegistryTable(QTableWidget):
+    """Keep keyboard selection visible inside the scrolling workspace page."""
+
+    def __init__(self) -> None:
+        super().__init__(0, len(REGISTRY_TABLE_COLUMN_DEFS))
+        self.setTabKeyNavigation(False)
+        self._page: QScrollArea | None = None
+        # Selection also opens the detail pane. Wait for both layouts to settle.
+        self._reveal_timer = QTimer(self)
+        self._reveal_timer.setSingleShot(True)
+        self._reveal_timer.timeout.connect(self._reveal_current_row)
+        self.currentCellChanged.connect(self._schedule_reveal)
+
+    def _schedule_reveal(self) -> None:
+        if self.hasFocus():
+            self._reveal_timer.start()
+
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        super().focusInEvent(event)
+        page = self.parentWidget()
+        while page is not None and not isinstance(page, QScrollArea):
+            page = page.parentWidget()
+        if page is not None:
+            self._page = page
+            page.viewport().installEventFilter(self)
+            self._schedule_reveal()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        if self._page is not None:
+            self._page.viewport().removeEventFilter(self)
+            self._page = None
+        super().focusOutEvent(event)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.Resize
+            and self._page is not None
+            and watched is self._page.viewport()
+        ):
+            self._schedule_reveal()
+        return super().eventFilter(watched, event)
+
+    def _reveal_current_row(self) -> None:
+        page = self._page
+        index = self.currentIndex()
+        if page is None or not self.hasFocus() or not self.isVisible() or not index.isValid():
+            return
+        self.scrollTo(index)
+        rect = self.visualRect(index)
+        if rect.isValid():
+            center = self.viewport().mapTo(page.widget(), rect.center())
+            page.ensureVisible(center.x(), center.y(), 0, rect.height() // 2 + 6)
 
 
 class GamesRegistryPanel(QWidget):
@@ -473,7 +528,7 @@ class GamesRegistryPanel(QWidget):
         self._progress_bar.setFormat("准备刷新…")
         body_layout.addWidget(self._progress_bar)
 
-        self._table = QTableWidget(0, len(REGISTRY_TABLE_COLUMN_DEFS))
+        self._table = _RegistryTable()
         self._table.setObjectName("games_registry_table")
         self._table.setHorizontalHeaderLabels(column_headers())
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
