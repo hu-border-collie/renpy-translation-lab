@@ -308,6 +308,79 @@ class GuiGamesRegistryPanelLayoutTests(unittest.TestCase):
         self._process_layout()
         self._assert_current_row_visible(table, 11)
 
+    def _focus_project_notes(self):
+        panel = self._open_registry_table()
+        QTest.keyClick(panel._table, Qt.Key.Key_Down)
+        self._process_layout()
+        panel._translation_status_combo.setFocus()
+        QTest.keyClick(panel._translation_status_combo, Qt.Key.Key_Tab)
+        self._process_layout()
+        self.assertIs(self._app.focusWidget(), panel._notes_edit)
+        return panel
+
+    def _assert_notes_cursor_visible(self, notes) -> None:
+        rect = notes.cursorRect()
+        self.assertTrue(notes.viewport().rect().contains(rect), rect)
+        outer = self.window.settings_stack.currentWidget().viewport()
+        rect.moveTopLeft(notes.viewport().mapTo(outer, rect.topLeft()))
+        self.assertTrue(outer.rect().contains(rect), rect)
+
+    def test_notes_focus_and_multiline_input_stay_above_footer(self) -> None:
+        notes = self._focus_project_notes()._notes_edit
+        self.assertEqual(notes.visibleRegion().boundingRect(), notes.rect())
+        for _ in range(8):
+            QTest.keyClick(notes, Qt.Key.Key_Return)
+        QTest.keyClicks(notes, "EXAMPLE")
+        self._process_layout()
+        self.assertEqual(notes.toPlainText(), "\n" * 8 + "EXAMPLE")
+        self._assert_notes_cursor_visible(notes)
+
+    def test_notes_tab_navigation_preserves_unsaved_text_and_selection(self) -> None:
+        panel = self._focus_project_notes()
+        notes = panel._notes_edit
+        row = panel._table.currentRow()
+        draft = "first line\nsecond line"
+        notes.setPlainText(draft)
+        QTest.keyClick(notes, Qt.Key.Key_Tab)
+        self._process_layout()
+        self.assertEqual(notes.toPlainText(), draft)
+        self.assertIs(self._app.focusWidget(), panel._delete_project_btn)
+        for target in (notes, panel._translation_status_combo):
+            QTest.keyClick(
+                self._app.focusWidget(), Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier,
+            )
+            self._process_layout()
+            self.assertIs(self._app.focusWidget(), target)
+            self.assertEqual(target.visibleRegion().boundingRect(), target.rect())
+        self.assertEqual(notes.toPlainText(), draft)
+        self.assertEqual(panel._table.currentRow(), row)
+
+    def test_notes_cursor_follows_navigation_after_manual_scroll_and_resize(self) -> None:
+        panel = self._focus_project_notes()
+        notes = panel._notes_edit
+        notes.setPlainText("\n".join(f"line {i}" for i in range(100)))
+        self._process_layout()
+        bar = self.window.settings_stack.currentWidget().verticalScrollBar()
+        for key in (Qt.Key.Key_End, Qt.Key.Key_Home):
+            bar.setValue(0)
+            self._process_layout()
+            self.assertEqual(bar.value(), 0)
+            QTest.keyClick(notes, key, Qt.KeyboardModifier.ControlModifier)
+            self._process_layout()
+            self._assert_notes_cursor_visible(notes)
+
+        self.window.resize(960, 960)
+        self._process_layout()
+        QTest.keyClick(notes, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
+        self._process_layout()
+        self.window.resize(960, 640)
+        self._process_layout()
+        self._assert_notes_cursor_visible(notes)
+        QTest.keyClick(notes, Qt.Key.Key_Home, Qt.KeyboardModifier.ControlModifier)
+        panel._sort_combo.setFocus()
+        self._process_layout()
+        self.assertEqual(panel._sort_combo.visibleRegion().boundingRect(), panel._sort_combo.rect())
+
     def test_project_notes_editor_has_room_for_multiple_lines(self) -> None:
         self.window.resize(1200, 800)
         self.window.show()
