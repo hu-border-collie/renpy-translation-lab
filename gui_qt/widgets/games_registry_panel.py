@@ -47,6 +47,7 @@ from execution.games_registry import (
 )
 
 from gui_qt.widgets.empty_state import EmptyStateWidget
+from gui_qt.widgets.form_text_navigation import FormTextNavigation
 from gui_qt.dialogs.game_ingest_dialog import GameIngestDialog
 from gui_qt.workbench.games_registry_actions import (
     RegistryActionResult,
@@ -640,6 +641,7 @@ class GamesRegistryPanel(QWidget):
         edit_layout.addRow("翻译状态", self._translation_status_combo)
 
         self._notes_edit = QPlainTextEdit()
+        FormTextNavigation(self._notes_edit)
         self._notes_edit.setPlaceholderText("备注 / 下一步")
         self._notes_edit.setMinimumHeight(_REGISTRY_NOTES_MIN_HEIGHT)
         self._notes_edit.setMaximumHeight(_REGISTRY_NOTES_MAX_HEIGHT)
