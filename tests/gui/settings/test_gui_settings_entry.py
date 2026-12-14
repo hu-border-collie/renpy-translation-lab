@@ -15,7 +15,7 @@ try:
     from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
     from PySide6.QtGui import QAccessible
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton, QWidget
+    from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QPushButton, QWidget
 except ImportError as exc:
     MainWindow = None
     IMPORT_ERROR = exc
@@ -502,8 +502,19 @@ class SettingsEntryTests(unittest.TestCase):
             self.assertTrue(page.field_widgets)
             for key, control in page.field_widgets.items():
                 field = ADVANCED_SETTING_FIELD_BY_KEY[key]
-                name = QAccessible.queryAccessibleInterface(control).text(QAccessible.Text.Name)
-                self.assertEqual(name, field.label, key)
+                self.assertEqual(control.accessibleName(), field.label, key)
+                interface = QAccessible.queryAccessibleInterface(control)
+                name = interface.text(QAccessible.Text.Name)
+                if isinstance(control, QComboBox) and name != field.label:
+                    # Qt on Linux exposes the current option as Name and the field via Label.
+                    self.assertEqual(name, control.currentText(), key)
+                    self.assertIn(field.label, [
+                        label.text(QAccessible.Text.Name).rstrip("：")
+                        for label, relation in interface.relations()
+                        if relation & QAccessible.RelationFlag.Label
+                    ], key)
+                else:
+                    self.assertEqual(name, field.label, key)
                 if section == "context" and isinstance(control, QCheckBox):
                     self.assertEqual(control.text(), field.label)
                     continue
