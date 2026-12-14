@@ -1,13 +1,16 @@
 """Layout and lifecycle regressions for settings · workspace registry panel."""
 from __future__ import annotations
 
+import json
+import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 try:
-    from PySide6.QtCore import QThread
+    from PySide6.QtCore import QThread, Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea
 
     from gui_qt.app import MainWindow
@@ -203,6 +206,108 @@ class GuiGamesRegistryPanelLayoutTests(unittest.TestCase):
                 self._app.processEvents()
             self.assertTrue(panel._detail_host.isHidden())
 
+    def _process_layout(self) -> None:
+        for _ in range(8):
+            self._app.processEvents()
+
+    def _open_registry_table(self):
+        from execution.games_registry import REGISTRY_FILENAME
+        from gui_qt.appearance.theme_helpers import load_theme_stylesheet
+
+        workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        projects = []
+        for i in range(12):
+            name = f"Game_{i:02d}"
+            (workspace / name / "work").mkdir(parents=True)
+            projects.append({"id": name, "name": name, "path": name})
+        (workspace / REGISTRY_FILENAME).write_text(
+            json.dumps({"projects": projects}), encoding="utf-8",
+        )
+        resources = Path(__file__).resolve().parents[3] / "gui_qt" / "resources"
+        self.window.setStyleSheet(load_theme_stylesheet(resources, "light"))
+        self.window.resize(960, 640)
+        self.window.show()
+        self.window.activateWindow()
+        self.window._focus_settings_section("workspace")
+        self.window._finish_page_transition()
+        panel = self.window._games_registry_panel
+        panel.set_workspace_root(workspace)
+        self._process_layout()
+        self.assertEqual(panel._table.rowCount(), len(projects))
+        panel._sort_combo.setFocus()
+        QTest.keyClick(panel._sort_combo, Qt.Key.Key_Tab)
+        self._process_layout()
+        self.assertIs(self._app.focusWidget(), panel._table)
+        return panel
+
+    def _assert_current_row_visible(self, table, expected_row: int) -> None:
+        self.assertEqual(table.currentRow(), expected_row)
+        self.assertTrue(table.selectionModel().isRowSelected(expected_row))
+        rect = table.visualRect(table.currentIndex())
+        self.assertTrue(rect.isValid())
+        self.assertTrue(table.viewport().rect().contains(rect), rect)
+        outer = self.window.settings_stack.currentWidget().viewport()
+        rect.moveTopLeft(table.viewport().mapTo(outer, rect.topLeft()))
+        self.assertTrue(outer.rect().contains(rect), (rect, outer.rect()))
+
+    def test_registry_keyboard_selection_stays_visible_in_both_viewports(self) -> None:
+        table = self._open_registry_table()._table
+        for key, row in ((Qt.Key.Key_End, 11), (Qt.Key.Key_Home, 0)):
+            QTest.keyClick(table, key, Qt.KeyboardModifier.ControlModifier)
+            self._process_layout()
+            self._assert_current_row_visible(table, row)
+        for key, rows in (
+            (Qt.Key.Key_Down, range(1, table.rowCount())),
+            (Qt.Key.Key_Up, range(table.rowCount() - 2, -1, -1)),
+        ):
+            for row in rows:
+                QTest.keyClick(table, key)
+                self._process_layout()
+                self._assert_current_row_visible(table, row)
+
+    def test_registry_tab_leaves_table_in_both_directions_without_changing_row(self) -> None:
+        panel = self._open_registry_table()
+        table = panel._table
+        QTest.keyClick(table, Qt.Key.Key_Down)
+        self._process_layout()
+        current = table.currentIndex()
+        for target, backwards in (
+            (panel._name_edit, False), (table, True),
+            (panel._sort_combo, True), (table, False),
+        ):
+            if backwards:
+                QTest.keyClick(
+                    self._app.focusWidget(), Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier,
+                )
+            else:
+                QTest.keyClick(self._app.focusWidget(), Qt.Key.Key_Tab)
+            self._process_layout()
+            self.assertIs(self._app.focusWidget(), target)
+            self.assertEqual(table.currentIndex(), current)
+            if target is table:
+                self._assert_current_row_visible(table, current.row())
+            else:
+                self.assertEqual(target.visibleRegion().boundingRect(), target.rect())
+
+    def test_registry_reveals_current_row_on_refocus_and_window_shrink(self) -> None:
+        panel = self._open_registry_table()
+        table = panel._table
+        panel._sort_combo.setFocus()
+        page = self.window.settings_stack.currentWidget()
+        page.verticalScrollBar().setValue(0)
+        table.selectRow(11)
+        self._process_layout()
+        self.assertEqual(page.verticalScrollBar().value(), 0)
+        QTest.keyClick(panel._sort_combo, Qt.Key.Key_Tab)
+        self._process_layout()
+        self._assert_current_row_visible(table, 11)
+        self.window.resize(960, 960)
+        self._process_layout()
+        page.verticalScrollBar().setValue(0)
+        self.window.resize(960, 640)
+        self._process_layout()
+        self._assert_current_row_visible(table, 11)
+
     def test_project_notes_editor_has_room_for_multiple_lines(self) -> None:
         self.window.resize(1200, 800)
         self.window.show()
@@ -224,7 +329,6 @@ class GuiGamesRegistryPanelLayoutTests(unittest.TestCase):
         self.assertGreaterEqual(notes.height(), notes.minimumHeight())
 
     def test_table_column_path_is_last_stretch_and_drag_clamps_eui_min(self) -> None:
-        from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QHeaderView
 
         from gui_qt.widgets.games_registry_table import REGISTRY_TABLE_PATH_COLUMN
