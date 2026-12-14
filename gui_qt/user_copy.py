@@ -2256,6 +2256,7 @@ MODEL_CATALOG_SOURCE_LABELS = {
 }
 
 ADVANCED_SETTINGS_NAV_COPY = {
+    "catalog_entry": "{label} · 新增模型 ID",
     "hint": "高级设置影响请求、上下文和本地路径；无效字段会阻止保存。",
     "search": "搜索中文标签或配置键（Ctrl+F）",
     "search_label": "查找设置",

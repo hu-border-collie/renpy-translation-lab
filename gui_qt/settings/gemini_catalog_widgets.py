@@ -56,11 +56,14 @@ def _clear_invalid_raw(widget: QWidget) -> None:
 def create_gemini_catalog_list_editor(
     *,
     kind: str,
+    label: str,
+    entry_label: str,
     on_status: StatusCallback | None = None,
     on_change: ChangeCallback | None = None,
 ) -> QWidget:
     """Compact custom-model editor: short list + single-line add/remove."""
     host = QWidget()
+    host.setAccessibleName(label)
     host.setObjectName(f"gemini_catalog_editor_{kind}")
     host.setProperty("catalog_kind", kind)
     layout = QVBoxLayout(host)
@@ -68,6 +71,7 @@ def create_gemini_catalog_list_editor(
     layout.setSpacing(6)
 
     model_list = QListWidget()
+    host.setFocusProxy(model_list)
     model_list.setObjectName(f"gemini_catalog_list_{kind}")
     model_list.setAlternatingRowColors(True)
     model_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -80,6 +84,7 @@ def create_gemini_catalog_list_editor(
     row_layout.setContentsMargins(0, 0, 0, 0)
     row_layout.setSpacing(8)
     entry = QLineEdit()
+    entry.setAccessibleName(entry_label)
     entry.setObjectName(f"gemini_catalog_entry_{kind}")
     entry.setClearButtonEnabled(True)
     entry.setPlaceholderText(

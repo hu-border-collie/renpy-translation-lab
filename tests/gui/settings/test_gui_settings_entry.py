@@ -13,8 +13,9 @@ from providers import model_profiles_editor as editor
 
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
+    from PySide6.QtGui import QAccessible
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+    from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton, QWidget
 except ImportError as exc:
     MainWindow = None
     IMPORT_ERROR = exc
@@ -489,6 +490,80 @@ class SettingsEntryTests(unittest.TestCase):
         self.assertEqual(page.validate(), [])
         self.assertIn("校验通过", page.readiness_label.text())
         self.save_mock.assert_not_called()
+
+    def test_dynamic_field_names_and_label_targets(self) -> None:
+        from gui_qt.settings.settings_schema import ADVANCED_SETTING_FIELD_BY_KEY
+
+        for section in ("project", "context", "advanced"):
+            self.window._focus_settings_section(section)
+            self.process()
+            page = getattr(self.window, f"_{section}_page")()
+            labels = page.widget.findChildren(QLabel)
+            self.assertTrue(page.field_widgets)
+            for key, control in page.field_widgets.items():
+                field = ADVANCED_SETTING_FIELD_BY_KEY[key]
+                name = QAccessible.queryAccessibleInterface(control).text(QAccessible.Text.Name)
+                self.assertEqual(name, field.label, key)
+                if section == "context" and isinstance(control, QCheckBox):
+                    self.assertEqual(control.text(), field.label)
+                    continue
+                target = control
+                if field.kind == "gemini_catalog_list":
+                    target = control._catalog_list
+                    self.assertEqual(control.focusProxy(), target)
+                    self.assertEqual(target.accessibleName(), field.label)
+                    self.assertIn(field.label, control._catalog_entry.accessibleName())
+                buddies = [label for label in labels if label.buddy() is target]
+                self.assertEqual(len(buddies), 1, key)
+                self.assertEqual(buddies[0].text().rstrip("："), field.label)
+
+    def test_dynamic_catalog_search_focuses_named_list_then_entry(self) -> None:
+        self.window._focus_settings_section("advanced")
+        self.process()
+        page = self.window._advanced_page()
+        for key in ("catalog_gemini_models", "catalog_gemini_embedding_models"):
+            page.search_edit.setText(key)
+            page.search_edit.setFocus()
+            QTest.keyClick(page.search_edit, Qt.Key.Key_Return)
+            self.process()
+            catalog = page.field_widgets[key]
+            self.assertIs(self.app.focusWidget(), catalog._catalog_list)
+            QTest.keyClick(catalog._catalog_list, Qt.Key.Key_Tab)
+            self.process()
+            self.assertIs(self.app.focusWidget(), catalog._catalog_entry)
+
+    def test_dynamic_context_checkbox_text_and_space_toggle_once(self) -> None:
+        self.window._focus_settings_section("context")
+        self.process()
+        box = self.window._context_page().field_widgets["sync_rag_enabled"]
+        before = box.isChecked()
+        QTest.mouseClick(box, Qt.MouseButton.LeftButton, pos=QPoint(32, box.height() // 2))
+        self.assertEqual(box.isChecked(), not before)
+        self.assertIs(self.app.focusWidget(), box)
+        QTest.keyClick(box, Qt.Key.Key_Space)
+        self.assertEqual(box.isChecked(), before)
+
+    def test_dynamic_project_label_targets_sdk_editor_and_respects_disabled_checkbox(self) -> None:
+        self.window._focus_settings_section("project")
+        self.process()
+        page = self.window._project_page()
+        for key in ("prepare_renpy_sdk_dir", "prepare_enabled"):
+            editor = page.field_widgets[key]
+            labels = [item for item in page.widget.findChildren(QLabel) if item.buddy() is editor]
+            self.assertEqual(len(labels), 1, key)
+            label = labels[0]
+            page.widget.ensureWidgetVisible(label)
+            self.process()
+            if isinstance(editor, QCheckBox):
+                before = editor.isChecked()
+                QTest.mouseClick(label, Qt.MouseButton.LeftButton)
+                self.assertEqual(editor.isChecked(), not before)
+                editor.setEnabled(False)
+                QTest.mouseClick(label, Qt.MouseButton.LeftButton)
+                self.assertEqual(editor.isChecked(), not before)
+            else:
+                QTest.mouseClick(label, Qt.MouseButton.LeftButton)
+                self.assertIs(self.app.focusWidget(), editor)
 
     def assert_cursor_visible(self, editor, page) -> None:
         cursor = editor.cursorRect()

@@ -38,6 +38,7 @@ from gui_qt.widgets.info_bar import InfoBar
 from gui_qt.widgets.widget_helpers import NoWheelComboBox
 from .field_widgets import (
     apply_setting_value_to_widget,
+    SettingFieldLabel,
     create_basic_setting_widget,
     setting_field_row,
     setting_value_from_widget,
@@ -247,6 +248,8 @@ class AdvancedSettingsPage(QObject):
             )
             return create_gemini_catalog_list_editor(
                 kind=kind,
+                label=field.label,
+                entry_label=COPY["catalog_entry"].format(label=field.label),
                 on_status=self._show_status,
                 on_change=self._make_catalog_change_callback(field),
             )
@@ -354,7 +357,7 @@ class AdvancedSettingsPage(QObject):
             section_layout = QVBoxLayout(section)
             section_layout.setContentsMargins(0, 0, 0, 0)
             section_layout.setSpacing(4)
-            title = QLabel(field.label)
+            title = SettingFieldLabel(field, widget.focusProxy() or widget)
             title.setObjectName("settings_description_label")
             section_layout.addWidget(title)
             section_layout.addWidget(widget)
@@ -503,7 +506,7 @@ class AdvancedSettingsPage(QObject):
         widget = self.field_widgets[self._matches[self._match_index]]
         self.widget.ensureWidgetVisible(widget)
         widget.setFocus(Qt.FocusReason.ShortcutFocusReason)
-        if widget.focusPolicy() == Qt.FocusPolicy.NoFocus:
+        if widget.focusProxy() is None and widget.focusPolicy() == Qt.FocusPolicy.NoFocus:
             widget.focusNextChild()
 
     def _jump_category(self, index: int) -> None:
@@ -588,11 +591,10 @@ class AdvancedSettingsPage(QObject):
                 error = QLabel()
                 self.error_labels[field.key] = error
                 form.addRow(
-                    f"{field.label}：",
+                    SettingFieldLabel(field, widget, suffix="："),
                     setting_field_row(field, widget, error),
                 )
                 self._field_rows[field.key] = (form, form.rowCount() - 1)
-                form.itemAt(form.rowCount() - 1, form.ItemRole.LabelRole).widget().setBuddy(widget)
             if form.rowCount() == 0:
                 group.deleteLater()
                 continue
