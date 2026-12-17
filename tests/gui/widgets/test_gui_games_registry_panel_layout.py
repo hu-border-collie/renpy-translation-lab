@@ -530,6 +530,97 @@ class GuiGamesRegistryPanelLayoutTests(unittest.TestCase):
             combo.setFixedWidth(saved)
             self.assertGreaterEqual(saved, natural)
 
+    def test_long_update_summary_is_compacted_and_keeps_table_visible(self) -> None:
+        import json
+        import tempfile
+
+        from execution import games_registry as registry
+        from gui_qt.widgets.games_registry_view import REGISTRY_STATUS_MESSAGE_MAX_CHARS
+
+        long_summary = "；".join(
+            f"2026-12-0{1 + (i % 6)}：完成 Game_{i:02d} 全量简体中文汉化与可运行构建（1,621/1,621 块完整，SHA256 一致）"
+            for i in range(25)
+        )
+        self.assertGreater(len(long_summary), 1400)
+        tail_marker = "Game_24 全量简体中文汉化"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            for folder in ("Game_Alpha", "Game_Beta"):
+                (workspace / folder / "work").mkdir(parents=True)
+            registry_path = workspace / registry.REGISTRY_FILENAME
+            registry_path.write_text(
+                json.dumps(
+                    {
+                        "update_summary": long_summary,
+                        "projects": [
+                            {"id": "alpha", "name": "Alpha", "path": "Game_Alpha"},
+                            {"id": "beta", "name": "Beta", "path": "Game_Beta"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+
+            self.window.resize(960, 700)
+            self.window.show()
+            self.window._focus_settings_section("workspace")
+            for _ in range(12):
+                self._app.processEvents()
+
+            panel = self.window._games_registry_panel
+            assert panel is not None
+            panel.set_workspace_root(workspace)
+            for _ in range(8):
+                self._app.processEvents()
+
+            status_text = panel._status_label.text()
+            self.assertIn("工作区项目总览：共 2 个项目。", status_text)
+            self.assertTrue(status_text.endswith("…"))
+            self.assertLessEqual(len(status_text), REGISTRY_STATUS_MESSAGE_MAX_CHARS)
+
+            tooltip = panel._status_label.toolTip()
+            self.assertTrue(tooltip)
+            self.assertIn("\n", tooltip)
+            self.assertIn("Game_03", tooltip)
+            self.assertLessEqual(panel._status_label.height(), 80)
+            self.assertGreaterEqual(panel._table.height(), 200)
+
+            # Filter to 1 project: filtered count preserves compaction and tooltip.
+            panel._search_edit.setText("Alpha")
+            for _ in range(4):
+                self._app.processEvents()
+            filtered_text = panel._status_label.text()
+            self.assertIn("工作区项目总览：显示 1 / 2 个项目。", filtered_text)
+            self.assertTrue(filtered_text.endswith("…"))
+            self.assertTrue(panel._status_label.toolTip())
+            self.assertNotIn(tail_marker, filtered_text)
+
+            # Switching to a short summary clears the overflow tooltip.
+            panel._search_edit.clear()
+            registry_path.write_text(
+                json.dumps(
+                    {
+                        "update_summary": "已快速刷新全部 2 个项目",
+                        "projects": [
+                            {"id": "alpha", "name": "Alpha", "path": "Game_Alpha"},
+                            {"id": "beta", "name": "Beta", "path": "Game_Beta"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            panel._reload_table_from_disk(force=True)
+            for _ in range(4):
+                self._app.processEvents()
+            self.assertEqual(
+                panel._status_label.text(),
+                "工作区项目总览：共 2 个项目。 已快速刷新全部 2 个项目",
+            )
+            self.assertEqual(panel._status_label.toolTip(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
