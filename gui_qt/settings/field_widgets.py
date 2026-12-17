@@ -10,7 +10,8 @@ from contextlib import nullcontext
 import json
 from typing import Any
 
-from PySide6.QtCore import QObject, QSignalBlocker
+from PySide6.QtCore import QObject, QSignalBlocker, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -273,6 +274,36 @@ def apply_setting_value_to_widget(
         set_text = getattr(widget, "setText", None)
         if callable(set_text):
             set_text("" if value is None else str(value))
+
+
+class SettingFieldLabel(QLabel):
+    """Bind the visible label to the actual input, even inside a compound row."""
+
+    def __init__(self, field: SettingField, editor: QWidget, *, suffix: str = "") -> None:
+        super().__init__(field.label + suffix)
+        editor.setAccessibleName(field.label)
+        self.setBuddy(editor)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        editor = self.buddy()
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.rect().contains(event.position().toPoint())
+            and editor is not None
+            and editor.isEnabled()
+        ):
+            editor.setFocus(Qt.FocusReason.MouseFocusReason)
+            if isinstance(editor, QCheckBox):
+                editor.click()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 def setting_field_row(

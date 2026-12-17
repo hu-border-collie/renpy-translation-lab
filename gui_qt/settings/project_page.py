@@ -25,6 +25,7 @@ from engine_adapters.project_config import SUPPORTED_ENGINES
 from gui_qt.settings.settings_schema import ADVANCED_SETTING_FIELDS, SettingField, validate_value
 from .field_widgets import (
     apply_setting_value_to_widget,
+    SettingFieldLabel,
     create_basic_setting_widget,
     setting_field_row,
     setting_value_from_widget,
@@ -345,7 +346,7 @@ class ProjectSettingsPage(QObject):
         if field.key == "engine" and isinstance(editor, QComboBox):
             editor.currentIndexChanged.connect(self._on_engine_combo_changed)
         wrapped_row = setting_field_row(field, row_widget, error)
-        form.addRow(f"{field.label}：", wrapped_row)
+        form.addRow(SettingFieldLabel(field, editor, suffix="："), wrapped_row)
         self._field_groups[field.key] = group
         if track_common_row:
             self._common_row_widgets[field.key] = wrapped_row

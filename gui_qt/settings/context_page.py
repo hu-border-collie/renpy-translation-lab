@@ -28,6 +28,7 @@ from gui_qt.widgets.info_bar import InfoBar
 from ..user_copy import CONTEXT_DEFAULTS_COPY, CONTEXT_SETTINGS_ENGINE_COPY
 from .field_widgets import (
     apply_setting_value_to_widget,
+    SettingFieldLabel,
     create_basic_setting_widget,
     setting_field_row,
     setting_value_from_widget,
@@ -276,7 +277,11 @@ class ContextSettingsPage(QObject):
             self.field_widgets[field.key] = editor
             error = QLabel()
             self.error_labels[field.key] = error
-            layout.addWidget(QLabel(f"{field.label}"))
+            if isinstance(editor, QCheckBox):
+                editor.setText(field.label)
+                editor.setAccessibleName(field.label)
+            else:
+                layout.addWidget(SettingFieldLabel(field, editor))
             layout.addWidget(setting_field_row(field, editor, error))
 
     def _build_widgets(self) -> tuple[QScrollArea, QWidget]:
