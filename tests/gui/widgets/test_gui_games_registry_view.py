@@ -9,10 +9,15 @@ from unittest import mock
 
 from gui_qt.widgets.games_registry_view import (
     REGISTRY_SORT_NAME_DESC,
+    REGISTRY_STATUS_SUMMARY_MAX_CHARS,
+    REGISTRY_STATUS_TOOLTIP_MAX_CHARS,
     RegistryRow,
+    compact_registry_summary,
     count_undiscovered_projects,
     filter_and_sort_registry_rows,
     find_project_id_for_game_root,
+    format_registry_status_message,
+    format_registry_status_tooltip,
     load_registry_preferences,
     load_registry_rows,
     registry_row_from_project,
@@ -216,6 +221,43 @@ class GuiGamesRegistryViewTests(unittest.TestCase):
             )
             self.assertEqual(rows, [])
             self.assertIn("无法读取", message)
+
+    def test_compact_registry_summary_collapses_whitespace_and_truncates(self):
+        self.assertEqual(compact_registry_summary("  短摘要  "), "短摘要")
+        self.assertEqual(compact_registry_summary("第一行\n  第二行\t第三行"), "第一行 第二行 第三行")
+        long_text = "2026-12-06：完成" + "很长的更新记录" * 20
+        compacted = compact_registry_summary(long_text)
+        self.assertLessEqual(len(compacted), REGISTRY_STATUS_SUMMARY_MAX_CHARS)
+        self.assertTrue(compacted.endswith("…"))
+
+    def test_format_registry_status_message_bounds_summary_and_supports_filtered_counts(self):
+        self.assertEqual(format_registry_status_message(0, "ignored"), "工作区项目总览：暂无记录。")
+        self.assertEqual(
+            format_registry_status_message(2, "ignored", missing_message="工作区未设置。"),
+            "工作区未设置。",
+        )
+        long_summary = "2026-12-06：归档项目并完成全量校对与构建；" * 6
+        full_msg = format_registry_status_message(52, long_summary)
+        self.assertTrue(full_msg.startswith("工作区项目总览：共 52 个项目。 "))
+        self.assertTrue(full_msg.endswith("…"))
+        self.assertLessEqual(
+            len(full_msg),
+            len("工作区项目总览：共 52 个项目。 ") + REGISTRY_STATUS_SUMMARY_MAX_CHARS,
+        )
+
+        filtered_msg = format_registry_status_message(52, long_summary, visible_count=3)
+        self.assertTrue(filtered_msg.startswith("工作区项目总览：显示 3 / 52 个项目。 "))
+        self.assertTrue(filtered_msg.endswith("…"))
+
+    def test_format_registry_status_tooltip_wraps_and_caps_long_summary(self):
+        long_summary = "2026-12-06：按 D&D 5e 官方译名统一术语并重新打包验证。" * 30
+        tooltip = format_registry_status_tooltip(long_summary)
+        self.assertIn("\n", tooltip)
+        self.assertTrue(tooltip.endswith("…"))
+        self.assertLessEqual(
+            len(tooltip.replace("\n", " ")),
+            REGISTRY_STATUS_TOOLTIP_MAX_CHARS,
+        )
 
     def test_isolate_developer_translator_config_isolates_default_workspace_root(self):
         isolated_config = isolate_developer_translator_config()
