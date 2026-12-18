@@ -118,7 +118,7 @@ class AnalysisGenerationCheckpoint:
         # Replay it through normal validation without accepting it as draft text.
         rejected = record is None and self.dispatch.matches(artifact_id)
         if rejected:
-            nonce = self.dispatch.pending["nonce"]
+            nonce = self.dispatch.pending_nonce
             record = self._read(self.directory / f"{key}.invalid-{nonce}.json")
         if record is None:
             return None
@@ -131,7 +131,7 @@ class AnalysisGenerationCheckpoint:
                 raise ValueError("checkpoint is missing response text")
         except (ValueError, TypeError, KeyError) as exc:
             raise ProjectAnalysisError("Invalid Project Analysis response checkpoint.") from exc
-        if self.dispatch.matches(artifact_id) and self.dispatch.pending["nonce"] == record["receipt_id"]:
+        if self.dispatch.matches(artifact_id) and self.dispatch.pending_nonce == record["receipt_id"]:
             self.dispatch.finish(record["receipt_id"])
         return record["receipt_id"], result
 

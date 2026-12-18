@@ -609,15 +609,22 @@ class CliPhase2Tests(unittest.TestCase):
                 mock.patch.object(batch_mod.legacy, "BASE_DIR", tmp),
                 mock.patch.object(batch_mod, "record_generation_usage_best_effort",
                                   wraps=batch_mod.record_generation_usage_best_effort) as ledger,
-                mock.patch("builtins.print"),
+                mock.patch("builtins.print") as printed,
             ):
                 with self.assertRaises(KeyboardInterrupt):
                     batch_mod.main(command)
+                printed.reset_mock()
                 with self.assertRaises(batch_mod.cli_contract.MachineContractError) as error:
                     batch_mod.main(command)
                 self.assertEqual(error.exception.code_name, "REVIEW_OUTCOME_UNKNOWN")
                 self.assertEqual(resumed.calls, [])
                 token = error.exception.details["confirmation_token"]
+                envelope = json.loads(str(printed.call_args.args[0]))
+                self.assertEqual(envelope["command"], "project-analysis-generate")
+                self.assertFalse(envelope["ok"])
+                self.assertEqual(envelope["error"]["code"], "REVIEW_OUTCOME_UNKNOWN")
+                self.assertEqual(envelope["error"]["suggested_action"], "confirm_review_retry")
+                self.assertEqual(envelope["error"]["details"]["confirmation_token"], token)
                 batch_mod.main([*command, "--retry-unknown", token])
                 self.assertEqual(len(resumed.calls), 1)
                 batch_mod.main(command)

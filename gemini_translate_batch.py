@@ -7850,11 +7850,16 @@ def run_final_review_run_sync(
             file=sys.stderr,
         )
     else:
+        deferred_suffix = (
+            f" deferred={result['deferred_count']}"
+            if result.get('deferred_count')
+            else ''
+        )
         print(
             'Final review sync: '
             f"run={result['run_count']} skip={result['skip_count']} "
             f"done={result['done_delta']} failed={result['failed_delta']} "
-            f"findings={result['finding_count']}",
+            f"findings={result['finding_count']}{deferred_suffix}",
             file=sys.stderr,
         )
         print(

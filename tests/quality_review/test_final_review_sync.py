@@ -16,7 +16,7 @@ from types import MappingProxyType
 from unittest import mock
 
 from foundation import cli_contract
-from quality_review.sync_dispatch import ReviewRecoveryError
+from quality_review.sync_dispatch import PendingDispatch, ReviewRecoveryError
 from quality_review import final_review as fr
 from quality_review import final_review_llm as fr_llm
 from quality_review import final_review_sync as frs
@@ -280,6 +280,62 @@ class RunSyncCampaignTests(unittest.TestCase):
         with self.assertRaisesRegex(ReviewRecoveryError, "Invalid"):
             frs.run_sync_campaign(package_dir, generate=generate)
         generate.assert_not_called()
+
+    def test_pending_dispatch_rejects_symlink_before_reading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / fr.SYNC_DISPATCH_FILENAME
+            with (
+                mock.patch("quality_review.sync_dispatch.os.path.lexists", return_value=True),
+                mock.patch.object(Path, "is_symlink", return_value=True),
+                mock.patch("quality_review.sync_dispatch.read_record") as read_record,
+            ):
+                with self.assertRaisesRegex(ReviewRecoveryError, "Invalid"):
+                    PendingDispatch(marker, "scope", "")
+            read_record.assert_not_called()
+
+    def test_resolved_provider_model_does_not_drift_next_unit_dispatch(self):
+        package_dir = self._package_dir()
+        units = build_package(package_dir, count=2)["units"]
+
+        def _interrupt_second(payload):
+            if len(calls) == 0:
+                calls.append(payload)
+                return {
+                    "response_text": response_for(units[0]),
+                    "model": "gemini-3.1-pro-preview",
+                }
+            calls.append(payload)
+            raise KeyboardInterrupt
+
+        calls = []
+        with self.assertRaises(KeyboardInterrupt):
+            frs.run_sync_campaign(
+                package_dir,
+                generate=_interrupt_second,
+                model="gemini-2.5-pro",
+                thinking_level="low",
+            )
+        self.assertEqual(len(calls), 2)
+        with self.assertRaisesRegex(ReviewRecoveryError, "outcome unknown") as caught:
+            frs.run_sync_campaign(
+                package_dir,
+                generate=mock.Mock(),
+                model="gemini-2.5-pro",
+                thinking_level="low",
+            )
+        token = caught.exception.confirmation_token
+        self.assertTrue(token)
+        retry_generate = mock.Mock(return_value=response_for(units[1]))
+        result = frs.run_sync_campaign(
+            package_dir,
+            generate=retry_generate,
+            model="gemini-2.5-pro",
+            thinking_level="low",
+            retry_token=token,
+        )
+        self.assertEqual(result["attempted_unit_ids"], [units[1]["unit_id"]])
+        self.assertEqual(result["done_delta"], 1)
+        retry_generate.assert_called_once()
 
     def test_process_exit_before_receipt_requires_one_bound_confirmation(self):
         package_dir = self._package_dir()

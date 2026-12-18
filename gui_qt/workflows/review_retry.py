@@ -13,7 +13,7 @@ class ReviewRetry:
     def __init__(self, command: str):
         self.command = command
         self.token = ""
-        self.args = []
+        self.args: list[str] = []
 
     def completed(self, document: dict | None) -> WorkflowUpdate | None:
         self.token = ""

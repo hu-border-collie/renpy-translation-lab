@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from engine_adapters.coverage import digest_json
@@ -31,11 +32,13 @@ class PendingDispatch:
         self.path = path
         self.scope = digest_json([str(path.resolve()), scope])
         self.retry_token = retry_token
-        self.pending = None
+        self.pending: dict[str, Any] | None = None
         if os.path.lexists(path):
             try:
+                if path.is_symlink():
+                    raise ValueError
                 record = read_record(path)
-                if (path.is_symlink() or record.get("scope") != self.scope
+                if (record.get("scope") != self.scope
                         or not re.fullmatch("[a-f0-9]{32}", str(record.get("nonce")))
                         or not all(re.fullmatch("[a-f0-9]{64}", str(record.get(k)))
                                    for k in ("key", "request"))):
@@ -45,6 +48,10 @@ class PendingDispatch:
             self.pending = record
         if retry_token and (not self.pending or retry_token != digest_json(self.pending)):
             raise ReviewRecoveryError("Stale retry confirmation. Resume without --retry-unknown to check current state.")
+
+    @property
+    def pending_nonce(self) -> str:
+        return str(self.pending["nonce"]) if self.pending else ""
 
     def matches(self, key: str) -> bool:
         return bool(self.pending and self.pending["key"] == digest_json(key))

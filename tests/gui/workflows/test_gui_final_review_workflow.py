@@ -144,6 +144,13 @@ class FinalReviewWorkflowTests(unittest.TestCase):
             marker.unlink()
             workflow = FinalReviewWorkflow.resume_manifest(manifest_path, manifest)
             self.assertIsNone(workflow.current_step())
+            dispatch_marker = Path(tmp) / fr.SYNC_DISPATCH_FILENAME
+            dispatch_marker.touch()
+            workflow = FinalReviewWorkflow.resume_manifest(manifest_path, manifest)
+            self.assertEqual(workflow.current_step().key, "final-review-run-sync")
+            dispatch_marker.unlink()
+            workflow = FinalReviewWorkflow.resume_manifest(manifest_path, manifest)
+            self.assertIsNone(workflow.current_step())
 
     def test_build_sync_campaign_switches_to_run_sync(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -235,6 +242,24 @@ class FinalReviewWorkflowTests(unittest.TestCase):
             error["command"] = "unrelated"
             self.assertEqual(workflow.complete_current_step(1, json.dumps(error)).status, "failed")
             self.assertFalse(workflow.review_retry.token)
+
+    def test_recovery_refused_clears_steps_and_preserves_facts(self):
+        for workflow in (
+            FinalReviewWorkflow(["final-review-run-sync"], "C:/tmp/review/manifest.json"),
+            ProjectAnalysisWorkflow.start_new(build=False),
+        ):
+            step = workflow.current_step()
+            refused = error_envelope(
+                step.key, code="REVIEW_RECOVERY_REFUSED", message="refused",
+                suggested_action="verify_review_checkpoint",
+            )
+            update = workflow.complete_current_step(1, json.dumps(refused))
+            self.assertEqual(update.status, "failed")
+            self.assertFalse(update.should_continue)
+            self.assertFalse(workflow.review_retry.token)
+            if isinstance(workflow, FinalReviewWorkflow):
+                self.assertIsNone(workflow.current_step())
+                self.assertTrue(any("manifest.json" in fact for fact in update.facts))
 
     def test_sync_run_with_failed_units_reports_retry(self):
         workflow = FinalReviewWorkflow(["final-review-run-sync"], "C:/tmp/review/manifest.json")

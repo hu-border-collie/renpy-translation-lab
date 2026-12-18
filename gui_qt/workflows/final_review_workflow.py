@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Sequence
 
 from quality_review import final_review as fr
@@ -205,8 +206,11 @@ class FinalReviewWorkflow:
         parsed = _extract_result_envelope(output)
         recovery = self.review_retry.completed(parsed)
         if recovery:
-            self._steps = ["final-review-run-sync"]
-            return recovery
+            if recovery.status == "failed":
+                self._steps.clear()
+            else:
+                self._steps = ["final-review-run-sync"]
+            return replace(recovery, facts=self._facts(list(recovery.facts)))
         if not isinstance(parsed, dict) or not parsed.get("ok"):
             self._steps.clear()
             return WorkflowUpdate(

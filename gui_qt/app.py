@@ -9965,6 +9965,8 @@ class MainWindow(QMainWindow):
                     f"过期 {counts.get('stale', 0)}；findings {review_status.get('finding_count', 0)}；"
                     f"快照 {snapshot[:12] or '—'}{failure_suffix}。"
                 )
+                if manifest_path and fr.sync_dispatch_pending(manifest_path):
+                    review_status_message += " 有未确认的同步派发，点击「继续审查」核对并恢复。"
 
                 findings_enabled = (
                     review_status.get("status") == fr.STATUS_DONE

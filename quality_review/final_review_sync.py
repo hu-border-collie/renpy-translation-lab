@@ -171,7 +171,7 @@ def _finish_dispatch(
     """Use the same ledger inputs even if interrupted between accounting and cleanup."""
     receipt_id = checkpoint.get("receipt_id")
     if (not dispatch.matches(checkpoint["row"]["key"]) or dispatch.retry_token
-            or dispatch.pending["nonce"] != receipt_id):
+            or dispatch.pending_nonce != receipt_id):
         raise ReviewRecoveryError("Saved response already exists. Verify the dispatch before retrying.")
     if checkpoint["returned"] and usage_recorder is not None:
         result = {
@@ -436,7 +436,7 @@ def _run_sync_campaign(
             temperature=temperature,
             max_output_tokens=max_output_tokens,
             thinking_level=thinking_level,
-            model=effective_model or str(unit.get("model") or ""),
+            model=str(model or unit.get("model") or ""),
             structured_output_mode=structured_output_mode,
             safety_settings=safety_settings,
         )
