@@ -300,6 +300,19 @@ JOB_STATE_LABELS = {
     "JOB_STATE_RUNNING": "处理中",
 }
 
+REVIEW_RETRY_COPY = {
+    "title": "上次模型请求的结果未知",
+    "question": "请求已派发，本地没有保存到回执。供应商可能已计费，重试可能再次收费。确认只重试这一次请求吗？",
+    "confirm": "确认重试该请求",
+    "paused": "已暂停，未自动重发。核对供应商用量后，可再次继续并确认重试。",
+    "refused": "重试确认已失效或检查点与当前材料不匹配。请核对原任务和输入，再普通续跑。",
+    "retrying": "正在重试已确认的请求",
+    "analysis_saved": "已保存本次响应。请再次运行「生成摘要」以继续剩余请求。",
+    "review_saved": "已处理本次请求。请点击「继续审查」执行剩余单元。",
+    "analysis_command": "项目分析·确认重试未知请求（可能重复计费）",
+    "review_command": "最终审校·确认重试未知请求（可能重复计费）",
+}
+
 FINAL_REVIEW_RECOVERY_MESSAGE = "已有审校响应保存到本地。点击「继续审查」可恢复结果并更新报告。"
 FINAL_REVIEW_SYNC_COMMAND_LABEL = "执行或恢复同步最终审校"
 

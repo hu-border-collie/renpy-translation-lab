@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Sequence
 
 from quality_review import final_review as fr
@@ -13,7 +14,8 @@ from gui_qt.workflows.translation_workflow import (
     TERMINAL_FAILURE_STATES, WorkflowStep, WorkflowUpdate, extract_job_state,
     extract_manifest_path, manifest_path_for_package,
 )
-from gui_qt.user_copy import format_job_state_fact, format_manifest_path_fact, job_state_label
+from gui_qt.workflows.review_retry import ReviewRetry
+from gui_qt.user_copy import REVIEW_RETRY_COPY, format_job_state_fact, format_manifest_path_fact, job_state_label
 
 
 STEP_TEXT = {
@@ -91,6 +93,7 @@ class FinalReviewWorkflow:
         self.finding_ids = tuple(finding_ids)
         self.submit_max_cost = submit_max_cost
         self.only_query = False
+        self.review_retry = ReviewRetry("final-review-run-sync")
 
     @classmethod
     def start_new(cls, *, submit_max_cost=None):
@@ -108,7 +111,7 @@ class FinalReviewWorkflow:
             and unit_count is not None
             and done_count == unit_count
         )
-        if done and not (sync and fr.sync_result_pending(manifest_path)):
+        if done and not (sync and (fr.sync_result_pending(manifest_path) or fr.sync_dispatch_pending(manifest_path))):
             return cls([], manifest_path, submit_max_cost=submit_max_cost)
         if sync:
             return cls(
@@ -201,6 +204,13 @@ class FinalReviewWorkflow:
     def _sync_completed_update(self, output: str) -> WorkflowUpdate:
         result = {}
         parsed = _extract_result_envelope(output)
+        recovery = self.review_retry.completed(parsed)
+        if recovery:
+            if recovery.status == "failed":
+                self._steps.clear()
+            else:
+                self._steps = ["final-review-run-sync"]
+            return replace(recovery, facts=self._facts(list(recovery.facts)))
         if not isinstance(parsed, dict) or not parsed.get("ok"):
             self._steps.clear()
             return WorkflowUpdate(
@@ -225,6 +235,9 @@ class FinalReviewWorkflow:
         facts = self._facts(
             [f"findings: {findings}", f"failed_units: {failed}"]
         )
+        if not failed and result.get("deferred_count"):
+            self._steps = ["final-review-run-sync"]
+            return WorkflowUpdate("ready", "最终审校待继续", REVIEW_RETRY_COPY["review_saved"], facts)
         if failed:
             # Keep the same step available so the user can retry just the
             # failed/stale units; done units are skipped by digest.
@@ -265,7 +278,7 @@ class FinalReviewWorkflow:
         if key in {"status", "download"}:
             return machine_output_args([key, self.manifest_path])
         if key == "final-review-run-sync":
-            return machine_output_args([key, self.manifest_path])
+            return machine_output_args([key, self.manifest_path, *self.review_retry.args])
         return [key, self.manifest_path]
 
     def _facts(self, extra=None):

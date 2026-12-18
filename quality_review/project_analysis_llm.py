@@ -40,6 +40,7 @@ from quality_review.project_analysis import (
     utc_now_iso,
 )
 from quality_review.project_analysis_checkpoint import AnalysisGenerationCheckpoint
+from quality_review.sync_dispatch import ReviewRecoveryError
 from providers.gemini_model_catalog import filter_gemini_generation_config
 from providers.sync_model_backend import (
     DEFAULT_SYNC_TIMEOUT_SECONDS,
@@ -569,6 +570,10 @@ def _needs_llm_refresh(
     return True
 
 
+class _RetrySaved(Exception):
+    """Stop before the next paid call when only one retry was authorized."""
+
+
 def run_mapreduce_drafts(
     *,
     store_dir: str | None = None,
@@ -584,6 +589,7 @@ def run_mapreduce_drafts(
     pricing: Mapping[str, Any] | None = None,
     analysis_inputs: Mapping[str, Any] | Callable[[], Mapping[str, Any]] | None = None,
     routing_identity: str = "",
+    retry_token: str = "",
 ) -> dict[str, Any]:
     """LLM-refine label → route → brief drafts in the analysis store.
 
@@ -598,11 +604,15 @@ def run_mapreduce_drafts(
     provide ``currency``, ``input_per_million``, and ``output_per_million``; the
     final progress event, return value, and manifest then include estimated cost.
     Rerunning with the same inputs replays locally saved responses.
-    ``force`` starts a fresh generation. ``routing_identity`` binds request
+    A retry token permits only the matching call. If further calls are needed,
+    the result is retry_saved and ordinary resume completes the remaining work.
+    ``force`` starts a fresh generation when no dispatch is outstanding. ``routing_identity`` binds request
     receipts to backend settings outside the request itself.
     ``usage_recorder`` receives new and replayed responses with a stable
     receipt id so it can persist usage idempotently.
     """
+    if force and retry_token:
+        raise ReviewRecoveryError("Retry confirmation cannot be combined with --force.")
     store = resolve_project_analysis_store(store_dir, base_dir=base_dir)
     try:
         with exclusive_file_lock(store.path_for(".generation.lock"), timeout=0.1):
@@ -610,8 +620,10 @@ def run_mapreduce_drafts(
                 store=store, base_dir=base_dir, generate=generate, backend=backend,
                 config=config, force=force, provider=provider, model=model,
                 progress=progress, usage_recorder=usage_recorder, pricing=pricing,
-                analysis_inputs=analysis_inputs, routing_identity=routing_identity,
+                analysis_inputs=analysis_inputs, routing_identity=routing_identity, retry_token=retry_token,
             )
+    except _RetrySaved as exc:
+        return exc.args[0]
     except AtomicFileLockTimeoutError as exc:
         raise ProjectAnalysisError("Another generation is running for this Project Analysis store.") from exc
     except AtomicFileLockUnavailableError as exc:
@@ -620,7 +632,7 @@ def run_mapreduce_drafts(
 
 def _run_mapreduce_drafts(
     *, store, base_dir, generate, backend, config, force, provider, model,
-    progress, usage_recorder, pricing, analysis_inputs, routing_identity,
+    progress, usage_recorder, pricing, analysis_inputs, routing_identity, retry_token,
 ):
     if generate is None:
         if backend is None:
@@ -705,6 +717,10 @@ def _run_mapreduce_drafts(
             diagnostics=diagnostics,
             total_tokens=total_tokens,
         )
+        usage_summary["estimated_cost"] = round(
+            (usage_summary["input_tokens"] * input_rate
+             + usage_summary["output_tokens"] * output_rate) / 1_000_000, 6,
+        )
         stage_usage = usage_summary["by_stage"].setdefault(
             stage,
             {
@@ -736,10 +752,17 @@ def _run_mapreduce_drafts(
         key = stage + "-" + stable_json_sha256([
             current_request["artifact_id"], request.model, request.contents, dict(request.config),
         ])
-        saved = checkpoint.response(key)
+        saved = checkpoint.response(key, current_request["artifact_id"])
         if saved is None:
+            if retry_token and not checkpoint.dispatch.pending:
+                raise _RetrySaved({
+                    "status": "retry_saved", "usage": usage_summary,
+                    "resumed_responses": resumed_responses, "store_dir": store.store_dir,
+                    "next_action": "Resume project-analysis-generate without --retry-unknown.",
+                })
+            receipt_id = checkpoint.dispatch.begin(current_request["artifact_id"], key)
             result = raw_generate(request)
-            receipt_id = checkpoint.save_response(key, result)
+            checkpoint.save_response(key, result, receipt_id)
         else:
             receipt_id, result = saved
             resumed_responses += 1
@@ -850,12 +873,14 @@ def _run_mapreduce_drafts(
         checkpoint = AnalysisGenerationCheckpoint(
             Path(store.path_for(f".generation-checkpoints/{binding}")),
             force=force,
-            completed_run_id=completed_run_id,
+            completed_run_id=completed_run_id, retry_token=retry_token,
         )
         prepared = checkpoint.prepared_drafts()
         if prepared is not None:
             checkpoint.index_prepared_drafts(reference)
     else:
+        if retry_token:
+            raise ReviewRecoveryError("Drafts are ready. Resume without --retry-unknown.")
         checkpoint, prepared = pending_publication
         original_inputs_digest = (prepared.get("generation") or {}).get("analysis_inputs_digest")
         if stable_json_sha256({
@@ -921,6 +946,7 @@ def _run_mapreduce_drafts(
         _emit_progress("complete", 1, 1, "done")
 
     if prepared is not None:
+        checkpoint.dispatch.require_resolved()
         result = dict(prepared["result"])
         resumed_responses = result["resumed_responses"] + result["usage"]["requests"]
         _publish_drafts(prepared)
@@ -1085,12 +1111,6 @@ def _run_mapreduce_drafts(
         brief_text = previous_brief_text
         brief_lineage = normalize_lineage(previous_brief_entry.get("lineage"))
 
-    usage_summary["estimated_cost"] = round(
-        (usage_summary["input_tokens"] * input_rate
-         + usage_summary["output_tokens"] * output_rate)
-        / 1_000_000,
-        6,
-    )
     generation = {
         "checkpoint_run_id": checkpoint.run_id,
         "model": model_name,
@@ -1141,6 +1161,7 @@ def _run_mapreduce_drafts(
         "generation": generation,
         "result": result,
     }
+    checkpoint.dispatch.require_resolved()
     checkpoint.save_prepared_drafts(prepared, reference=reference)
     _publish_drafts(prepared)
     return result

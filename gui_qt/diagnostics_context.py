@@ -28,6 +28,7 @@ from .user_copy import (
     EXTERNAL_WORK_COPY,
     EXTERNAL_WORK_PRESERVED_COPY,
     FINAL_REVIEW_SYNC_COMMAND_LABEL,
+    REVIEW_RETRY_COPY,
     MODEL_CONFIG_MIGRATION_COPY,
     MODEL_PROFILES_PAGE_COPY,
     DURABLE_SYNC_COPY,
@@ -623,6 +624,13 @@ def build_cli_commands(
             ),
         ),
         DiagnosticsCommand(
+            label=REVIEW_RETRY_COPY["analysis_command"],
+            command=format_cli_command(
+                python_exe, batch_script_path,
+                ["project-analysis-generate", "--retry-unknown", "<CONFIRMATION_TOKEN>"],
+            ),
+        ),
+        DiagnosticsCommand(
             label="项目分析·发布 brief",
             command=format_cli_command(
                 python_exe,
@@ -732,6 +740,13 @@ def build_cli_commands(
                             python_exe,
                             batch_script_path,
                             ["final-review-run-sync", manifest_path],
+                        ),
+                    ),
+                    DiagnosticsCommand(
+                        label=REVIEW_RETRY_COPY["review_command"],
+                        command=format_cli_command(
+                            python_exe, batch_script_path,
+                            ["final-review-run-sync", manifest_path, "--retry-unknown", "<CONFIRMATION_TOKEN>"],
                         ),
                     ),
                     DiagnosticsCommand(

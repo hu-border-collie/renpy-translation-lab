@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -14,6 +16,7 @@ from types import MappingProxyType
 from unittest import mock
 
 from foundation import cli_contract
+from quality_review.sync_dispatch import PendingDispatch, ReviewRecoveryError
 from quality_review import final_review as fr
 from quality_review import final_review_llm as fr_llm
 from quality_review import final_review_sync as frs
@@ -265,6 +268,107 @@ class RunSyncCampaignTests(unittest.TestCase):
         self.assertEqual(published["units"][0]["status"], fr.STATUS_DONE)
         self.assertEqual(published["findings"][0]["identity_v2"], unit["items"][0]["id"])
         self.assertEqual(len(published["quality_findings"]), 1)
+
+    def test_marker_write_failure_and_corruption_do_not_dispatch(self):
+        package_dir = self._package_dir()
+        build_package(package_dir, count=1)
+        generate = mock.Mock()
+        with mock.patch("execution.sync_response_checkpoint.atomic_write_json", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(ReviewRecoveryError, "No request sent"):
+                frs.run_sync_campaign(package_dir, generate=generate)
+        (Path(package_dir) / fr.SYNC_DISPATCH_FILENAME).write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ReviewRecoveryError, "Invalid"):
+            frs.run_sync_campaign(package_dir, generate=generate)
+        generate.assert_not_called()
+
+    def test_pending_dispatch_rejects_symlink_before_reading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / fr.SYNC_DISPATCH_FILENAME
+            with (
+                mock.patch("quality_review.sync_dispatch.os.path.lexists", return_value=True),
+                mock.patch.object(Path, "is_symlink", return_value=True),
+                mock.patch("quality_review.sync_dispatch.read_record") as read_record,
+            ):
+                with self.assertRaisesRegex(ReviewRecoveryError, "Invalid"):
+                    PendingDispatch(marker, "scope", "")
+            read_record.assert_not_called()
+
+    def test_resolved_provider_model_does_not_drift_next_unit_dispatch(self):
+        package_dir = self._package_dir()
+        units = build_package(package_dir, count=2)["units"]
+
+        def _interrupt_second(payload):
+            if len(calls) == 0:
+                calls.append(payload)
+                return {
+                    "response_text": response_for(units[0]),
+                    "model": "gemini-3.1-pro-preview",
+                }
+            calls.append(payload)
+            raise KeyboardInterrupt
+
+        calls = []
+        with self.assertRaises(KeyboardInterrupt):
+            frs.run_sync_campaign(
+                package_dir,
+                generate=_interrupt_second,
+                model="gemini-2.5-pro",
+                thinking_level="low",
+            )
+        self.assertEqual(len(calls), 2)
+        with self.assertRaisesRegex(ReviewRecoveryError, "outcome unknown") as caught:
+            frs.run_sync_campaign(
+                package_dir,
+                generate=mock.Mock(),
+                model="gemini-2.5-pro",
+                thinking_level="low",
+            )
+        token = caught.exception.confirmation_token
+        self.assertTrue(token)
+        retry_generate = mock.Mock(return_value=response_for(units[1]))
+        result = frs.run_sync_campaign(
+            package_dir,
+            generate=retry_generate,
+            model="gemini-2.5-pro",
+            thinking_level="low",
+            retry_token=token,
+        )
+        self.assertEqual(result["attempted_unit_ids"], [units[1]["unit_id"]])
+        self.assertEqual(result["done_delta"], 1)
+        retry_generate.assert_called_once()
+
+    def test_process_exit_before_receipt_requires_one_bound_confirmation(self):
+        package_dir = self._package_dir()
+        units = build_package(package_dir)["units"]
+        child = """
+import os, sys
+from quality_review import final_review_sync as frs
+frs.run_sync_campaign(sys.argv[1], generate=lambda _: os._exit(74), retry_token=sys.argv[2])
+"""
+        token = ""
+        generate = mock.Mock(return_value=response_for(units[0]))
+        for _ in range(2):
+            process = subprocess.run(
+                [sys.executable, "-B", "-c", child, package_dir, token],
+                cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=30,
+            )
+            self.assertEqual(process.returncode, 74, process.stderr)
+            with self.assertRaisesRegex(ReviewRecoveryError, "outcome unknown") as error:
+                frs.run_sync_campaign(package_dir, generate=generate)
+            old = token
+            token = error.exception.confirmation_token
+            self.assertNotEqual(old, token)
+            for flags in ({"force": True}, {"retry_token": old or "0" * 64},
+                          {"retry_token": token, "model": "different"}):
+                with self.assertRaises(ReviewRecoveryError):
+                    frs.run_sync_campaign(package_dir, generate=generate, **flags)
+            generate.assert_not_called()
+        result = frs.run_sync_campaign(package_dir, generate=generate, retry_token=token)
+        self.assertEqual(result["attempted_unit_ids"], [units[0]["unit_id"]])
+        self.assertEqual(result["deferred_count"], 2)
+        with self.assertRaises(ReviewRecoveryError):
+            frs.run_sync_campaign(package_dir, generate=generate, retry_token=token)
+        generate.assert_called_once()
 
     def test_process_exit_during_publication_can_resume_without_provider(self) -> None:
         child = textwrap.dedent("""
@@ -657,6 +761,48 @@ class RunFinalReviewRunSyncCommandTests(unittest.TestCase):
         self.assertEqual(result["execution_strategy"], "sync")
         loaded = fr.load_campaign_package(package_dir)
         self.assertEqual(loaded["units"][0]["status"], fr.STATUS_DONE)
+
+    def test_cli_unknown_confirmation_and_usage_replay_have_stable_identity(self):
+        package_dir, _ = self._package_with_routing()
+        package = fr.load_campaign_package(package_dir)
+        argv = ["final-review-run-sync", package_dir, "--output", "json"]
+        response = {
+            "response_text": response_for(package["units"][0]), "usage_metadata": {"total_tokens": 3},
+            "response_payload": {"responseId": "test-id", "private": "omit"},
+        }
+        with (
+            mock.patch.object(batch.legacy, "TRANSLATOR_CONFIG", str(Path(self.tmp.name) / "empty.json")),
+            mock.patch.object(batch.legacy, "load_config"),
+            mock.patch.object(batch, "load_batch_settings"),
+            mock.patch.object(batch, "_collect_final_review_context_snapshot", return_value=package["snapshot"]),
+            mock.patch.object(batch, "run_sync_request", side_effect=[KeyboardInterrupt, response]) as generate,
+            mock.patch.object(batch, "remember_latest_manifest"),
+            mock.patch.object(batch.legacy, "BASE_DIR", self.tmp.name),
+            mock.patch.object(batch.legacy, "load_translator_settings"),
+            mock.patch.object(batch.legacy, "load_glossary"),
+            mock.patch.object(batch, "record_generation_usage_best_effort",
+                              wraps=batch.record_generation_usage_best_effort) as usage,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                batch.main(argv)
+            self.assertNotEqual(batch.main(argv), 0)
+            error = json.loads(output.getvalue())["error"]
+            self.assertEqual(error["code"], "REVIEW_OUTCOME_UNKNOWN")
+            generate.assert_called_once()
+            with mock.patch("quality_review.sync_dispatch.PendingDispatch.finish", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    batch.main([*argv, "--retry-unknown", error["details"]["confirmation_token"]])
+            self.assertEqual(batch.main(argv), 0)
+            self.assertEqual(generate.call_count, 2)
+            first, replay = (call.kwargs for call in usage.call_args_list)
+            for field in ("source_key", "run_id"):
+                self.assertEqual(first[field], replay[field])
+            self.assertEqual(first["result"]["usage_metadata"], replay["result"]["usage_metadata"])
+            self.assertEqual(first["result"]["response_payload"], {"id": "test-id"})
+            self.assertEqual(first["result"]["response_payload"], replay["result"]["response_payload"])
+            self.assertEqual(generate.call_args.kwargs["retry_attempts"], 1)
+            self.assertEqual(len(batch.model_usage_ledger.UsageLedger(self.tmp.name).load()["records"]), 1)
 
     def test_run_sync_command_recovers_from_before_ingest(self) -> None:
         package_dir, _ = self._package_with_routing()

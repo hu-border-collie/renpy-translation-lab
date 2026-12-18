@@ -3,14 +3,14 @@
 这里只维护当前工作、仍有效的工程合同和复现工具。日常操作从[文档地图](../README.md)开始；
 已收口的实验、旧路线研究和历次盘点统一查[历史资料](../archive/README.md)。
 
-下列任务沿用 **2026-10-27，`main@30fe96d`** 的盘点，并补入 **2026-11-29，`main@1d1056f`** 的 #581 验收记录。
+下列任务沿用 **2026-10-27，`main@30fe96d`** 的盘点。#581 的恢复范围按 `main@28904b0` 和本次变更重新核对。
 合并工程、离线检查、语义审阅和原生游戏验收分别判断。
 
 ## 当前工作
 
 | 跟踪 | 已有基础与剩余工作 |
 | --- | --- |
-| [#581 同步任务管理](https://github.com/hu-border-collie/renpy-translation-lab/issues/581) | 终审、项目分析、订正、修补及翻译恢复已分批交付。部分向量任务仍缺派发后结果未知的保护。见[同步任务恢复验收](#581-同步任务恢复验收)。 |
+| [#581 同步恢复](https://github.com/hu-border-collie/renpy-translation-lab/issues/581) | 终审、项目分析和显式向量预建支持按派发确认。自动更新和建包查询仍有边界，见[同步任务恢复验收](#581-同步任务恢复验收)。 |
 | [#567 MV 与 Komorebi 交付](https://github.com/hu-border-collie/renpy-translation-lab/issues/567) | A1–A3、A4 离线增量及限定显示字段／预处理已由 #568、#571、#573–#576 合并；产品路线及新增 Batch 合同见[MV Batch / 耐久 Sync](../rpgmaker_mv_sync.md)。原生补证、完整章节与全游戏交付仍未验收。 |
 | [#565 Komorebi 调查](https://github.com/hu-border-collie/renpy-translation-lab/issues/565) | 离线调查与独立 101＋7 试点已交付；原生可达、显示、存读档和验收回填待完成。core 版本声明冲突继续保留，以实际材料摘要固定窗口。 |
 | [#272 引擎研究与选型](https://github.com/hu-border-collie/renpy-translation-lab/issues/272) | 具体 MV 实施已归 #567；研究收口与线上选型回填仍待处理。其他引擎没有全量重查，不按旧评级自动立项。 |
@@ -24,7 +24,7 @@
 
 ### #581 同步任务恢复验收
 
-基线为 2026-11-29 的 [`main@1d1056f`](https://github.com/hu-border-collie/renpy-translation-lab/commit/1d1056ffe3eb076d844e7df24396e55b3ba5cd04)，包含 PR #611。下表依据已合并代码和仓库离线回归记录恢复边界。已保存的响应、通过校验的结果、正式发布的产物和获准写回的脚本各有独立条件。真实供应商和游戏验收留在各自任务中。
+本轮按 #581 顶部的收口条件核对。已保存的响应、通过校验的结果、正式发布的产物和获准写回的脚本各有独立条件。以下证据来自代码和离线测试，不能保证供应商端只计费一次。通用执行框架、统一预算和进度协议暂缓。
 
 #### 各入口的恢复范围
 
@@ -32,40 +32,51 @@
 | --- | --- | --- |
 | 耐久 `sync-start`／`sync-resume`，复用 #347 | Ren’Py 续跑沿用冻结请求、检索参考和材料绑定，已提交的成功结果可跨进程复用。MV 已审阅范围复用耐久执行器和双快照写回校验。 [PR #603](https://github.com/hu-border-collie/renpy-translation-lab/pull/603) · [PR #573](https://github.com/hu-border-collie/renpy-translation-lab/pull/573) · [执行器中断回归](../../tests/execution/test_durable_sync_subprocess_recovery.py) · [Sync 流程回归](../../tests/execution/test_durable_sync_workflow.py) | 通用任务身份、存储协议和故障注入合同仍待从翻译计划及译文条目中抽出。 |
 | Ren’Py `sync-start` 计划检索，已接入 | 首次建计划的检索响应与用量在校验前保存。强制退出后可离线重放，旧版仅保存的向量可继续用。没有保存响应的已派发请求须用匹配的确认令牌重试。 [PR #604](https://github.com/hu-border-collie/renpy-translation-lab/pull/604) · [PR #609](https://github.com/hu-border-collie/renpy-translation-lab/pull/609) · [查询恢复回归](../../tests/execution/test_durable_sync_workflow.py) | 此证据覆盖耐久 `sync-start` 的 Ren’Py 查询。Batch 建包仍通过常规查询接口调用 embedding。 [Batch 查询入口](../../gemini_translate_batch.py) |
-| Ren’Py 同步 RAG 历史库，部分接入 | 写回后按批保存向量。已保存响应和用量可离线重放，无效批次保留回执。历史库更新未完成时，`apply <RUN>` 只续接待处理的历史库工作，已写回脚本保持原样。 [PR #599](https://github.com/hu-border-collie/renpy-translation-lab/pull/599) · [PR #611](https://github.com/hu-border-collie/renpy-translation-lab/pull/611) · [恢复合同](../sync_workflow.md#耐久-sync可恢复-cli) · [写回与历史库回归](../../tests/execution/test_durable_sync_workflow.py) | 派发时尚未持久记录尝试。若进程在保存响应前退出，下一次更新可能重发该批次。 |
-| Ren’Py Batch 历史库，部分接入 | 已校验的批次向量从检查点恢复，后续批次中断时保留原有正式历史库。 [PR #601](https://github.com/hu-border-collie/renpy-translation-lab/pull/601) · [Batch RAG 回归](../../tests/cli/test_batch_rag.py) | 校验前的响应和用量、派发记录与结果未知的重试确认仍待接入。 |
-| Ren’Py 原文索引，复用正式库中的向量 | `bootstrap-source-index` 按批入库。再次构建按原文及 embedding 元数据复用匹配向量。 [PR #66](https://github.com/hu-border-collie/renpy-translation-lab/pull/66) · [索引回归](../../tests/context_engine/test_source_index.py) | 该入口仍通过正式库逐批保存校验结果。独立响应检查点及整库发布边界仍待验收。 |
-| MV 原文索引／已审阅历史库，部分接入 | 保存校验通过的批次。后续批次中断后可继续，核对材料、范围、审阅输入和模型，完整构建后才标 `ready`。 [PR #576](https://github.com/hu-border-collie/renpy-translation-lab/pull/576) · [MV 预处理回归](../../tests/execution/test_mv_preprocessing.py) | 仍需校验前保存响应和用量，并覆盖结果未知的重试确认。MV 历史库由显式审阅语料预建。 [MV 工作流](../rpgmaker_mv_sync.md) |
+| Ren’Py 耐久 Sync 写回后历史库 | #617 在 `apply <RUN>` 按预览身份记录派发。已保存批次可重放，无回执时只允许用 `--retry-unknown-rag` 确认当前批次。继续更新不会重写游戏文件。[写回与历史库回归](../../tests/execution/test_durable_sync_workflow.py) | 仅耐久 Ren’Py 写回传入恢复上下文。旧预览和按任务更新见下表。 |
+| Ren’Py 显式历史库预建 | #622 的 `bootstrap-rag` 在校验前保存回执，普通续跑复用。无回执须用 `--retry-unknown-rag` 确认，旧库保留至发布。[Batch RAG 回归](../../tests/cli/test_batch_rag.py) | 同一范围有未发布回执时，自动更新会要求先恢复显式预建。 |
+| Ren’Py 原文索引 | #631 的 `bootstrap-source-index` 记录派发、响应与用量。可离线重放，未知批次须用 `--retry-unknown-source-index` 确认。构建失败保留原索引。[索引回归](../../tests/context_engine/test_source_index.py) | 限显式预建，建包检索单列。 |
+| MV 原文索引／已审阅历史库 | #623、#624 为显式预建记录派发、保存校验前回执并核对范围。分别使用 `--retry-unknown-source-index` 和 `--retry-unknown-rag`。完整构建才标记 ready。[MV 预处理回归](../../tests/execution/test_mv_preprocessing.py) | 历史语料需显式审阅。检索时的查询向量另计。 |
 | `sync-keywords`，部分接入公共检查点 | Ren’Py 和 MV 同步提取可按请求保存并恢复响应。中断在已派发但未保存响应时，须确认后再重发相应请求。 [PR #591](https://github.com/hu-border-collie/renpy-translation-lab/pull/591) · [PR #602](https://github.com/hu-border-collie/renpy-translation-lab/pull/602) · [关键词续跑回归](../../tests/cli/test_sync_keyword_resume.py) | 关键词保有自己的打包、修补轮次和进度规则。早期没有检查点的任务缺少可恢复响应。 |
-| Ren’Py 同步终审，已交付结果恢复 | 保存待发布响应后再汇总单元和 findings。进程在两类产物写入之间退出，下一次可从本地恢复 finding。 [PR #598](https://github.com/hu-border-collie/renpy-translation-lab/pull/598) · [终审发布回归](../../tests/quality_review/test_final_review_sync.py) | 使用终审自己的 campaign 检查点。派发前记录和结果未知时的重试确认仍待接入。 |
-| 项目分析同步生成，已交付草稿恢复 | 已保存的生成响应按请求重放，草稿写盘失败可本地重建。用量可按稳定回执去重，正式发布继续由审阅流程控制。 [PR #600](https://github.com/hu-border-collie/renpy-translation-lab/pull/600) · [分析恢复回归](../../tests/quality_review/test_project_analysis_llm.py) | 使用分析自己的请求和草稿检查点。派发后尚无本地响应的窗口仍待接入结果未知保护。 |
+| Ren’Py 同步终审 | #598 的发布检查点继续恢复单元和 findings。派发前另存请求摘要，确认后仅重试当前单元，回执与派发记录同时存在时按回执恢复记账。[终审中断回归](../../tests/quality_review/test_final_review_sync.py) | 只产出报告。普通响应失败仍按原有失败分类处理。 |
+| 项目分析同步生成 | #600 的请求与草稿检查点保留。按输入和路由绑定派发，恢复时复用回执，确认后至多派发一次。待生成的后续请求须普通续跑。[分析中断回归](../../tests/quality_review/test_project_analysis_llm.py) · [用量与发布回归](../../tests/quality_review/test_project_analysis_phase2.py) | 输入或路由变化可能开启不同生成，不能沿用原确认。草稿仍需人工启用。 |
 | Ren’Py `sync-revisions`，已接入公共检查点 | 冻结请求及材料，重放校验前保存的响应并本地重建预览。已派发但未保存响应时须显式确认重试。 [PR #602](https://github.com/hu-border-collie/renpy-translation-lab/pull/602) · [同步订正续跑回归](../../tests/cli/test_sync_revision_resume.py) | 仍需把已有订正用量、进度和兼容性证据纳入通用验收。 |
 | Ren’Py `repair`，已接入公共检查点 | 可冻结修补报告、路由和写回前内容，重放已保存响应并恢复中断的多文件发布。结果未知时须显式确认重试。 [PR #605](https://github.com/hu-border-collie/renpy-translation-lab/pull/605) · [修补发布回归](../../tests/cli/test_repair_resume.py) | 恢复使用原修补任务与写回日志，通用任务状态仍待收口。 |
 | 旧 `gemini_translate.py`，保留兼容 | 可生成或应用原有的同步预览。需要断点续跑时使用耐久 `sync-*` 入口。 [兼容入口说明](../sync_workflow.md#1-生成预览) | 旧入口无通用任务恢复。 |
 | `compare-variants`、`probe`、`profiles-probe`，暂缓接入 | 分别用于对照实验、抽样请求冒烟和模型能力探测。复用各自的抽样、参数或诊断合同。 [A/B 与 probe](../gui_workbench.md#翻译-ab-对比) · [模型探测代码](../../providers/model_capability_probe.py) | 这些入口按单次诊断使用。若出现需要续跑的批量诊断，再为该入口确定恢复范围。 |
 | 关系分析，复用向量缓存 | 按模型、维度、任务类型和输入复用磁盘缓存，已有使用缓存而不加载供应商客户端的回归。 [缓存实现](../../relation_analyzer/common.py) · [关系分析回归](../../tests/relation_analyzer/test_relation_analyzer.py) | 当前证据仅覆盖向量缓存，整次分析任务的状态和产物恢复仍待评估。 |
 
-#### 对照 #581 的 15 个条目
+#### 尚未覆盖的自动更新和查询
+
+下列调用仍有中断后重复付费风险。本轮保留现有行为，延期到相应入口具备独立恢复操作时处理。恢复前先核对供应商用量，不能用显式预建的令牌确认其他调用。
+
+| 调用路径 | 代码证据与剩余断点 |
+| --- | --- |
+| Ren’Py Batch 建包自动预热、翻译／订正写回后的历史库更新 | [批处理入口](../../gemini_translate_batch.py) 的 `prepare_rag_store`、写回及恢复路径调用 `sync_rag_store_for_jobs` 时未传 `retry_bootstrap_token`。这里只用 `EmbeddingCheckpoint` 复用已校验向量，派发至校验保存之间可能重发。 |
+| Ren’Py 旧预览和按任务更新历史库 | [运行时](../../translator_runtime.py) 的 `maybe_update_sync_rag_store` 经文件或任务路径到 `upsert_sync_rag_records`。没有耐久预览的 `recovery` 时可以保存回执，但[派发标记](../../execution/sync_rag_embedding.py)依赖该参数，回执前退出可能重发。 |
+| Ren’Py Batch 翻译／订正建包、项目分析可选原文检索 | [查询路径](../../gemini_translate_batch.py) 的 `retrieve_history_hits`、`retrieve_source_hits` 直接调用 `embed_query_text`。项目分析的 `collect_project_analysis_optional_inputs` 也可能在绑定生成请求前查询原文。查询可在重启时重复，已准备好的分析草稿可跳过检索。 |
+| MV 建包检索、旧 Ren’Py 同步查询 | [MV retrieve](../../execution/mv_preprocessing.py) 直接调用 Batch 或 Sync 查询函数。[Ren’Py 同步检索](../../translator_runtime.py) 未注入 `query_preparation` 时走普通查询。只有已接入的耐久 Ren’Py 计划查询具备[独立查询检查点](../../execution/sync_plan_query_checkpoint.py)。 |
+
+#### 对照 #581 原始 15 个条目（历史范围，超出本轮的统一工作暂缓）
 
 | Issue 条目 | 状态与剩余验收 |
 | --- | --- |
 | 实施 · 通用内核、存储协议和故障注入夹具 | **部分完成。** `SyncResponseCheckpoint` 和耐久执行器已有复用点。通用 task/run/unit/request/attempt 协议、统一测试夹具和非翻译调用方迁移待补。 [响应检查点](../../execution/sync_response_checkpoint.py) · [耐久执行器](../../execution/durable_sync_executor.py) |
-| 实施 · 终审一致性、Ren’Py RAG、项目分析即时保存 | **部分完成。** 终审和分析已保存响应，Ren’Py 同步 RAG 已保存批次响应。Ren’Py Batch 历史库仍只保存校验通过的向量。 |
+| 实施 · 终审一致性、Ren’Py RAG、项目分析即时保存 | **部分完成。** 终审和分析已保存响应，Ren’Py 同步 RAG 已保存批次响应。Batch 显式预建已保存回执，自动更新只保存校验通过的向量。 |
 | 实施 · 关键词、向量、分析、终审、订正接入公共机制 | **部分完成。** 关键词和订正复用公共检查点。向量、分析和终审仍有各自的存储及发布路径，需核对通用生命周期的覆盖。 |
 | 实施 · 兼容现有向量和关键词检查点 | **部分完成。** 向量批次有匹配与损坏后复用回归，计划查询兼容旧向量记录，关键词支持已有请求记录。迁移到通用层后的兼容性仍待复测。 [向量检查点回归](../../tests/context_engine/test_embedding_checkpoint.py) · [关键词检查点回归](../../tests/execution/test_keyword_checkpoint.py) |
 | 实施 · 登记兼容入口、修补、查询及诊断的接入边界 | **范围已登记。** 上表覆盖旧同步 CLI、repair、计划查询、A/B、probe、模型探测和关系分析缓存，兼容入口及诊断按表中范围验收。 |
 | 实施 · CLI／GUI、帮助、文案、文档和测试 | **部分完成。** 已交付入口有各自的使用及恢复说明。统一公开进度、恢复动作和失败语义后，需逐入口对照验证。 [CLI 快速开始](../quickstart_agent.md) · [工作台](../gui_workbench.md) |
-| 验收 · 中断后只调用仍缺且允许执行的请求，用量去重 | **部分完成。** 耐久翻译、关键词、订正、修补和计划查询已有相关续跑回归，项目分析已有稳定用量回执。剩余向量入口需要补齐结果未知保护和用量去重证据。 |
+| 验收 · 中断后只调用仍缺且允许执行的请求，用量去重 | **部分完成。** 耐久翻译、关键词、订正、修补和计划查询已有相关续跑回归，项目分析已有稳定用量回执。自动更新和普通查询的缺口见上表。 |
 | 验收 · 派发前、无响应、未校验、校验后、多文件发布断点 | **部分完成。** 耐久执行器、查询、写回后 RAG 更新、终审和修补已有真实子进程中断回归。其余入口仍需按各自派发与发布边界补证。 |
 | 验收 · 终审 finding 写盘中断后可恢复 | **已验证。** PR #598 的子进程在产物写入之间退出。续跑使用本地响应恢复 finding，避免静默跳过。 |
-| 验收 · RAG 与分析保留先前结果，发布状态真实 | **部分完成。** 同步／Batch 历史库、MV 预建和项目分析已有中断恢复证据。Ren’Py 原文索引仍按批写入正式库，整库发布的目标边界待定。 |
-| 验收 · 无效响应可重放，发布失败可离线重建 | **部分完成。** 查询、同步 RAG、订正和修补覆盖保存后校验，终审和分析覆盖离线恢复发布。Batch 历史库及 MV 向量任务的无效响应仍待保存。 |
+| 验收 · RAG 与分析保留先前结果，发布状态真实 | **部分完成。** 同步／Batch 历史库、MV 预建和项目分析已有中断恢复证据。Ren’Py 原文索引已覆盖旧库保护。 |
+| 验收 · 无效响应可重放，发布失败可离线重建 | **部分完成。** 查询、同步 RAG、订正和修补覆盖保存后校验，终审和分析覆盖离线恢复发布。MV 预建及原文索引也有无效回执回归。 |
 | 验收 · 绑定漂移、制品损坏及缺失 | **部分完成。** 翻译、查询、订正、修补和 MV 预建已有输入变化或检查点损坏的局部回归。各入口的绑定字段及拒绝／迁移行为仍需统一核对。 |
-| 验收 · 结果未知默认不重发，重试预算、取消、并发和用量 | **部分完成。** 耐久执行器已有预算、租约与取消竞态回归。计划查询、订正和修补有各自确认机制。同步 RAG、Batch 历史库、MV 预建、终审和分析仍有派发后无本地响应的缺口。 [执行器回归](../../tests/execution/test_durable_sync_executor.py) · [运行存储回归](../../tests/execution/test_sync_run_store.py) |
+| 验收 · 结果未知默认不重发，重试预算、取消、并发和用量 | **部分完成。** 耐久执行器已有预算、租约与取消竞态回归。计划查询、订正和修补有各自确认机制。显式向量预建、耐久写回后历史库、终审和项目分析已覆盖未知结果确认，未统一各入口的预算和并发协议。 [执行器回归](../../tests/execution/test_durable_sync_executor.py) · [运行存储回归](../../tests/execution/test_sync_run_store.py) |
 | 验收 · 旧 run／检查点兼容与写回安全 | **部分完成。** 已有计划查询和向量检查点兼容证据，耐久写回继续核对 `check`、绑定预览和快照。通用层迁移后需重跑兼容及写回验收。 [Ren’Py 写回回归](../../tests/execution/test_durable_sync_workflow.py) · [MV 写回回归](../../tests/execution/test_mv_durable_sync.py) |
 | 验收 · CLI／GUI 一致，范围矩阵有实现与验证证据 | **部分完成。** 入口范围及当前证据已记录，仍需统一已保存、已校验、结果未知及已发布的计数和恢复动作，再按入口复核。 |
 
-优先补 **Ren’Py 同步 RAG 的结果未知保护**。先持久记录派发，再调用供应商。强制退出在派发之后、回执写盘之前时，重复 `apply <RUN>` 应报告该批结果未知，并在用户确认可能重复计费前阻止重发。验收同时覆盖已有回执离线重放、仅重试确认的批次、历史库发布，以及已写回脚本保持原样。
+两条审阅流程共用[派发记录](../../quality_review/sync_dispatch.py)和[GUI 确认逻辑](../../gui_qt/workflows/review_retry.py)。[工作流回归](../../tests/gui/workflows/test_gui_final_review_workflow.py)覆盖取消、单次确认和剩余任务提示。
 
 ## 本地设计方案
 

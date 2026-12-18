@@ -601,6 +601,18 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
         self.assertIn("--corpus-manifest", by_label["导入结构化润色提案"])
         self.assertIn(corpus_manifest_path, by_label["导入结构化润色提案"])
 
+    def test_review_confirmation_templates_require_an_explicit_token(self):
+        commands = build_cli_commands(
+            python_exe="python", batch_script_path="gemini_translate_batch.py",
+            manifest_path="review/manifest.json",
+            manifest={"mode": "final_review", "execution_strategy": "sync"},
+        )
+        for key in ("final-review-run-sync", "project-analysis-generate"):
+            templates = [item.command for item in commands if key in item.command]
+            self.assertTrue(any("--retry-unknown" not in command for command in templates))
+            self.assertTrue(any("--retry-unknown" in command and "<CONFIRMATION_TOKEN>" in command
+                                for command in templates))
+
     def test_local_final_review_candidates_omit_cloud_submit(self):
         commands = build_cli_commands(
             python_exe="python",

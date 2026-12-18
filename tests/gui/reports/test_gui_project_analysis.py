@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from tests.support import gui_test_support
 
 from quality_review import project_analysis as pa
 from gui_qt.reports.check_report import idle_writeback_summary_for_work_mode
+from gui_qt.workflows.final_review_workflow import FinalReviewWorkflow
 from gui_qt.workflows.project_analysis_workflow import (
     ProjectAnalysisWorkflow,
     generation_facts_from_output,
@@ -353,6 +355,49 @@ class ProjectAnalysisAppGlueTests(unittest.TestCase):
         )
         self.assertEqual(self.window._active_command, "project_analysis_workflow")
         self.assertEqual(self.window._task_stop_button_label(), "停止分析")
+
+    def test_unknown_request_dialog_only_schedules_explicit_retry(self):
+        from foundation.cli_contract import error_envelope
+
+        for mode, active_cmd, make_workflow in (
+            (
+                WorkMode.PROJECT_ANALYSIS,
+                "project_analysis_workflow",
+                lambda: ProjectAnalysisWorkflow.start_new(build=False),
+            ),
+            (
+                WorkMode.FINAL_REVIEW,
+                "translation_workflow",
+                lambda: FinalReviewWorkflow(["final-review-run-sync"], "review/manifest.json"),
+            ),
+        ):
+            self.window._set_work_mode(mode, refresh_manifest_writeback=False)
+            for answer in ("no", "yes"):
+                workflow = make_workflow()
+                output = json.dumps(error_envelope(
+                    workflow.current_step().key, code="REVIEW_OUTCOME_UNKNOWN", message="unknown",
+                    suggested_action="confirm_review_retry", details={"confirmation_token": "f" * 64},
+                ))
+                self.window._workflow = workflow
+                self.window._active_command = active_cmd
+                with (
+                    self.subTest(mode=mode, answer=answer),
+                    mock.patch.object(self.window, "_command_dispatcher") as dispatcher,
+                    mock.patch("gui_qt.app.message_box_question", return_value=answer) as question,
+                    mock.patch.object(QTimer, "singleShot") as timer,
+                ):
+                    dispatcher.return_value.buffer_for.return_value.stdout_text.return_value = output
+                    self.window._on_workflow_step_finished(1)
+                    self.assertEqual(question.call_args.kwargs["default"], "no")
+                    scheduled = mock.call(0, self.window._run_workflow_current_step)
+                    if answer == "yes":
+                        self.assertIn(scheduled, timer.call_args_list)
+                        args = workflow.current_step().args
+                        self.assertEqual(args[args.index("--retry-unknown") + 1], "f" * 64)
+                    else:
+                        self.assertNotIn(scheduled, timer.call_args_list)
+                        self.assertIsNone(self.window._workflow)
+        self.window._workflow = None
 
     def test_completion_auto_opens_review_only_for_done(self):
         scheduled: list[tuple[int, object]] = []

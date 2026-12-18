@@ -46,6 +46,7 @@ FINAL_REVIEW_QUALITY_MAPPING_VERSION = 1
 REPORT_MD_FILENAME = "report.md"
 REQUESTS_JSONL_FILENAME = "requests.jsonl"
 SYNC_RESULT_CHECKPOINT_FILENAME = ".sync_review_result.json"
+SYNC_DISPATCH_FILENAME = ".sync_review_dispatch.json"
 
 STATUS_PENDING = "pending"
 STATUS_RUNNING = "running"
@@ -1398,6 +1399,11 @@ def sync_result_pending(manifest_path: str | os.PathLike[str]) -> bool:
     return os.path.lexists(os.path.join(
         os.path.dirname(manifest_path), SYNC_RESULT_CHECKPOINT_FILENAME,
     ))
+
+
+def sync_dispatch_pending(manifest_path: str | os.PathLike[str]) -> bool:
+    """Include interrupted forced reviews even when the manifest still says done."""
+    return os.path.lexists(os.path.join(os.path.dirname(manifest_path), SYNC_DISPATCH_FILENAME))
 
 
 def campaign_write_lock(package_dir: str | os.PathLike[str]):

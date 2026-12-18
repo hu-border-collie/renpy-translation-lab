@@ -321,7 +321,11 @@ python gemini_translate_batch.py apply-revisions logs/batch_jobs/<revision-packa
 同步审校将单元的本地响应和用量保存后，再校验并发布问题报告。中断后，用同一任务包再次运行
 `final-review-run-sync`。它会先恢复已保存的响应，再规划后续请求。输入仍匹配且恢复成功的
 单元会被跳过，`run_count` 只统计本次实际发起的请求。待恢复期间，状态、导出和订正候选
-入口会提示先恢复报告。若响应尚未保存就中断，恢复时仍可能需要重新请求。
+入口会提示先恢复报告。派发后未保存响应就中断时，普通续跑会停止。
+`REVIEW_OUTCOME_UNKNOWN` 的 `error.details.confirmation_token` 只匹配该次派发。
+核对可能重复计费的风险后，在原命令追加 `--retry-unknown <CONFIRMATION_TOKEN>`，仅重试该单元。
+不能与 `--force` 或 `--dry-run` 合用。重试再次中断需重新取得令牌。若 `deferred_count` 非零，
+去掉确认参数后继续。确认过期或请求已变化会返回 `REVIEW_RECOVERY_REFUSED`。
 
 ### 启动闸门
 
