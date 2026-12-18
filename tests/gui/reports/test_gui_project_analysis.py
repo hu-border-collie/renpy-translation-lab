@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -353,6 +354,36 @@ class ProjectAnalysisAppGlueTests(unittest.TestCase):
         )
         self.assertEqual(self.window._active_command, "project_analysis_workflow")
         self.assertEqual(self.window._task_stop_button_label(), "停止分析")
+
+    def test_unknown_request_dialog_only_schedules_explicit_retry(self):
+        from foundation.cli_contract import error_envelope
+
+        self.window._set_work_mode(WorkMode.PROJECT_ANALYSIS, refresh_manifest_writeback=False)
+        output = json.dumps(error_envelope(
+            "project-analysis-generate", code="REVIEW_OUTCOME_UNKNOWN", message="unknown",
+            suggested_action="confirm_review_retry", details={"confirmation_token": "f" * 64},
+        ))
+        for answer in ("no", "yes"):
+            workflow = ProjectAnalysisWorkflow.start_new(build=False)
+            self.window._workflow = workflow
+            self.window._active_command = "project_analysis_workflow"
+            with (
+                self.subTest(answer=answer),
+                mock.patch.object(self.window, "_command_dispatcher") as dispatcher,
+                mock.patch("gui_qt.app.message_box_question", return_value=answer) as question,
+                mock.patch.object(QTimer, "singleShot") as timer,
+            ):
+                dispatcher.return_value.buffer_for.return_value.stdout_text.return_value = output
+                self.window._on_workflow_step_finished(1)
+                self.assertEqual(question.call_args.kwargs["default"], "no")
+                scheduled = mock.call(0, self.window._run_workflow_current_step)
+                if answer == "yes":
+                    self.assertIn(scheduled, timer.call_args_list)
+                    self.assertEqual(workflow.current_step().args[-2:], ["--retry-unknown", "f" * 64])
+                else:
+                    self.assertNotIn(scheduled, timer.call_args_list)
+                    self.assertIsNone(self.window._workflow)
+        self.window._workflow = None
 
     def test_completion_auto_opens_review_only_for_done(self):
         scheduled: list[tuple[int, object]] = []

@@ -106,6 +106,10 @@ input/context digest 续跑（`--force` 重跑全部）。`final-review-resume` 
 `final-review-ingest-results` 只服务 Batch campaign，遇到 sync package 返回稳定机器码，
 不会静默切换执行方式。
 
+`final-review-run-sync` 和 `project-analysis-generate` 遇到 `REVIEW_OUTCOME_UNKNOWN` 时应停止。
+仅在确认重复计费风险后，用原输入追加 `--retry-unknown <CONFIRMATION_TOKEN>` 重试一次。
+令牌取自 `error.details.confirmation_token`。若终审有剩余单元或分析返回 `retry_saved`，去掉确认参数再续跑。
+
 需要即时调用但又必须可恢复时，使用耐久 Sync 生命周期；`RUN` 必须来自 start 的
 `result.run_id`，不要从 cwd 推断：
 

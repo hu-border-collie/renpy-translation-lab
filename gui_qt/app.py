@@ -483,6 +483,7 @@ from .user_copy import (
     KEYWORD_CANDIDATE_COPY,
     SUGARCUBE_MACRO_COPY,
     FINAL_REVIEW_RECOVERY_MESSAGE,
+    REVIEW_RETRY_COPY,
     format_final_review_failure_reasons,
     format_manifest_path_fact,
 )
@@ -16770,6 +16771,16 @@ class MainWindow(QMainWindow):
             update = workflow.stale_update()
         else:
             update = workflow.complete_current_step(exit_code, step_output)
+        if (
+            isinstance(workflow, (FinalReviewWorkflow, ProjectAnalysisWorkflow))
+            and workflow.review_retry.token and not self.runner.stop_requested
+            and message_box_question(
+                self, REVIEW_RETRY_COPY["title"], REVIEW_RETRY_COPY["question"],
+                yes_text=REVIEW_RETRY_COPY["confirm"], no_text="取消", default="no",
+            ) == "yes"
+            and self._workflow is workflow
+        ):
+            update = workflow.review_retry.confirm()
         if (
             is_sync_translation_workflow and workflow.query_confirmation_token
             and not self.runner.stop_requested

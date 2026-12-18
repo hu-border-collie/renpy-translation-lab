@@ -7656,6 +7656,7 @@ def run_final_review_resume(target=None, force=False):
 def run_final_review_run_sync(
     target=None,
     *,
+    retry_token="",
     force=False,
     limit=0,
     dry_run=False,
@@ -7749,7 +7750,6 @@ def run_final_review_run_sync(
         live_context = frozen_context
         live_prompt_context = frozen_prompt_context
 
-    run_id = model_usage_ledger.new_run_id('final-review')
     operation_id = (
         'final-review-'
         + hashlib.sha256(package_dir.encode('utf-8')).hexdigest()[:20]
@@ -7774,6 +7774,8 @@ def run_final_review_run_sync(
     )
 
     def _generate(payload):
+        if retry_token:
+            return run_sync_request(payload, route, plan=plan, retry_attempts=1, allow_credential_rotation=False)
         return run_sync_request(payload, route, plan=plan)
 
     def _record_usage(event):
@@ -7795,8 +7797,8 @@ def run_final_review_run_sync(
             stage=model_profile.STAGE_FINAL_REVIEW,
             result=usage_result,
             operation_id=operation_id,
-            run_id=run_id,
-            source_key=str(event.get('unit_id') or ''),
+            run_id=event["run_id"],
+            source_key=event['receipt_id'],
             thinking_level=thinking_level,
             source={
                 'kind': 'final_review_response',
@@ -7816,6 +7818,7 @@ def run_final_review_run_sync(
     result = fr_sync.run_sync_campaign(
         package_dir,
         generate=_generate,
+        retry_token=retry_token,
         shared_context=live_prompt_context,
         live_context_digest=live_context,
         force=bool(force),
@@ -18170,7 +18173,7 @@ def route_model(plan, route):
     return model_profile.profile_for_route(plan, route).model
 
 
-def build_project_analysis_sync_runner(plan, route):
+def build_project_analysis_sync_runner(plan, route, *, single_attempt=False):
     """Return the shipped project-analysis generate callback.
 
     Freezes the TaskRoute/plan at construction time so retries and later
@@ -18188,7 +18191,8 @@ def build_project_analysis_sync_runner(plan, route):
         system = (request.config or {}).get('system_instruction')
         if system:
             payload['system_instruction'] = system
-        raw = run_sync_request(payload, route, plan=plan)
+        options = dict(retry_attempts=1, allow_credential_rotation=False) if single_attempt else {}
+        raw = run_sync_request(payload, route, plan=plan, **options)
         return SyncGenerationResult(
             provider=str(raw.get('provider') or SYNC_BACKEND or 'gemini'),
             model=str(raw.get('model') or route_model(plan, route)),
@@ -23326,6 +23330,13 @@ def build_arg_parser():
         help='Start a fresh generation, bypassing saved responses and matching draft lineage.',
     )
 
+    for review_parser in (final_review_run_sync_parser, pa_generate):
+        review_parser.add_argument(
+            '--retry-unknown', default='', metavar='CONFIRMATION_TOKEN',
+            help='Retry only the interrupted request with the current confirmation token. '
+                 'May duplicate charges. Resume normally afterwards. Do not combine with --force.',
+        )
+
     pa_inspect = subparsers.add_parser(
         'project-analysis-inspect',
         help='Inspect draft/published analysis artifacts (JSON).',
@@ -26126,6 +26137,27 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
 
 
 def dispatch_command(parser, args):
+    """Expose review recovery refusals through the same contract in both workflows."""
+    from quality_review.sync_dispatch import ReviewRecoveryError
+
+    try:
+        return _dispatch_command(parser, args)
+    except ReviewRecoveryError as exc:
+        token = exc.confirmation_token
+        error = dict(
+            suggested_action='confirm_review_retry' if token else 'verify_review_checkpoint',
+            details={'confirmation_token': token} if token else {},
+        )
+        code = 'REVIEW_OUTCOME_UNKNOWN' if token else 'REVIEW_RECOVERY_REFUSED'
+        if args.command == 'project-analysis-generate':
+            # This command emits a plain JSON document, not --output json.
+            print(json.dumps(cli_contract.error_envelope(
+                args.command, code=code, message=str(exc), **error,
+            )))
+        raise cli_contract.MachineContractError(str(exc), code_name=code, **error) from exc
+
+
+def _dispatch_command(parser, args):
     command = args.command
     if command is None:
         parser.print_help()
@@ -26331,6 +26363,7 @@ def dispatch_command(parser, args):
             print_banner()
             return run_final_review_run_sync(
                 getattr(args, 'target', '') or None,
+                retry_token=getattr(args, 'retry_unknown', ''),
                 force=bool(getattr(args, 'force', False)),
                 limit=int(getattr(args, 'limit', 0) or 0),
                 dry_run=bool(getattr(args, 'dry_run', False)),
@@ -26442,6 +26475,7 @@ def dispatch_command(parser, args):
                 _generate = build_project_analysis_sync_runner(
                     analysis_plan,
                     analysis_route,
+                    single_attempt=bool(getattr(args, 'retry_unknown', '')),
                 )
 
                 pricing_config = batch_cost_estimate.load_pricing_config(
@@ -26505,6 +26539,7 @@ def dispatch_command(parser, args):
                     model=model,
                     progress=_project_analysis_progress,
                     usage_recorder=_record_project_analysis_usage,
+                    retry_token=getattr(args, 'retry_unknown', ''),
                     pricing={
                         "currency": pricing_config.get("currency") or "USD",
                         "input_per_million": model_rates.get("input_per_million") or 0.0,

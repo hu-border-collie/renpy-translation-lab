@@ -605,12 +605,21 @@ class CliPhase2Tests(unittest.TestCase):
                 mock.patch.object(batch_mod, "freeze_runtime_routing_plan", return_value=plan),
                 mock.patch.object(batch_mod, "collect_project_analysis_optional_inputs", return_value={}),
                 mock.patch.object(batch_mod, "build_project_analysis_sync_runner",
-                                  side_effect=[interrupt, resumed.generate]),
-                mock.patch.object(batch_mod, "record_generation_usage_best_effort") as ledger,
+                                  side_effect=[interrupt, resumed.generate, resumed.generate, resumed.generate]),
+                mock.patch.object(batch_mod.legacy, "BASE_DIR", tmp),
+                mock.patch.object(batch_mod, "record_generation_usage_best_effort",
+                                  wraps=batch_mod.record_generation_usage_best_effort) as ledger,
                 mock.patch("builtins.print"),
             ):
                 with self.assertRaises(KeyboardInterrupt):
                     batch_mod.main(command)
+                with self.assertRaises(batch_mod.cli_contract.MachineContractError) as error:
+                    batch_mod.main(command)
+                self.assertEqual(error.exception.code_name, "REVIEW_OUTCOME_UNKNOWN")
+                self.assertEqual(resumed.calls, [])
+                token = error.exception.details["confirmation_token"]
+                batch_mod.main([*command, "--retry-unknown", token])
+                self.assertEqual(len(resumed.calls), 1)
                 batch_mod.main(command)
             first, replay = [call.kwargs for call in ledger.call_args_list[:2]]
             self.assertEqual(first["run_id"], replay["run_id"])
@@ -618,8 +627,10 @@ class CliPhase2Tests(unittest.TestCase):
             self.assertEqual(first["result"]["usage_metadata"], replay["result"]["usage_metadata"])
             self.assertNotIn(stopped.calls[0], resumed.calls)
             generation = pa.ProjectAnalysisStore(store_dir).load_manifest()["generation"]
-            self.assertEqual(generation["resumed_responses"], 1)
-            self.assertEqual(generation["usage"]["requests"], len(resumed.calls))
+            self.assertEqual(generation["resumed_responses"], 2)
+            self.assertEqual(generation["usage"]["requests"], len(resumed.calls) - 1)
+            records = batch_mod.model_usage_ledger.UsageLedger(tmp).load()["records"]
+            self.assertEqual(len(records), len(resumed.calls) + 1)
 
     def test_cli_ingest_publish_unpublish(self):
         import gemini_translate_batch as batch_mod

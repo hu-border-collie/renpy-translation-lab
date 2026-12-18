@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from quality_review import project_analysis as pa
+from quality_review.sync_dispatch import ReviewRecoveryError
 from quality_review import project_analysis_generate as gen
 from quality_review import project_analysis_llm as llm
 from providers.sync_model_backend import SyncGenerationRequest, SyncGenerationResult, SYNC_EXECUTION_MODE
@@ -95,20 +96,74 @@ llm.run_mapreduce_drafts(store_dir=sys.argv[1], backend=InterruptedBackend(),
             self.assertEqual(store.load_routes(), routes)
             self.assertEqual(store.load_manifest(), manifest)
             backend = FakeBackend()
+            options = dict(store_dir=store_dir, backend=backend, config={"model": "fake-model"})
+            with self.assertRaisesRegex(ReviewRecoveryError, "outcome unknown") as caught:
+                llm.run_mapreduce_drafts(**options)
+            token = caught.exception.confirmation_token
+            for flags in ({"force": True}, {"retry_token": "0" * 64},
+                          {"retry_token": token, "routing_identity": "other"}):
+                with self.assertRaises(ReviewRecoveryError):
+                    llm.run_mapreduce_drafts(**options, **flags)
+            self.assertEqual(backend.calls, [])
+            retry = llm.run_mapreduce_drafts(**options, retry_token=token, pricing={"input_per_million": 1})
+            self.assertGreater(retry["usage"]["estimated_cost"], 0)
+            self.assertEqual(retry["status"], "retry_saved")
+            self.assertEqual(len(backend.calls), 1)
+            self.assertEqual(store.load_manifest(), manifest)
+            with self.assertRaises(ReviewRecoveryError):
+                llm.run_mapreduce_drafts(**options, retry_token=token)
             usage = []
-            result = llm.run_mapreduce_drafts(
-                store_dir=store_dir,
-                backend=backend,
-                config={"model": "fake-model"},
-                usage_recorder=usage.append,
-            )
-            self.assertEqual(result["resumed_responses"], 1)
-            self.assertEqual(result["usage"]["requests"], len(backend.calls))
+            result = llm.run_mapreduce_drafts(**options, usage_recorder=usage.append)
+            self.assertEqual(result["resumed_responses"], 2)
+            self.assertEqual(result["usage"]["requests"], len(backend.calls) - 1)
             self.assertEqual(len(usage), len(backend.calls) + 1)
             self.assertTrue(usage[0]["resumed"])
             self.assertEqual(result["labels_refined"], len(labels))
             self.assertEqual(result["routes_refined"], len(routes))
             self.assertTrue(result["brief_refined"])
+
+    def test_analysis_confirmation_rotates_and_receipt_wins_over_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gen.build_structure_drafts(
+                store_dir=tmp, base_dir=str(FIXTURE_DIR),
+                script_roots=[str(FIXTURE_DIR)], entry_labels=["start"],
+            )
+            options = dict(store_dir=tmp, config={"model": "fake-model"}, provider="fake")
+            interrupted = mock.Mock(side_effect=KeyboardInterrupt)
+            token = ""
+            for _ in range(2):
+                with self.assertRaises(KeyboardInterrupt):
+                    llm.run_mapreduce_drafts(**options, generate=interrupted, retry_token=token)
+                with self.assertRaises(ReviewRecoveryError):
+                    llm.run_mapreduce_drafts(**options, generate=interrupted, retry_token=token)
+                with self.assertRaises(ReviewRecoveryError) as current:
+                    llm.run_mapreduce_drafts(**options, generate=interrupted)
+                self.assertNotEqual(current.exception.confirmation_token, token)
+                token = current.exception.confirmation_token
+            self.assertEqual(interrupted.call_count, 2)
+            backend = FakeBackend()
+            with mock.patch("quality_review.sync_dispatch.PendingDispatch.finish", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    llm.run_mapreduce_drafts(**options, backend=backend, retry_token=token)
+            result = llm.run_mapreduce_drafts(**options, backend=backend)
+            self.assertEqual(result["resumed_responses"], 1)
+            self.assertNotIn(backend.calls[0], backend.calls[1:])
+
+    def test_interrupted_empty_receipt_is_known_but_not_a_draft(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gen.build_structure_drafts(
+                store_dir=tmp, base_dir=str(FIXTURE_DIR),
+                script_roots=[str(FIXTURE_DIR)], entry_labels=["start"],
+            )
+            generate = mock.Mock(return_value=SyncGenerationResult("fake", "model", SYNC_EXECUTION_MODE, {}))
+            options = dict(store_dir=tmp, generate=generate, config={"model": "model"})
+            with mock.patch("quality_review.sync_dispatch.PendingDispatch.finish", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    llm.run_mapreduce_drafts(**options)
+            with self.assertRaises(llm.ProjectAnalysisResponseError):
+                llm.run_mapreduce_drafts(**options)
+            generate.assert_called_once()
+            self.assertEqual(pa.ProjectAnalysisStore(tmp).load_brief_text(published=True), "")
 
     def test_resumes_prepared_drafts_after_local_write_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from foundation.cli_contract import error_envelope
+from gui_qt.workflows.project_analysis_workflow import ProjectAnalysisWorkflow
 from gui_qt.workflows.final_review_workflow import FinalReviewWorkflow
 from gui_qt.workflows.workflow_factory import create_workflow, resume_workflow
 from gui_qt.work_modes import WorkMode
@@ -204,6 +206,35 @@ class FinalReviewWorkflowTests(unittest.TestCase):
         )
         self.assertIsInstance(workflow, FinalReviewWorkflow)
         self.assertEqual(workflow.current_step().key, "final-review-run-sync")
+
+    def test_unknown_result_requires_explicit_single_step_confirmation(self):
+        for workflow in (
+            FinalReviewWorkflow(["final-review-run-sync"], "manifest.json"),
+            ProjectAnalysisWorkflow.start_new(build=False),
+        ):
+            step = workflow.current_step()
+            error = error_envelope(
+                step.key, code="REVIEW_OUTCOME_UNKNOWN", message="unknown",
+                suggested_action="confirm_review_retry", details={"confirmation_token": "a" * 64},
+            )
+            paused = workflow.complete_current_step(1, json.dumps(error))
+            self.assertFalse(paused.should_continue)
+            self.assertEqual(paused.status, "stopped")
+            self.assertEqual(workflow.current_step().args, step.args)
+            self.assertTrue(workflow.review_retry.confirm().should_continue)
+            args = workflow.current_step().args
+            self.assertEqual(args[args.index("--retry-unknown") + 1], "a" * 64)
+            with self.assertRaises(ValueError):
+                workflow.review_retry.confirm()
+            result = ({"status": "retry_saved"} if isinstance(workflow, ProjectAnalysisWorkflow)
+                      else {"ok": True, "result": {"deferred_count": 1}})
+            update = workflow.complete_current_step(0, json.dumps(result))
+            self.assertEqual(update.status, "ready")
+            self.assertFalse(update.should_continue)
+            self.assertEqual(workflow.current_step().args, step.args)
+            error["command"] = "unrelated"
+            self.assertEqual(workflow.complete_current_step(1, json.dumps(error)).status, "failed")
+            self.assertFalse(workflow.review_retry.token)
 
     def test_sync_run_with_failed_units_reports_retry(self):
         workflow = FinalReviewWorkflow(["final-review-run-sync"], "C:/tmp/review/manifest.json")

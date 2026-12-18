@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-from gui_qt.user_copy import PROJECT_ANALYSIS_COPY
+from gui_qt.user_copy import PROJECT_ANALYSIS_COPY, REVIEW_RETRY_COPY
+from gui_qt.workflows.review_retry import ReviewRetry
 from gui_qt.workflows.translation_workflow import WorkflowStep, WorkflowUpdate
 
 PROGRESS_PREFIX = "PROJECT_ANALYSIS_PROGRESS "
@@ -95,6 +96,7 @@ class ProjectAnalysisWorkflow:
 
     def __init__(self, steps: list[tuple[str, list[str]]]) -> None:
         self._steps = list(steps)
+        self.review_retry = ReviewRetry("project-analysis-generate")
 
     @classmethod
     def start_new(
@@ -124,7 +126,7 @@ class ProjectAnalysisWorkflow:
             return None
         key, args = self._steps[0]
         heading, message = STEP_TEXT[key]
-        return WorkflowStep(key=key, args=list(args), heading=heading, message=message)
+        return WorkflowStep(key=key, args=[*args, *self.review_retry.args], heading=heading, message=message)
 
     def step_keys(self) -> tuple[str, ...]:
         """Return the concrete remaining step sequence for GUI progress chrome."""
@@ -138,6 +140,16 @@ class ProjectAnalysisWorkflow:
                 message="没有正在等待完成的步骤。",
                 facts=[],
             )
+        if self._steps[0][0] == "project-analysis-generate":
+            try:
+                document = json.loads(output)
+            except (TypeError, ValueError):
+                document = None
+            recovery = self.review_retry.completed(document if isinstance(document, dict) else None)
+            if recovery:
+                return recovery
+            if not exit_code and isinstance(document, dict) and document.get("status") == "retry_saved":
+                return WorkflowUpdate("ready", "项目分析待继续", REVIEW_RETRY_COPY["analysis_saved"], [])
         key, _args = self._steps.pop(0)
         if exit_code != 0:
             self._steps.clear()

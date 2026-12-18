@@ -14,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from foundation.atomic_io import atomic_write_json
+from quality_review.sync_dispatch import PendingDispatch, ReviewRecoveryError
 from quality_review import final_review as fr
 from quality_review import final_review_llm as fr_llm
+from providers import model_usage_ledger
 from providers.sync_model_backend import (
     SYNC_ERROR_CATEGORIES,
     sync_error_category,
@@ -150,19 +152,43 @@ def _call_progress(
         pass
 
 
-def _record_usage(
+def _usage_payload(result: object) -> dict:
+    """Keep ledger identity and cost stable across replays without saving the raw payload."""
+    payload = result.get("response_payload") if isinstance(result, Mapping) else None
+    response_id = model_usage_ledger.extract_response_id(payload)
+    saved = {"id": response_id} if response_id else {}
+    cost, currency, _ = model_usage_ledger.extract_actual_cost({}, payload)
+    if cost is not None:
+        saved["_hidden_params"] = {"response_cost": cost, "response_cost_currency": currency}
+    return saved
+
+
+def _finish_dispatch(
+    dispatch: PendingDispatch,
+    checkpoint: Mapping[str, Any],
     usage_recorder: Callable[[Mapping[str, Any]], None] | None,
-    *,
-    unit_id: str,
-    result: object,
 ) -> None:
-    if usage_recorder is None:
-        return
-    try:
-        usage_recorder({"unit_id": unit_id, "result": result})
-    except Exception:
-        # Ledger failures are best-effort by contract.
-        pass
+    """Use the same ledger inputs even if interrupted between accounting and cleanup."""
+    receipt_id = checkpoint.get("receipt_id")
+    if (not dispatch.matches(checkpoint["row"]["key"]) or dispatch.retry_token
+            or dispatch.pending["nonce"] != receipt_id):
+        raise ReviewRecoveryError("Saved response already exists. Verify the dispatch before retrying.")
+    if checkpoint["returned"] and usage_recorder is not None:
+        result = {
+            "provider": checkpoint["provider"],
+            "model": checkpoint["model"],
+            "usage_metadata": checkpoint["row"].get("usage_metadata", {}),
+            **checkpoint["usage_fields"],
+        }
+        try:
+            usage_recorder({
+                "unit_id": checkpoint["row"]["key"], "result": result,
+                "run_id": checkpoint["run_id"], "receipt_id": receipt_id,
+            })
+        except Exception:
+            # Ledger failures are best-effort by contract.
+            pass
+    dispatch.finish(receipt_id)
 
 
 def _campaign_identity(manifest: Mapping[str, Any], snapshot: Mapping[str, Any]) -> str:
@@ -258,6 +284,7 @@ def run_sync_campaign(
     shared_context: Mapping[str, Any] | None = None,
     live_context_digest: str = "",
     force: bool = False,
+    retry_token: str = "",
     limit: int = 0,
     dry_run: bool = False,
     fail_fast: bool = False,
@@ -274,7 +301,8 @@ def run_sync_campaign(
     """Execute pending/stale/failed review units through *generate*.
 
     Each response is saved before ingest and publication. Resume publishes a
-    pending response locally before planning the remaining work.
+    pending response locally before planning the remaining work. A retry token
+    authorizes only the matching interrupted unit and defers all other units.
     ``generate`` must perform exactly one logical provider call
     (its own retry contract may still apply) and return either a response
     mapping or response text.
@@ -289,14 +317,14 @@ def run_sync_campaign(
             fail_fast=fail_fast, provider=provider, model=model, temperature=temperature,
             max_output_tokens=max_output_tokens, thinking_level=thinking_level,
             structured_output_mode=structured_output_mode, safety_settings=safety_settings,
-            progress=progress, usage_recorder=usage_recorder,
+            progress=progress, usage_recorder=usage_recorder, retry_token=retry_token,
         )
 
 
 def _run_sync_campaign(
     manifest_path: str, *, generate, shared_context, live_context_digest, force, limit,
     dry_run, fail_fast, provider, model, temperature, max_output_tokens, thinking_level,
-    structured_output_mode, safety_settings, progress, usage_recorder,
+    structured_output_mode, safety_settings, progress, usage_recorder, retry_token,
 ) -> dict[str, Any]:
     package = fr.load_campaign_package(manifest_path, allow_pending_sync_result=not dry_run)
     package_root = str(package["paths"]["package_dir"])
@@ -319,8 +347,13 @@ def _run_sync_campaign(
 
     campaign_id = _campaign_identity(manifest, snapshot)
     checkpoint_path = Path(package_root) / fr.SYNC_RESULT_CHECKPOINT_FILENAME
+    if retry_token and (force or dry_run):
+        raise ReviewRecoveryError("Retry confirmation cannot be combined with --force or --dry-run.")
+    dispatch = PendingDispatch(Path(package_root) / fr.SYNC_DISPATCH_FILENAME, campaign_id, retry_token)
     if not dry_run and fr.sync_result_pending(manifest_path):
         checkpoint = _read_result_checkpoint(checkpoint_path, campaign_id)
+        if dispatch.pending:
+            _finish_dispatch(dispatch, checkpoint, usage_recorder)
         units, findings, _ = _publish_saved_result(
             checkpoint_path, checkpoint, manifest=manifest, snapshot=snapshot,
             units=units, findings=findings,
@@ -332,6 +365,17 @@ def _run_sync_campaign(
         live_context_digest=live_context_digest,
     )
     queued = list(planned["to_run"])
+    if dispatch.pending:
+        # A forced review can be interrupted on a previously done unit. Never
+        # retry earlier failed units before validating the pending request.
+        pending = next((u for u in planned["units"] if dispatch.matches(u["unit_id"])), None)
+        if pending is None:
+            raise ReviewRecoveryError("Pending review unit is missing. Restore the original campaign.")
+        queued = [pending] + [u for u in queued if u is not pending]
+        if pending in planned["to_skip"]:
+            planned["skip_count"] -= 1
+        if retry_token:
+            effective_limit = 1
     to_run = queued[:effective_limit] if effective_limit else queued
     deferred_count = max(0, len(queued) - len(to_run))
     queued_ids = [str(unit.get("unit_id") or "") for unit in queued]
@@ -365,6 +409,7 @@ def _run_sync_campaign(
             "limit": effective_limit,
         }
 
+    run_id = model_usage_ledger.new_run_id("final-review")
     done_delta = 0
     failed_delta = 0
     aborted = False
@@ -395,6 +440,9 @@ def _run_sync_campaign(
             structured_output_mode=structured_output_mode,
             safety_settings=safety_settings,
         )
+        receipt_id = dispatch.begin(unit_id, [
+            provider, model or unit.get("model"), unit["live_input_digest"], payload,
+        ])
         row: dict[str, Any]
         returned = False
         try:
@@ -420,6 +468,14 @@ def _run_sync_campaign(
         checkpoint = {
             "version": 1,
             "campaign": campaign_id,
+            "receipt_id": receipt_id,
+            "returned": returned,
+            "run_id": run_id,
+            "usage_fields": {
+                "response_payload": _usage_payload(result),
+                "output_diagnostics": result.get("output_diagnostics") or {},
+                "execution_mode": result.get("execution_mode") or "",
+            } if returned and isinstance(result, Mapping) else {},
             "previous_unit_sha256": fr.stable_json_sha256(previous_unit),
             "previous_findings_sha256": fr.stable_json_sha256(_unit_findings(findings, unit_id)),
             "unit": unit,
@@ -431,8 +487,7 @@ def _run_sync_campaign(
         atomic_write_json(checkpoint_path, {
             "result": checkpoint, "sha256": fr.stable_json_sha256(checkpoint),
         })
-        if returned:
-            _record_usage(usage_recorder, unit_id=unit_id, result=result)
+        _finish_dispatch(dispatch, checkpoint, usage_recorder)
         units, findings, updated_unit = _publish_saved_result(
             checkpoint_path, checkpoint, manifest=manifest, snapshot=snapshot,
             units=units, findings=findings,
