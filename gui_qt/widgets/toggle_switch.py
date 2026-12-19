@@ -19,7 +19,11 @@ from PySide6.QtGui import QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QCheckBox, QSizePolicy, QWidget
 
 from gui_qt.appearance.motion import system_animations_enabled
-from gui_qt.appearance.theme import current_theme_tokens, qcolor_from_token
+from gui_qt.appearance.theme import (
+    current_theme_tokens,
+    is_high_contrast_theme_active,
+    qcolor_from_token,
+)
 
 _TRACK_WIDTH = 40
 _TRACK_HEIGHT = 20
@@ -76,6 +80,15 @@ class ToggleSwitch(QCheckBox):
             return "开" if self.isChecked() else "关"
         return ""
 
+    def setChecked(self, checked: bool) -> None:  # noqa: N802
+        """Settings reloads use QSignalBlocker, so toggled may never arrive."""
+        super().setChecked(checked)
+        if self.signalsBlocked():
+            if self._anim is not None:
+                self._anim.stop()
+                self._anim = None
+            self._set_thumb_position(float(self.isChecked()))
+
     def _on_toggled(self, checked: bool) -> None:
         target = 1.0 if checked else 0.0
         if self._anim is not None:
@@ -91,7 +104,7 @@ class ToggleSwitch(QCheckBox):
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         anim.finished.connect(self._clear_anim)
         self._anim = anim
-        anim.start()
+        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
 
     def _clear_anim(self) -> None:
         self._anim = None
@@ -144,6 +157,9 @@ class ToggleSwitch(QCheckBox):
         self.setChecked(not self.isChecked())
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        if is_high_contrast_theme_active():
+            super().paintEvent(event)
+            return
         del event
         tokens = current_theme_tokens(self)
         enabled = self.isEnabled()

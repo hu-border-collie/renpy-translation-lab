@@ -6,7 +6,11 @@ from PySide6.QtGui import QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QWidget
 
 from gui_qt.appearance.motion import system_animations_enabled
-from gui_qt.appearance.theme import current_theme_tokens, qcolor_from_token
+from gui_qt.appearance.theme import (
+    current_theme_tokens,
+    is_high_contrast_theme_active,
+    qcolor_from_token,
+)
 
 
 class ShellNavItemDelegate(QStyledItemDelegate):
@@ -74,7 +78,7 @@ class ShellNavItemDelegate(QStyledItemDelegate):
         anim.valueChanged.connect(_on_value)
         anim.finished.connect(_on_finished)
         self._indicator_anim = anim
-        anim.start()
+        anim.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
 
     def is_compact(self) -> bool:
         """Return whether the navigation rail is currently targeting compact mode."""
@@ -291,6 +295,10 @@ class ShellNavItemDelegate(QStyledItemDelegate):
         option: QStyleOptionViewItem,
         index: QModelIndex,
     ) -> None:
+        if is_high_contrast_theme_active():
+            # Respect the native highlight, text and keyboard focus colors.
+            super().paint(painter, option, index)
+            return
         tokens = current_theme_tokens(option.widget)
         opacity = self.text_opacity_for_width(option.rect.width())
         if self.is_section_index(index):

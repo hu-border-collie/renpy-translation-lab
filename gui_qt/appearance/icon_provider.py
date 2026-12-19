@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton, QApplication
 
+from gui_qt.appearance.theme import is_high_contrast_theme_active
 from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
 
 
@@ -126,6 +127,12 @@ def fluent_icon(
     normal_hex = QColor(tokens[normal_key]).name()
     disabled_hex = QColor(tokens[disabled_key]).name()
     selected_hex = QColor(tokens[selected_key]).name()
+    if is_high_contrast_theme_active():
+        palette = QApplication.palette()
+        color_role = QPalette.ColorRole.Text if role == "nav" else QPalette.ColorRole.ButtonText
+        normal_hex = palette.color(color_role).name()
+        disabled_hex = palette.color(QPalette.ColorGroup.Disabled, color_role).name()
+        selected_hex = palette.color(QPalette.ColorRole.HighlightedText).name()
     scale = effective_device_pixel_ratio(dpr=dpr)
 
     icon = QIcon()

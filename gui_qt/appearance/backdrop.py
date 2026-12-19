@@ -15,6 +15,7 @@ import sys
 from typing import Any
 
 from gui_qt.appearance.theme_helpers import (
+    BACKDROP_DEFAULT,
     BACKDROP_MICA,
     THEME_DARK,
     normalize_backdrop_preference,
@@ -185,8 +186,11 @@ def apply_window_backdrop(
         from gui_qt.appearance.theme import is_high_contrast_theme_active
 
         if is_high_contrast_theme_active():
-            _set_mica_property(targets, False)
-            return False
+            if window is None or not window.property("micaActive"):
+                _set_mica_property(targets, False)
+                return False
+            # Remove a previously extended native frame as well as the QSS flag.
+            normalized = BACKDROP_DEFAULT
     except ImportError:
         pass
     if not is_supported or window is None:

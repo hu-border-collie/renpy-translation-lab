@@ -218,6 +218,8 @@ def apply_theme(
     global _CURRENT_EFFECTIVE_THEME, _CURRENT_ACCENT_HEX, _APPLYING_THEME, _HIGH_CONTRAST_ACTIVE
     normalized = normalize_theme_preference(preference)
     hc = is_high_contrast_active(app, high_contrast=high_contrast)
+    if hc:
+        normalized = THEME_SYSTEM
     if normalized == THEME_SYSTEM:
         _set_app_color_scheme(app, Qt.ColorScheme.Unknown)
         sys_dark = system_prefers_dark(app)

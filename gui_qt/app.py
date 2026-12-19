@@ -1281,18 +1281,26 @@ class MainWindow(QMainWindow):
 
     def _move_shell_nav(self, *, forward: bool) -> None:
         """Move the shell sidebar selection by one page, skipping section headers."""
-        entries = self._all_shell_nav_routes()
+        entries = [
+            (nav, row, route)
+            for nav, row, route in self._all_shell_nav_routes()
+            if nav.item(row).flags() & Qt.ItemFlag.ItemIsEnabled
+            and not nav.item(row).isHidden()
+        ]
         if not entries:
             return
         current_route = self._current_shell_route()
         current_index = next(
             (idx for idx, (_nav, _row, route) in enumerate(entries) if route == current_route),
-            -1,
+            -1 if forward else 0,
         )
         delta = 1 if forward else -1
         target_index = (current_index + delta) % len(entries)
-        nav, row, _route = entries[target_index]
+        nav, row, route = entries[target_index]
+        move_focus = self.shell_nav.hasFocus() or self.shell_nav_footer.hasFocus()
         nav.setCurrentRow(row)
+        if move_focus and self._current_shell_route() == route:
+            nav.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _ensure_focused_widget_visible(self, _old, new) -> None:
         """Scroll the enclosing scroll area so the focused control stays visible.
@@ -1499,7 +1507,8 @@ class MainWindow(QMainWindow):
         self.shell_nav.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
-        self.shell_nav.currentRowChanged.connect(self._on_shell_nav_row_changed)
+        # Tab focus can move the current index without selecting a route.
+        self.shell_nav.itemSelectionChanged.connect(self._on_shell_nav_selection_changed)
         self.shell_nav.installEventFilter(self)
         layout.addWidget(self.shell_nav, 1)
 
@@ -1526,9 +1535,7 @@ class MainWindow(QMainWindow):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.shell_nav_footer.setFixedHeight(44)
-        self.shell_nav_footer.currentRowChanged.connect(
-            self._on_shell_nav_footer_row_changed
-        )
+        self.shell_nav_footer.itemSelectionChanged.connect(self._on_shell_nav_selection_changed)
         self.shell_nav_footer.installEventFilter(self)
         layout.addWidget(self.shell_nav_footer, 0)
 
@@ -1925,21 +1932,15 @@ class MainWindow(QMainWindow):
         )
         self._set_shell_nav_task_lock(False)
 
-    def _on_shell_nav_row_changed(self, row: int) -> None:
-        if row < 0 or self._shell_nav_dispatching:
+    def _on_shell_nav_selection_changed(self) -> None:
+        nav = self.sender()
+        if self._shell_nav_dispatching or not isinstance(nav, QListWidget):
             return
-        item = self.shell_nav.item(row)
-        route = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if route:
-            self._activate_shell_route(str(route))
-
-    def _on_shell_nav_footer_row_changed(self, row: int) -> None:
-        if row < 0 or self._shell_nav_dispatching:
-            return
-        item = self.shell_nav_footer.item(row)
-        route = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if route:
-            self._activate_shell_route(str(route))
+        selected = nav.selectedItems()
+        if selected:
+            route = selected[0].data(Qt.ItemDataRole.UserRole)
+            if route:
+                self._activate_shell_route(str(route))
 
     def _set_shell_special_route(self, route: str | None) -> None:
         """Isolate a special status-page tab from the active task session."""
@@ -2055,7 +2056,9 @@ class MainWindow(QMainWindow):
             return
         footer = getattr(self, "shell_nav_footer", None)
         route = self._current_shell_route()
-        prev_row = nav.currentRow()
+        # Selection signals fire after the list has already moved its current row.
+        prev_row = self._shell_nav_rows.get(getattr(self, "_indicator_route", None), -1)
+        self._indicator_route = route
         prev_item = nav.item(prev_row) if prev_row >= 0 else None
         prev_rect = nav.visualItemRect(prev_item) if prev_item is not None else QRect()
         self._shell_nav_dispatching = True
@@ -2446,6 +2449,8 @@ class MainWindow(QMainWindow):
         status_bar.addPermanentWidget(self.safety_status_label)
         status_bar.setSizeGripEnabled(False)
         status_bar.hide()
+        # Keep progress and command results visible only while a message is active.
+        status_bar.messageChanged.connect(lambda message: status_bar.setVisible(bool(message)))
         self._refresh_shell_status()
 
     @staticmethod
@@ -7706,8 +7711,7 @@ class MainWindow(QMainWindow):
         toast: bool = False,
         style: ToastStyle = ToastStyle.SUCCESS,
     ) -> None:
-        """Record status text on the hidden status bar and optionally show a toast."""
-        self.statusBar().showMessage(message, duration_ms)
+        """Use a toast for brief confirmations without duplicating status feedback."""
         if toast and self.isVisible():
             ToastNotification.show_toast(
                 self,
@@ -7715,6 +7719,8 @@ class MainWindow(QMainWindow):
                 style,
                 duration_ms=duration_ms,
             )
+        else:
+            self.statusBar().showMessage(message, duration_ms)
 
     def _copy_to_clipboard(self, text: str, *, kind: str = "command") -> None:
         clipboard = QGuiApplication.clipboard()
@@ -17583,7 +17589,7 @@ class MainWindow(QMainWindow):
         if qt_app is None:
             return
         hc_now = is_high_contrast_active(qt_app)
-        if hc_now != getattr(self, "_last_high_contrast_active", None):
+        if hc_now or hc_now != getattr(self, "_last_high_contrast_active", None):
             self._apply_theme()
             return
         if getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE) != ACCENT_SYSTEM:
@@ -18244,6 +18250,9 @@ def run_app(argv: list[str] | None = None) -> int:
             accent_preference=accent_preference,
         )
         win._last_applied_system_accent = system_accent_hex(app)
+        win._last_high_contrast_active = is_high_contrast_active(app)
+        if win._last_high_contrast_active:
+            win._refresh_action_icons()
         win._apply_window_backdrop(effective)
     except OSError as exc:
         print(f"警告：无法加载 GUI 样式表：{exc}")

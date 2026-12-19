@@ -45,6 +45,19 @@ class ToggleSwitchAndSettingsCardTests(unittest.TestCase):
         switch.close()
         switch.deleteLater()
 
+    def test_silent_reload_updates_thumb_without_emitting_toggled(self) -> None:
+        from PySide6.QtCore import QSignalBlocker
+
+        switch = ToggleSwitch()
+        changes = []
+        switch.toggled.connect(changes.append)
+        with QSignalBlocker(switch):
+            for checked in (True, False):
+                switch.setChecked(checked)
+                self.assertEqual(switch.thumbPosition, float(checked))
+        self.assertEqual(changes, [])
+        switch.deleteLater()
+
     def test_toggle_switch_shows_state_label_when_text_is_empty(self) -> None:
         switch = ToggleSwitch()
         self.assertTrue(switch.show_state_label())

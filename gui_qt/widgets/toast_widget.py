@@ -281,6 +281,9 @@ class ToastNotification(QWidget):
             return
         for remaining in list(stack):
             try:
+                # An in-flight entrance would otherwise restore the old stack position.
+                if remaining._slide_anim is not None:
+                    remaining._slide_anim.stop()
                 remaining.move(remaining._position_at_bottom_center())
             except RuntimeError:
                 continue

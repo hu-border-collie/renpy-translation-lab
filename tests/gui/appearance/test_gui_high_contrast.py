@@ -69,6 +69,37 @@ class HighContrastThemeTests(unittest.TestCase):
         dwm_mock.assert_not_called()
         widget.deleteLater()
 
+    def test_close_button_keeps_a_native_icon_without_color_stylesheet(self) -> None:
+        from gui_qt.widgets.info_bar import InfoBar
+
+        apply_theme(self._app, _RESOURCES_DIR, "light", high_contrast=True)
+        bar = InfoBar("test", closable=True)
+        bar.ensurePolished()
+        self.assertFalse(bar.close_button.icon().isNull())
+        bar.deleteLater()
+
+    def test_high_contrast_resets_explicit_scheme_and_removes_active_mica(self) -> None:
+        from PySide6.QtCore import Qt
+        from gui_qt.appearance.backdrop import DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE
+
+        with mock.patch("gui_qt.appearance.theme._set_app_color_scheme") as scheme:
+            apply_theme(self._app, _RESOURCES_DIR, "dark", high_contrast=True)
+        scheme.assert_called_once_with(self._app, Qt.ColorScheme.Unknown)
+        widget = QWidget()
+        widget.setProperty("micaActive", True)
+        with (
+            mock.patch("gui_qt.appearance.backdrop._dwm_set_int_attribute") as dwm,
+            mock.patch("gui_qt.appearance.backdrop._dwm_extend_frame") as frame,
+        ):
+            active = apply_window_backdrop(
+                widget, "mica", effective_theme="light", supported=True, build_number=22621
+            )
+        self.assertFalse(active)
+        self.assertFalse(widget.property("micaActive"))
+        dwm.assert_any_call(int(widget.winId()), DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE)
+        frame.assert_called_once_with(int(widget.winId()), 0)
+        widget.deleteLater()
+
     def test_apply_theme_restores_full_qss_when_high_contrast_off(self) -> None:
         apply_theme(self._app, _RESOURCES_DIR, "light", high_contrast=False)
         self.assertFalse(is_high_contrast_theme_active())
