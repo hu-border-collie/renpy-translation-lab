@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from quality_review import revision_selection
+from gui_qt.widgets.widget_helpers import mark_primary_button
 
 from gui_qt.user_copy import REVISION_PROPOSAL_COPY
 
@@ -121,6 +122,10 @@ class RevisionProposalSelectionDialog(QDialog):
         self._ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._ok_button.setText(REVISION_PROPOSAL_COPY["selection_confirm"])
         self._ok_button.setObjectName("revision_selection_confirm_btn")
+        mark_primary_button(self._ok_button)
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setText("取消")
         buttons.accepted.connect(self._accept_selection)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

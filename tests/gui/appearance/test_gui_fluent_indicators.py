@@ -11,7 +11,7 @@ try:
     from PySide6.QtGui import QColor
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (
-        QApplication, QCheckBox, QPushButton, QStyle, QStyleFactory,
+        QApplication, QCheckBox, QPushButton, QRadioButton, QStyle, QStyleFactory,
         QStyleOptionButton, QStyleOptionComboBox, QVBoxLayout, QWidget,
     )
 
@@ -155,3 +155,43 @@ class FluentIndicatorTests(unittest.TestCase):
             self.assertEqual(len(marks), 7)
             badge.set_status("custom", "Other")
             self.assertEqual(badge.contentsMargins().left(), 0)
+
+    def test_radio_button_indicator_uses_accent_and_survives_theme_change(self):
+        radio = QRadioButton("Option")
+        self.layout.addWidget(radio)
+        for style, theme, tokens in self._themes():
+            with self.subTest(style=style, theme=theme):
+                option = QStyleOptionButton()
+                radio.initStyleOption(option)
+                rect = radio.style().subElementRect(
+                    QStyle.SubElement.SE_RadioButtonIndicator, option, radio,
+                )
+                radio.setChecked(False)
+                self.app.processEvents()
+                unchecked = _colors(radio, rect)
+                radio.setChecked(True)
+                self.app.processEvents()
+                checked = _colors(radio, rect)
+                accent = QColor(tokens["accent_primary"]).name()
+                self.assertIn(accent, checked)
+                self.assertNotIn(accent, unchecked)
+
+    def test_qss_contains_batch1_focus_and_control_rules(self):
+        qss = (_RESOURCES / "app_template.qss").read_text(encoding="utf-8")
+        for snippet in (
+            "QPushButton#header_log_btn:focus",
+            "QPushButton#info_bar_action_btn:focus",
+            "QPushButton#info_bar_close_btn:focus",
+            'QPushButton[primary="true"]',
+            "QMenu {",
+            "QToolTip {",
+            "QRadioButton::indicator:checked",
+            "QTreeWidget,",
+            "QSpinBox::up-arrow,",
+            "QLabel#dialog_heading",
+            "QLabel#mv_setup_error",
+            'QLabel#export_writeback_notice_label[tone="danger"]',
+            "QFrame#revision_proposal_result",
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertIn(snippet, qss)

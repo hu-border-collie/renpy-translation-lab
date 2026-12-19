@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QLayout,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -32,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.appearance.motion import attach_tab_transition
+from gui_qt.widgets.widget_helpers import message_box_warning
 from gui_qt.workbench.engine_snapshot_actions import (
     MAX_REUSE_CANDIDATES,
     collect_engine_snapshot_overview,
@@ -1078,7 +1078,7 @@ class EngineSnapshotDialog(QDialog):
 
     def _show_error(self, result: EngineSnapshotTaskResult) -> None:
         detail = result.error or result.error_code or "unknown error"
-        QMessageBox.warning(self, ENGINE_SNAPSHOT_COPY["error_title"], detail)
+        message_box_warning(self, ENGINE_SNAPSHOT_COPY["error_title"], detail)
 
     @staticmethod
     def _fill_table(table: QTableWidget, rows: list[tuple[Any, ...]]) -> None:
@@ -1089,7 +1089,7 @@ class EngineSnapshotDialog(QDialog):
                 table.setItem(row_index, column_index, QTableWidgetItem(str(value)))
         table.resizeColumnsToContents()
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt spelling
+    def _has_pending_worker(self) -> bool:
         worker = self._worker
         running = worker is not None and worker.isRunning()
         finished_result_pending = bool(
@@ -1098,7 +1098,18 @@ class EngineSnapshotDialog(QDialog):
             and callable(getattr(worker, "isFinished", None))
             and worker.isFinished()
         )
-        if running or finished_result_pending:
+        return running or finished_result_pending
+
+    def reject(self) -> None:
+        if self._has_pending_worker():
+            self.reuse_status_label.setText(
+                ENGINE_SNAPSHOT_COPY["reuse_wait_to_close"]
+            )
+            return
+        super().reject()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt spelling
+        if self._has_pending_worker():
             self.reuse_status_label.setText(
                 ENGINE_SNAPSHOT_COPY["reuse_wait_to_close"]
             )

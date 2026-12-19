@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRect
 from PySide6.QtGui import QHideEvent, QPainter, QColor, QPen, QBrush, QFont, QShowEvent
 from PySide6.QtWidgets import QWidget
 
+from gui_qt.appearance.motion import system_animations_enabled
 from gui_qt.appearance.theme import current_effective_theme, current_theme_tokens
 from gui_qt.appearance.theme_helpers import THEME_DARK
 
@@ -72,7 +73,11 @@ class WizardTimeline(QWidget):
         self.update()
 
     def _should_animate(self) -> bool:
-        return self.isVisible() and self.status in {"running", "waiting"}
+        return (
+            self.isVisible()
+            and self.status in {"running", "waiting"}
+            and system_animations_enabled()
+        )
 
     def _sync_animation_timer(self) -> None:
         """Keep the pulse timer running only while the timeline is visible and active."""
@@ -234,7 +239,11 @@ class WizardTimeline(QWidget):
             # Draw glowing pulse rings for active cloud polling / running steps.
             if state in {"running", "waiting"}:
                 glow_color = color_active_glow if state == "running" else color_waiting_glow
-                pulse_val = abs(math.sin(self._anim_tick_count * 0.15))
+                pulse_val = (
+                    abs(math.sin(self._anim_tick_count * 0.15))
+                    if self._anim_timer.isActive()
+                    else 0.0
+                )
                 glow_radius = radius + 1 + int(5 * pulse_val)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QBrush(glow_color))

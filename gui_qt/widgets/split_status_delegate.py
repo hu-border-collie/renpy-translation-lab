@@ -104,6 +104,8 @@ class SplitStatusActionDelegate(QStyledItemDelegate):
         btn_option.rect = button_rect
         btn_option.text = SPLIT_ACTION_BUTTON_LABEL
         btn_option.state = QStyle.StateFlag.State_Enabled
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            btn_option.state |= QStyle.StateFlag.State_HasFocus
         if self._pressed_index == index:
             btn_option.state |= QStyle.StateFlag.State_Sunken
         elif self._hover_index == index:

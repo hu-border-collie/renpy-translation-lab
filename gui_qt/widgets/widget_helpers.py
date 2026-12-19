@@ -8,6 +8,8 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
+    QDialogButtonBox,
+    QInputDialog,
     QMessageBox,
     QTabWidget,
 )
@@ -39,6 +41,85 @@ def set_disclosure_state(button: QAbstractButton, expanded: bool) -> None:
         button.update()
 
 
+def mark_primary_button(button: QAbstractButton | None) -> None:
+    """Mark a button as the Fluent primary action via QSS ``[primary="true"]``."""
+    if button is None:
+        return
+    if button.property("primary") is not True:
+        button.setProperty("primary", True)
+        style = button.style()
+        if style is not None:
+            style.unpolish(button)
+            style.polish(button)
+        button.update()
+
+
+def _style_input_dialog(dialog: QInputDialog, title: str, label: str) -> None:
+    dialog.setWindowTitle(title)
+    dialog.setLabelText(label)
+    dialog.setOkButtonText("确定")
+    dialog.setCancelButtonText("取消")
+    button_box = dialog.findChild(QDialogButtonBox)
+    if button_box is not None:
+        mark_primary_button(button_box.button(QDialogButtonBox.StandardButton.Ok))
+
+
+def input_dialog_item(
+    parent: "QWidget | None",
+    title: str,
+    label: str,
+    items: list[str] | tuple[str, ...],
+    current: int = 0,
+    editable: bool = False,
+) -> tuple[str, bool]:
+    """Show a single-choice input dialog with Chinese buttons."""
+    dialog = QInputDialog(parent)
+    dialog.setInputMode(QInputDialog.InputMode.TextInput)
+    dialog.setComboBoxItems(list(items))
+    dialog.setComboBoxEditable(bool(editable))
+    if items:
+        clamped = max(0, min(int(current), len(items) - 1))
+        dialog.setTextValue(str(items[clamped]))
+    _style_input_dialog(dialog, title, label)
+    accepted = dialog.exec() == QInputDialog.DialogCode.Accepted
+    return dialog.textValue(), accepted
+
+
+def input_dialog_text(
+    parent: "QWidget | None",
+    title: str,
+    label: str,
+    text: str = "",
+) -> tuple[str, bool]:
+    """Show a text input dialog with Chinese buttons."""
+    dialog = QInputDialog(parent)
+    dialog.setInputMode(QInputDialog.InputMode.TextInput)
+    dialog.setTextValue(str(text))
+    _style_input_dialog(dialog, title, label)
+    accepted = dialog.exec() == QInputDialog.DialogCode.Accepted
+    return dialog.textValue(), accepted
+
+
+def input_dialog_int(
+    parent: "QWidget | None",
+    title: str,
+    label: str,
+    value: int = 0,
+    min_value: int = -2147483647,
+    max_value: int = 2147483647,
+    step: int = 1,
+) -> tuple[int, bool]:
+    """Show an integer input dialog with Chinese buttons."""
+    dialog = QInputDialog(parent)
+    dialog.setInputMode(QInputDialog.InputMode.IntInput)
+    dialog.setIntRange(int(min_value), int(max_value))
+    dialog.setIntStep(int(step))
+    dialog.setIntValue(int(value))
+    _style_input_dialog(dialog, title, label)
+    accepted = dialog.exec() == QInputDialog.DialogCode.Accepted
+    return dialog.intValue(), accepted
+
+
 def _build_ok_box(
     parent: "QWidget | None",
     title: str,
@@ -52,7 +133,9 @@ def _build_ok_box(
     box.setTextFormat(Qt.TextFormat.PlainText)
     box.setText(text)
     ok_btn = box.addButton("确定", QMessageBox.ButtonRole.AcceptRole)
+    mark_primary_button(ok_btn)
     box.setDefaultButton(ok_btn)
+    box.setEscapeButton(ok_btn)
     return box
 
 
@@ -101,7 +184,9 @@ def build_question_box(
     elif default == "cancel" and cancel_btn is not None:
         box.setDefaultButton(cancel_btn)
     else:
+        mark_primary_button(yes_btn)
         box.setDefaultButton(yes_btn)
+    box.setEscapeButton(cancel_btn if cancel_btn is not None else no_btn)
     return box
 
 

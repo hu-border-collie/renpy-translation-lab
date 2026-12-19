@@ -434,7 +434,7 @@ class GuiEngineSnapshotDialogTests(unittest.TestCase):
                 self.assertIn("已忽略", self.dialog.reuse_status_label.text())
 
     def test_error_result_shows_message_box(self) -> None:
-        with mock.patch.object(QMessageBox, "warning") as warning:
+        with mock.patch("gui_qt.dialogs.engine_snapshot_dialog.message_box_warning") as warning:
             self.dialog._on_diff_loaded(
                 EngineSnapshotTaskResult(
                     ok=False,
@@ -444,6 +444,23 @@ class GuiEngineSnapshotDialogTests(unittest.TestCase):
             )
         warning.assert_called_once()
         self.assertIn("bad snapshot", warning.call_args.args[2])
+
+    def test_reject_ignores_close_while_worker_running(self) -> None:
+        class _RunningWorker:
+            def isRunning(self) -> bool:
+                return True
+
+            def isFinished(self) -> bool:
+                return False
+
+        self.dialog._worker = _RunningWorker()
+        self.dialog.show()
+        self.dialog.reject()
+        self.assertTrue(self.dialog.isVisible())
+        self.assertTrue(self.dialog.reuse_status_label.text())
+        self.dialog._worker = None
+        self.dialog.reject()
+        self.assertFalse(self.dialog.isVisible())
 
     def test_context_library_page_has_engine_actions(self) -> None:
         page = ContextLibraryPage()

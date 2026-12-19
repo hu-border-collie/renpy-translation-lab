@@ -170,9 +170,10 @@ if QGraphicsEffect is not None:
     def _resolve_backdrop_color(target: QWidget) -> QColor:
         """Resolve an opaque surface backdrop from theme tokens or widget palette."""
         try:
-            from .theme import qcolor_from_token
+            from .theme import current_theme_tokens, qcolor_from_token
 
-            color = qcolor_from_token("bg_surface")
+            tokens = current_theme_tokens(target)
+            color = qcolor_from_token(tokens.get("bg_surface", ""))
             if color.isValid():
                 return color
         except Exception:

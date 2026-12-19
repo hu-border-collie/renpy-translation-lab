@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.settings.litellm_settings import validate_custom_provider_form
 from gui_qt.user_copy import CUSTOM_LITELLM_PROVIDER_COPY
+from gui_qt.widgets.widget_helpers import mark_primary_button
 
 
 class CustomLiteLLMProviderDialog(QDialog):
@@ -101,6 +102,13 @@ class CustomLiteLLMProviderDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
         )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("确定")
+            mark_primary_button(ok_btn)
+        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setText("取消")
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         self._buttons = buttons

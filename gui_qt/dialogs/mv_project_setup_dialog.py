@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from engine_adapters.project_config import resolve_project_configuration
 from engine_adapters.project_setup import build_mv_setup_config, mv_project_setup_status
 from gui_qt.user_copy import MV_PROJECT_COPY
+from gui_qt.widgets.widget_helpers import mark_primary_button
 
 
 class MvProjectSetupDialog(QDialog):
@@ -76,9 +77,9 @@ class MvProjectSetupDialog(QDialog):
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
-        self.buttons.button(QDialogButtonBox.StandardButton.Save).setText(
-            MV_PROJECT_COPY["setup_save"]
-        )
+        save_btn = self.buttons.button(QDialogButtonBox.StandardButton.Save)
+        save_btn.setText(MV_PROJECT_COPY["setup_save"])
+        mark_primary_button(save_btn)
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         self.buttons.accepted.connect(self._on_save)
         self.buttons.rejected.connect(self.reject)

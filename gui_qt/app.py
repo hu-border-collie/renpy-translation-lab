@@ -59,7 +59,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTextEdit,
     QFileDialog,
-    QInputDialog,
     QMessageBox,
     QGroupBox,
     QLineEdit,
@@ -457,6 +456,9 @@ from gui_qt.workflows.translation_workflow import (
     build_export_writeback_cli_args,
 )
 from gui_qt.widgets.widget_helpers import (
+    input_dialog_int,
+    input_dialog_item,
+    input_dialog_text,
     message_box_information,
     message_box_question,
     message_box_warning,
@@ -5339,7 +5341,7 @@ class MainWindow(QMainWindow):
             chosen = candidates[0]
         else:
             labels = [canonical_abs_path(path) for path in candidates]
-            chosen_label, ok = QInputDialog.getItem(
+            chosen_label, ok = input_dialog_item(
                 self,
                 "选择 Ren'Py SDK",
                 f"找到 {len(labels)} 个候选（已按版本优先排序）：",
@@ -13130,7 +13132,7 @@ class MainWindow(QMainWindow):
         choices.update({f"{row['label']} · {row['model']} [{row['id']}]": row['id'] for row in entries})
         preferred = self._selected_translation_profile_id()
         current = next((index for index, profile in enumerate(choices.values()) if profile == preferred), 0)
-        label, chosen = QInputDialog.getItem(self, copy['profile_title'], copy['profile_label'],
+        label, chosen = input_dialog_item(self, copy['profile_title'], copy['profile_label'],
                                             list(choices), current, editable=False)
         return choices[label] if chosen else None
 
@@ -13164,7 +13166,7 @@ class MainWindow(QMainWindow):
             return
         copy = SUGARCUBE_BATCH_COPY
         choices = {label: (command, flags) for label, command, flags in copy["actions"]}
-        label, chosen = QInputDialog.getItem(self, copy["title"], copy["action"], list(choices), editable=False)
+        label, chosen = input_dialog_item(self, copy["title"], copy["action"], list(choices), editable=False)
         if not chosen:
             return
         command, flags = choices[label]
@@ -13173,7 +13175,7 @@ class MainWindow(QMainWindow):
             self._sugarcube_batch_manifest = ""
         self._sugarcube_batch_identity = identity
         if command == "sugarcube-batch-build":
-            target, accepted = QInputDialog.getText(self, copy["title"], copy["create_directory"])
+            target, accepted = input_dialog_text(self, copy["title"], copy["create_directory"])
             if not accepted or not target.strip():
                 return
             profile = self._select_sugarcube_batch_profile()
@@ -13196,7 +13198,7 @@ class MainWindow(QMainWindow):
             args = [command, str(path), *flags]
         part = 0
         if command in {"submit", "recover-submit", "download"} or (command == "status" and not flags):
-            part, chosen = QInputDialog.getInt(self, copy["title"], copy["part"], 1, 1, 2147483647)
+            part, chosen = input_dialog_int(self, copy["title"], copy["part"], 1, 1, 2147483647)
             if not chosen:
                 return
             args.extend(["--part", str(part)])

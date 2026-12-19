@@ -1,7 +1,7 @@
 """Small dialog for viewing and editing local API keys."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.settings.api_key_helpers import commit_pending_key, mask_api_key
-from gui_qt.widgets.widget_helpers import message_box_information
+from gui_qt.widgets.widget_helpers import mark_primary_button, message_box_information
 
 
 _DEFAULT_INTRO = (
@@ -110,12 +110,13 @@ class ApiKeyDialog(QDialog):
         input_row.addWidget(self.toggle_visible_btn)
 
         self.add_btn = QPushButton("添加 Key")
-        self.add_btn.setObjectName("api_btn")
+        self.add_btn.setObjectName("secondary_btn")
+        self.add_btn.setAutoDefault(False)
         self.add_btn.clicked.connect(self._on_add_key)
         input_row.addWidget(self.add_btn)
         layout.addLayout(input_row)
 
-        self.new_key_edit.returnPressed.connect(self._on_add_key)
+        self.new_key_edit.installEventFilter(self)
 
         self.env_label = QLabel()
         self.env_label.setWordWrap(True)
@@ -135,9 +136,13 @@ class ApiKeyDialog(QDialog):
         save_btn = button_box.button(QDialogButtonBox.StandardButton.Save)
         if save_btn is not None:
             save_btn.setText("保存")
+            mark_primary_button(save_btn)
+            save_btn.setDefault(False)
+            save_btn.setAutoDefault(False)
         cancel_btn = button_box.button(QDialogButtonBox.StandardButton.Cancel)
         if cancel_btn is not None:
             cancel_btn.setText("取消")
+            cancel_btn.setAutoDefault(False)
         button_box.accepted.connect(self._on_accept)
         button_box.rejected.connect(self.reject)
         layout.addWidget(button_box)
@@ -151,6 +156,18 @@ class ApiKeyDialog(QDialog):
         if not self._keys:
             return 0
         return max(0, min(int(self._active_index), len(self._keys) - 1))
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if (
+            watched is self.new_key_edit
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            # Consume Return/Enter so pressing Enter adds the key without
+            # letting QDialogButtonBox trigger Save and close the dialog.
+            self._on_add_key()
+            return True
+        return super().eventFilter(watched, event)
 
     def _on_accept(self) -> None:
         pending = self.new_key_edit.text().strip()

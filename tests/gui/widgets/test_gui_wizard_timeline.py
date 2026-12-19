@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 try:
     from PySide6.QtWidgets import QApplication
@@ -52,30 +53,59 @@ class WizardTimelineAnimationTests(unittest.TestCase):
         timeline = WizardTimeline()
         timeline.set_steps([("build", "准备"), ("submit", "提交")])
         timeline.show()
-        timeline.set_current_step("submit", "waiting")
+        with mock.patch(
+            "gui_qt.widgets.wizard_timeline.system_animations_enabled",
+            return_value=True,
+        ):
+            timeline.set_current_step("submit", "waiting")
         self.assertTrue(timeline._anim_timer.isActive())
+        timeline.hide()
 
     def test_running_status_starts_pulse_timer(self):
         timeline = WizardTimeline()
         timeline.set_steps([("build", "准备"), ("submit", "提交")])
         timeline.show()
-        timeline.set_current_step("submit", "running")
+        with mock.patch(
+            "gui_qt.widgets.wizard_timeline.system_animations_enabled",
+            return_value=True,
+        ):
+            timeline.set_current_step("submit", "running")
         self.assertTrue(timeline._anim_timer.isActive())
+        timeline.hide()
 
     def test_stale_status_does_not_start_pulse_timer(self):
         timeline = WizardTimeline()
         timeline.set_steps([("build", "准备"), ("submit", "提交")])
         timeline.show()
-        timeline.set_current_step("submit", "stale")
+        with mock.patch(
+            "gui_qt.widgets.wizard_timeline.system_animations_enabled",
+            return_value=True,
+        ):
+            timeline.set_current_step("submit", "stale")
         self.assertFalse(timeline._anim_timer.isActive())
 
     def test_hide_stops_pulse_timer(self):
         timeline = WizardTimeline()
         timeline.set_steps([("build", "准备"), ("submit", "提交")])
         timeline.show()
-        timeline.set_current_step("submit", "running")
+        with mock.patch(
+            "gui_qt.widgets.wizard_timeline.system_animations_enabled",
+            return_value=True,
+        ):
+            timeline.set_current_step("submit", "running")
         self.assertTrue(timeline._anim_timer.isActive())
         timeline.hide()
+        self.assertFalse(timeline._anim_timer.isActive())
+
+    def test_reduced_motion_disables_pulse_timer(self):
+        timeline = WizardTimeline()
+        timeline.set_steps([("build", "准备"), ("submit", "提交")])
+        timeline.show()
+        with mock.patch(
+            "gui_qt.widgets.wizard_timeline.system_animations_enabled",
+            return_value=False,
+        ):
+            timeline.set_current_step("submit", "running")
         self.assertFalse(timeline._anim_timer.isActive())
 
 

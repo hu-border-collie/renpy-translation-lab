@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -30,6 +29,11 @@ from quality_review.quality_report_export import (
 )
 
 from gui_qt.appearance.theme import current_theme_tokens
+from gui_qt.widgets.widget_helpers import (
+    message_box_information,
+    message_box_question,
+    message_box_warning,
+)
 from gui_qt.reports.quality_findings_report import (
     QualityFindingsReport,
     _format_item_line,
@@ -79,7 +83,7 @@ class QualityFindingsDialog(QDialog):
         layout.setSpacing(10)
 
         heading = QLabel(report.heading)
-        heading.setObjectName("writeback_status_label")
+        heading.setObjectName("dialog_heading")
         layout.addWidget(heading)
 
         message = QLabel(report.message)
@@ -191,7 +195,7 @@ class QualityFindingsDialog(QDialog):
 
     def _export_html_report(self) -> None:
         if not self._manifest_path:
-            QMessageBox.warning(self, "无法导出", "当前任务没有可用的 manifest 路径。")
+            message_box_warning(self, "无法导出", "当前任务没有可用的 manifest 路径。")
             return
         base_dir = (
             str(Path(self._report.report_path).parent)
@@ -219,9 +223,9 @@ class QualityFindingsDialog(QDialog):
                 ),
             )
         except (OSError, QualityReportExportError) as exc:
-            QMessageBox.warning(self, "导出失败", str(exc))
+            message_box_warning(self, "导出失败", str(exc))
             return
-        QMessageBox.information(
+        message_box_information(
             self,
             QUALITY_REPORT_EXPORT_TITLE,
             f"{QUALITY_REPORT_EXPORT_SUCCESS}\n{result['output_path']}",
@@ -306,7 +310,7 @@ class QualityFindingsDialog(QDialog):
 
         target_ids = self._warning_target_ids(target_items)
         if not target_ids:
-            QMessageBox.information(
+            message_box_information(
                 self,
                 "无需确认",
                 "当前范围内没有可确认的未确认 warning 报警。\n"
@@ -325,7 +329,7 @@ class QualityFindingsDialog(QDialog):
             if filter_active
             else ""
         )
-        answer = QMessageBox.question(
+        answer = message_box_question(
             self,
             "确认质量报警",
             f"将确认 {len(target_ids)} 条未确认 warning 报警。\n"
@@ -333,14 +337,15 @@ class QualityFindingsDialog(QDialog):
             "确认后这些报警仍会保留在质量检查报告中；"
             "译文变化或重新检查后，不再匹配的确认会自动失效。\n\n"
             "确认不会解除 blocker 或结构检查的写回阻断。是否继续？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            yes_text="继续确认",
+            no_text="取消",
+            default="no",
         )
-        if answer != QMessageBox.StandardButton.Yes:
+        if answer != "yes":
             return
 
         if not self._manifest_path:
-            QMessageBox.warning(
+            message_box_warning(
                 self,
                 "无法确认",
                 "当前任务没有可用的 manifest 路径。",
@@ -353,7 +358,7 @@ class QualityFindingsDialog(QDialog):
                 unack=False,
             )
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "确认失败", str(exc))
+            message_box_warning(self, "确认失败", str(exc))
             return
 
         self._acknowledged_ids = {
