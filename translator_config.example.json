@@ -14,6 +14,8 @@
     "localize_builtin_ui": false,
     "request_grouping": "file_order",
     "candidate_ids": [],
+    "codex_index_passages": [],
+    "codex_entry_passages": [],
     "max_total_attempts_per_run": 100,
     "max_elapsed_seconds": 3600,
     "max_in_flight": 1,

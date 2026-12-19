@@ -238,6 +238,7 @@ class MainWindowTaskStateTests(unittest.TestCase):
         kw_page.set_engine_chrome.assert_called_once_with(
             start_label="提取关键词",
             mode_selector_visible=True,
+            codex_export_visible=False,
         )
         kw_page.set_stop_label.assert_called_once_with("停止")
         self.assertTrue(kw_page.set_controls.call_args.kwargs["start_enabled"])

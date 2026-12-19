@@ -23890,6 +23890,12 @@ def build_arg_parser():
     add_machine_output_argument(sugarcube_keywords)
     sugarcube_keywords.add_argument('--candidates-jsonl', default='', metavar='PATH',
         help='New candidate file. Defaults to a timestamped file in the project translation_context directory.')
+    sugarcube_keywords.add_argument('--codex-only', action='store_true',
+        help='Export structured pending candidates only from the project codex/dictionary scope.')
+    sugarcube_keywords.add_argument('--codex-index', action='append', default=[], metavar='ID_OR_NAME',
+        help='Select a SugarCube codex/dictionary index passage by ID or name (repeatable; implies --codex-only).')
+    sugarcube_keywords.add_argument('--codex-entry', action='append', default=[], metavar='ID_OR_NAME',
+        help='Select a SugarCube codex/dictionary entry passage by ID or name (repeatable; implies --codex-only).')
 
     for command, help_text in (
         ('sugarcube-macro-draft', 'Draft a SugarCube macro setting from approved passages and the glossary offline.'),
@@ -24523,7 +24529,7 @@ def _run_sugarcube_batch_package(args):
 
 def _run_sugarcube_keywords(args, config_file):
     from engine_adapters.project_config import project_engine, read_project_configuration
-    from execution.sugarcube_keywords import screen_candidates
+    from execution.sugarcube_keywords import extract_codex_candidates, screen_candidates
     from execution.sugarcube_product import build_snapshot
 
     config = read_project_configuration(config_file)
@@ -24533,9 +24539,49 @@ def _run_sugarcube_keywords(args, config_file):
     snapshot = build_snapshot(config, config_file, language=language, require_review=False)
     if snapshot.review_error:
         raise ValueError(f'SugarCube term screening requires a current coverage review. {snapshot.review_error}')
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    cli_indexes = tuple(getattr(args, 'codex_index', ()) or ())
+    cli_entries = tuple(getattr(args, 'codex_entry', ()) or ())
+    codex_mode = bool(getattr(args, 'codex_only', False) or cli_indexes or cli_entries)
+    if codex_mode:
+        if cli_indexes or cli_entries:
+            index_passages, entry_passages = cli_indexes, cli_entries
+        else:
+            index_passages = snapshot.settings.codex_index_passages
+            entry_passages = snapshot.settings.codex_entry_passages
+        codex = extract_codex_candidates(
+            snapshot, index_passages=index_passages, entry_passages=entry_passages,
+        )
+        candidates = list(codex.candidates)
+        default = snapshot.settings.root / 'translation_context' / f'codex_keyword_candidates_{timestamp}.jsonl'
+        path = Path(args.candidates_jsonl).expanduser().resolve() if args.candidates_jsonl else default
+        if path.suffix.casefold() != '.jsonl' or path.exists():
+            raise ValueError('Choose a new .jsonl file for the SugarCube candidates.')
+        with atomic_io.exclusive_file_lock(path.with_suffix('.jsonl.lock'), timeout=0.1):
+            if path.exists():
+                raise ValueError('SugarCube candidate output already exists. Choose a new file.')
+            atomic_io.atomic_write_jsonl(path, candidates)
+        result = {
+            'mode': 'codex',
+            'candidates_jsonl': str(path),
+            'candidate_count': len(candidates),
+            'entry_count': len(codex.entry_passages),
+            'index_passages': list(codex.index_passages),
+            'entry_passages': list(codex.entry_passages),
+            'unresolved_target_count': len(codex.unresolved_targets),
+            'unresolved_targets': list(codex.unresolved_targets),
+            'skipped_entries': list(codex.skipped_entries),
+        }
+        if args.output != 'json':
+            print(
+                f"SugarCube codex keyword candidates: {len(candidates)}\n"
+                f"Entries: {len(codex.entry_passages)}\n"
+                f"Unresolved targets: {len(codex.unresolved_targets)}\n"
+                f"Candidates JSONL: {path}"
+            )
+        return result
     occurrences = snapshot.sync.occurrences.values()
     candidates = screen_candidates(occurrences)
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
     default = snapshot.settings.root / 'translation_context' / f'keyword_candidates_{timestamp}.jsonl'
     path = Path(args.candidates_jsonl).expanduser().resolve() if args.candidates_jsonl else default
     if path.suffix.casefold() != '.jsonl' or path.exists():

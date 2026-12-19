@@ -67,6 +67,7 @@ class KeywordMergeDialog(QDialog):
         self._min_confidence = min_confidence
         self._editable_review = editable_review or any('decision' in row for row in candidates)
         self._macro_setting_text = macro_setting_text
+        self._homonym_counts = merge_mod._homonym_entry_counts(self._candidates)
         self._glossary = merge_mod.load_glossary_file(glossary_path) if self._editable_review else {}
         # #539: the coordinator re-checks its project/glossary context right
         # before the write, so a review opened against a previous target can
@@ -202,7 +203,10 @@ class KeywordMergeDialog(QDialog):
                 item = QTableWidgetItem(value)
                 if self._editable_review and column != 2:
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                if column == 6 and isinstance(row.candidate.get('passage_count'), int):
+                if column == 6 and row.candidate.get('candidate_origin') == 'sugarcube_codex':
+                    item.setText(self._codex_evidence_label(row.candidate))
+                    item.setToolTip(self._codex_evidence_tooltip(row.candidate))
+                elif column == 6 and isinstance(row.candidate.get('passage_count'), int):
                     item.setText(KEYWORD_CANDIDATE_COPY['passage_evidence'].format(count=row.candidate['passage_count']))
                     item.setToolTip(str(row.candidate.get('evidence') or ''))
                 if row.warnings:
@@ -267,6 +271,48 @@ class KeywordMergeDialog(QDialog):
             combo.blockSignals(False)
             self._on_decision_changed(row)
 
+    @staticmethod
+    def _codex_evidence_label(candidate: dict) -> str:
+        scope = candidate.get("entry_scope") if isinstance(candidate.get("entry_scope"), dict) else {}
+        passage_name = str(scope.get("passage_name") or "").strip() or "?"
+        role = str(candidate.get("term_role") or "").strip()
+        relations = [
+            str(rel.get("related_term") or "").strip()
+            for rel in candidate.get("alias_relations") or []
+            if isinstance(rel, dict) and str(rel.get("related_term") or "").strip()
+        ]
+        if role == "alias" and relations:
+            return KEYWORD_CANDIDATE_COPY["codex_alias_evidence"].format(
+                passage=passage_name, related=" / ".join(dict.fromkeys(relations)),
+            )
+        if role == "index_label":
+            return KEYWORD_CANDIDATE_COPY["codex_index_evidence"].format(passage=passage_name)
+        return KEYWORD_CANDIDATE_COPY["codex_entry_evidence"].format(passage=passage_name)
+
+    @staticmethod
+    def _codex_evidence_tooltip(candidate: dict) -> str:
+        scope = candidate.get("entry_scope") if isinstance(candidate.get("entry_scope"), dict) else {}
+        entry_id = str(candidate.get("entry_id") or scope.get("entry_id") or "").strip()
+        passage_name = str(scope.get("passage_name") or "").strip()
+        headword = str(scope.get("headword") or "").strip()
+        lines = []
+        if passage_name or entry_id:
+            lines.append(f"条目：{passage_name or '?'} [{entry_id or '?'}]")
+        if headword:
+            lines.append(f"词头：{headword}")
+        for rel in candidate.get("alias_relations") or []:
+            if not isinstance(rel, dict):
+                continue
+            related = str(rel.get("related_term") or "").strip()
+            rel_kind = str(rel.get("relation") or "").strip()
+            rel_ev = str(rel.get("evidence") or "").strip()
+            if related:
+                lines.append(f"关系：{related} ({rel_kind}) {rel_ev}".strip())
+        evidence = str(candidate.get("evidence") or "").strip()
+        if evidence:
+            lines.append(f"证据：{evidence}")
+        return "\n".join(lines)
+
     def _on_decision_changed(self, table_row: int) -> None:
         decision = self.table.cellWidget(table_row, 8).currentData()
         index = self._rows[table_row].index
@@ -274,7 +320,9 @@ class KeywordMergeDialog(QDialog):
         candidate = {**self._candidates[index], 'decision': decision, 'suggested_target': target}
         self._candidates[index] = candidate
         updated = merge_mod.build_candidate_merge_rows(
-            [candidate], self._glossary, min_confidence=self._min_confidence, macro_setting_text=self._macro_setting_text,
+            [candidate], self._glossary, min_confidence=self._min_confidence,
+            macro_setting_text=self._macro_setting_text,
+            homonym_counts=self._homonym_counts,
         )[0]
         self._rows[table_row] = replace(updated, index=index)
         self.table.blockSignals(True)

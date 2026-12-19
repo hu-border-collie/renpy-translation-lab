@@ -1,7 +1,10 @@
 """Project reviewed SugarCube occurrences into the offline term screener."""
 
 from engine_adapters.sugarcube_markup import placeholder_spans
+from execution.sugarcube_codex import CodexExportResult, extract_codex_candidates
 from quality_review.offline_keywords import ScreeningText, screen_terms
+
+__all__ = ["CodexExportResult", "extract_codex_candidates", "screen_candidates"]
 
 
 def _mask_placeholders(text):

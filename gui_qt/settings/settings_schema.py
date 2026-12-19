@@ -228,6 +228,12 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
     SettingField('sugarcube_candidate_ids', ('sugarcube', 'candidate_ids'),
                  SUGARCUBE_PROJECT_COPY['scope_label'], SUGARCUBE_PROJECT_COPY['scope_description'],
                  'list', [], '项目与资源', allow_empty=True),
+    SettingField('sugarcube_codex_index_passages', ('sugarcube', 'codex_index_passages'),
+                 SUGARCUBE_PROJECT_COPY['codex_index_label'], SUGARCUBE_PROJECT_COPY['codex_index_description'],
+                 'list', [], '项目与资源', allow_empty=True),
+    SettingField('sugarcube_codex_entry_passages', ('sugarcube', 'codex_entry_passages'),
+                 SUGARCUBE_PROJECT_COPY['codex_entry_label'], SUGARCUBE_PROJECT_COPY['codex_entry_description'],
+                 'list', [], '项目与资源', allow_empty=True),
     SettingField('sugarcube_max_total_attempts_per_run', ('sugarcube', 'max_total_attempts_per_run'),
                  SUGARCUBE_PROJECT_COPY['attempt_limit_label'], SUGARCUBE_PROJECT_COPY['attempt_limit_description'],
                  'int', DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN, '项目与资源', minimum=1,
@@ -1635,7 +1641,7 @@ def _existing_raw_accepted_by_runtime(
         return isinstance(raw, str)
     if field.key == "sugarcube_localize_builtin_ui":
         return type(raw) is bool
-    if field.key == "sugarcube_candidate_ids":
+    if field.key in {"sugarcube_candidate_ids", "sugarcube_codex_index_passages", "sugarcube_codex_entry_passages"}:
         return isinstance(raw, list) and all(isinstance(item, str) for item in raw)
     if field.key in {
         "sugarcube_max_total_attempts_per_run", "sugarcube_max_elapsed_seconds", "sugarcube_max_in_flight",

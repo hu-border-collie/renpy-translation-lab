@@ -226,10 +226,13 @@ GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式
 
 ```powershell
 python gemini_translate_batch.py sugarcube-keywords --candidates-jsonl <NEW_CANDIDATES.jsonl>
+python gemini_translate_batch.py sugarcube-keywords --codex-only --candidates-jsonl <NEW_CODEX_CANDIDATES.jsonl>
 python gemini_translate_batch.py merge-keywords-to-glossary <CANDIDATES.jsonl>
 ```
 
 交互式审定可填写译名、保留原文、跳过或维持待定。也可在 JSONL 里填写 `decision`（`translate`、`preserve`、`skip`、`pending`），翻译时同时填写 `suggested_target`，然后加 `--dry-run --yes` 查看合并预览。确认后去掉 `--dry-run` 写入并备份现有术语表。空译名维持待定，保留原文须明确选择。预览会用项目的 `sync.macro_setting_file` 提示冲突。
+
+对于图鉴、词典等结构化条目，可在 `translator_config.json` 的 `sugarcube` 对象填写 `codex_index_passages`（索引 passage ID 或名称）和 `codex_entry_passages`（直接选定的条目 passage ID 或名称），再运行 `sugarcube-keywords --codex-only`；也可用可重复的 `--codex-index` / `--codex-entry` 在命令行临时指定范围。结构化导出只读取选定索引及其静态指向的条目和直接选定条目，保留单次出现的词头、独立条目标识（`entry_id`）、源位置、索引标签及释义中明示的别名关系与证据（`alias_relations`）。同名不同义条目按各自 `entry_id` 独立保留，不会自动跨条目合并，也不会向范围外扩散或自动推断隐含关系。无法静态定位的链接和导航标签不会产出候选；所有导出结果默认待定，审定表和合并预览会提示同名多条目冲突，沿用 `--dry-run` 预览与显式确认流程。
 
 可通过 `sync.macro_setting_file` 提供项目级角色口吻、称呼和世界观设定，默认为项目内的 `macro_setting.md`。路径须解析到当前项目内。宏设定和术语共用装填顺序，分别有预算。宏设定使用 `sugarcube.macro_setting_input_budget`，默认每请求 512 个输入估算单位，填 0 可关闭。超出宏预算或装不进剩余窗口时整段跳过，预检报告原因、所需额度、实际占用及两项合计让位。已创建运行使用保存的设定，派生时未解决目标读取当前文件。
 

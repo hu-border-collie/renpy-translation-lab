@@ -209,6 +209,25 @@ class ProjectSettingsPageContractTests(unittest.TestCase):
         self.page.load(read_advanced_settings(config))
         self.assertEqual(self.page.collect()[key], path)
 
+    def test_sugarcube_codex_passages_round_trip(self) -> None:
+        from gui_qt.settings.settings_schema import apply_advanced_settings, read_advanced_settings
+
+        index_key = 'sugarcube_codex_index_passages'
+        entry_key = 'sugarcube_codex_entry_passages'
+        config = {'engine': 'sugarcube'}
+        self.page.load(read_advanced_settings(config))
+        self.assertEqual(self.page.collect()[index_key], '')
+        self.assertEqual(self.page.collect()[entry_key], '')
+        self.page.field_widgets[index_key].setPlainText('Codex_Index\nGlossary_Index')
+        self.page.field_widgets[entry_key].setPlainText('Codex_Trials')
+        self.assertEqual(self.page.validate(), [])
+        apply_advanced_settings(config, dict(self.page.collect()))
+        self.assertEqual(config['sugarcube']['codex_index_passages'], ['Codex_Index', 'Glossary_Index'])
+        self.assertEqual(config['sugarcube']['codex_entry_passages'], ['Codex_Trials'])
+        self.page.load(read_advanced_settings(config))
+        self.assertEqual(self.page.collect()[index_key], 'Codex_Index\nGlossary_Index')
+        self.assertEqual(self.page.collect()[entry_key], 'Codex_Trials')
+
     def test_explicit_null_engine_preserves_none_and_blocks_until_selected(self) -> None:
         self.page.load({"engine": None})
         self.assertIsNone(self.page.collect()["engine"])

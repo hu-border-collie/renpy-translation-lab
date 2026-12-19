@@ -954,6 +954,135 @@ class GuiKeywordCandidateEntryTests(unittest.TestCase):
             str(extracted),
         )
 
+    def test_sugarcube_codex_button_dispatches_and_loads_result(self) -> None:
+        self.window._sync_keywords_page_controls(running=False)
+        self.assertTrue(self.page.codex_export_btn.isHidden())
+        codex_path = self.game_root / "codex_candidates.jsonl"
+        _write_jsonl(
+            codex_path,
+            [
+                {
+                    "source": "信标",
+                    "suggested_target": "",
+                    "decision": "pending",
+                    "category": "other",
+                    "confidence": 0.0,
+                    "occurrences": 1,
+                    "passage_count": 1,
+                    "evidence": "Codex_Beacon_Place · 位于外港礁石上的信号塔。",
+                    "candidate_origin": "sugarcube_codex",
+                    "term_role": "headword",
+                    "entry_id": "sugarcube:codex:passage:6",
+                    "entry_scope": {"entry_id": "sugarcube:codex:passage:6", "passage_id": "6", "passage_name": "Codex_Beacon_Place", "headword": "信标"},
+                    "alias_relations": [],
+                },
+                {
+                    "source": "信标",
+                    "suggested_target": "",
+                    "decision": "pending",
+                    "category": "other",
+                    "confidence": 0.0,
+                    "occurrences": 1,
+                    "passage_count": 1,
+                    "evidence": "Codex_Beacon_Gear · 可随身携带的便携光学器材。",
+                    "candidate_origin": "sugarcube_codex",
+                    "term_role": "headword",
+                    "entry_id": "sugarcube:codex:passage:7",
+                    "entry_scope": {"entry_id": "sugarcube:codex:passage:7", "passage_id": "7", "passage_name": "Codex_Beacon_Gear", "headword": "信标"},
+                    "alias_relations": [],
+                },
+            ],
+        )
+        with (
+            mock.patch.object(self.window, "_active_project_engine", return_value="sugarcube"),
+            mock.patch.object(self.window, "_start_cli_command", return_value=True) as start,
+            mock.patch("gui_qt.app.message_box_information") as info,
+        ):
+            self.window._sync_keywords_page_controls(running=False)
+            self.assertFalse(self.page.codex_export_btn.isHidden())
+            self.assertTrue(self.page.codex_export_btn.isEnabled())
+            self.page.codex_export_btn.click()
+            self.assertEqual(start.call_args.args[0], "sugarcube_keywords")
+            self.assertEqual(
+                start.call_args.args[2],
+                ["sugarcube-keywords", "--codex-only", "--output", "json", "--non-interactive"],
+            )
+            self.window._active_command = "sugarcube_keywords"
+            self.window._on_cli_stdout_line_ready(json.dumps(cli_contract.success_envelope(
+                "sugarcube-keywords",
+                status="screened",
+                result={"mode": "codex", "candidate_count": 2, "candidates_jsonl": str(codex_path)},
+            )))
+            self.window._finish_sugarcube_keyword_screen()
+            self.assertEqual(self.window._keyword_candidate_selection.candidates_path, str(codex_path))
+            self.assertTrue(self.page.merge_btn.isEnabled())
+            self.assertIn("2 条待审候选", info.call_args.args[2])
+
+    def test_keyword_merge_dialog_shows_codex_entries_homonym_warning_and_dry_run(self) -> None:
+        from quality_review import keyword_glossary_merge as merge_mod
+
+        candidates = [
+            {
+                "source": "信标",
+                "suggested_target": "",
+                "decision": "pending",
+                "category": "other",
+                "confidence": 0.0,
+                "occurrences": 1,
+                "passage_count": 1,
+                "evidence": "Codex_Beacon_Place · 信号塔",
+                "candidate_origin": "sugarcube_codex",
+                "term_role": "headword",
+                "entry_id": "sugarcube:codex:passage:6",
+                "entry_scope": {"entry_id": "sugarcube:codex:passage:6", "passage_id": "6", "passage_name": "Codex_Beacon_Place", "headword": "信标"},
+                "alias_relations": [],
+            },
+            {
+                "source": "信标",
+                "suggested_target": "",
+                "decision": "pending",
+                "category": "other",
+                "confidence": 0.0,
+                "occurrences": 1,
+                "passage_count": 1,
+                "evidence": "Codex_Beacon_Gear · 便携光学器材",
+                "candidate_origin": "sugarcube_codex",
+                "term_role": "headword",
+                "entry_id": "sugarcube:codex:passage:7",
+                "entry_scope": {"entry_id": "sugarcube:codex:passage:7", "passage_id": "7", "passage_name": "Codex_Beacon_Gear", "headword": "信标"},
+                "alias_relations": [{"related_term": "便携信标", "relation": "equivalent_alias", "evidence": "又称便携信标"}],
+            },
+        ]
+        codex_path = self.game_root / "codex_dialog.jsonl"
+        _write_jsonl(codex_path, candidates)
+        glossary_before = self.glossary_path.read_bytes()
+        rows = merge_mod.build_candidate_merge_rows(
+            candidates, merge_mod.load_glossary_file(str(self.glossary_path)),
+        )
+        dialog = KeywordMergeDialog(
+            None,
+            rows=rows,
+            candidates_path=str(codex_path),
+            glossary_path=str(self.glossary_path),
+            candidates=candidates,
+            editable_review=True,
+        )
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.table.rowCount(), 2)
+        self.assertIn("Codex_Beacon_Place", dialog.table.item(0, 6).text())
+        self.assertIn("Codex_Beacon_Gear", dialog.table.item(1, 6).text())
+        self.assertIn("便携信标", dialog.table.item(1, 6).toolTip())
+        self.assertIn("同名多条目", dialog.table.item(0, 7).text())
+        self.assertIn("同名多条目", dialog.table.item(1, 7).text())
+
+        # Editing one row's target preserves the homonym warning computed across all rows.
+        dialog.table.item(0, 2).setText("航道信标塔")
+        self.assertIn("同名多条目", dialog.table.item(0, 7).text())
+        dialog._on_preview()
+        self.assertIsNotNone(dialog.result)
+        self.assertTrue(dialog.result.dry_run)
+        self.assertEqual(self.glossary_path.read_bytes(), glossary_before)
+
 
 if __name__ == "__main__":
     unittest.main()

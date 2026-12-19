@@ -84,6 +84,14 @@ class KeywordsPage(QFrame):
         self.start_btn.clicked.connect(self._trigger_start)
         self.actions.add_action(self.start_btn, min_width=108)
 
+        self.codex_export_btn = QPushButton(KEYWORD_CANDIDATE_COPY["sugarcube_codex_start"])
+        self.codex_export_btn.setObjectName("keywords_codex_export_btn")
+        self.codex_export_btn.setToolTip(KEYWORD_CANDIDATE_COPY["sugarcube_codex_tooltip"])
+        self.codex_export_btn.setVisible(False)
+        self.codex_export_btn.setEnabled(False)
+        self.codex_export_btn.clicked.connect(self._trigger_codex_export)
+        self.actions.add_action(self.codex_export_btn, min_width=136)
+
         self.resume_btn = QPushButton("继续提取")
         self.resume_btn.setObjectName("keywords_resume_btn")
         self.resume_btn.setEnabled(False)
@@ -223,6 +231,7 @@ class KeywordsPage(QFrame):
         self.stop_btn.setEnabled(running)
         if running:
             self.start_btn.setEnabled(False)
+            self.codex_export_btn.setEnabled(False)
             self.resume_btn.setEnabled(False)
             self.open_candidates_btn.setEnabled(False)
             self.merge_btn.setEnabled(False)
@@ -231,9 +240,16 @@ class KeywordsPage(QFrame):
         """Update the label of the page-local stop button."""
         self.stop_btn.setText(text)
 
-    def set_engine_chrome(self, *, start_label: str, mode_selector_visible: bool) -> None:
-        """Update start label and batch/sync mode-selector visibility."""
+    def set_engine_chrome(
+        self,
+        *,
+        start_label: str,
+        mode_selector_visible: bool,
+        codex_export_visible: bool = False,
+    ) -> None:
+        """Update start label, batch/sync mode-selector, and codex export visibility."""
         self.start_btn.setText(start_label)
+        self.codex_export_btn.setVisible(codex_export_visible)
         self.mode_label.setVisible(mode_selector_visible)
         self.mode_combo.setVisible(mode_selector_visible)
 
@@ -259,8 +275,10 @@ class KeywordsPage(QFrame):
         merge_message: str,
         open_enabled: bool = True,
         open_message: str = "",
+        codex_export_enabled: bool = False,
     ) -> None:
         self.start_btn.setEnabled(start_enabled and not self._running)
+        self.codex_export_btn.setEnabled(codex_export_enabled and not self._running)
         self.resume_btn.setVisible(resume_visible)
         self.resume_btn.setText(resume_label)
         self.resume_btn.setEnabled(resume_enabled and not self._running)
@@ -307,6 +325,14 @@ class KeywordsPage(QFrame):
     def _trigger_start(self) -> None:
         if not self._running and self._actions.start is not None:
             self._actions.start()
+
+    def _trigger_codex_export(self) -> None:
+        if (
+            not self._running
+            and self.codex_export_btn.isEnabled()
+            and self._actions.action is not None
+        ):
+            self._actions.action("sugarcube_codex_keywords")
 
     def _trigger_resume(self) -> None:
         if not self._running and self._actions.resume is not None:
