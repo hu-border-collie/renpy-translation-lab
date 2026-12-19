@@ -12,6 +12,7 @@ from gui_qt.dialogs.project_analysis_review_dialog import UnifiedDiffHighlighter
 from gui_qt.user_copy import SUGARCUBE_MACRO_COPY as COPY
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     make_dialog_footer_divider,
     mark_primary_button,
@@ -45,8 +46,16 @@ class SugarCubeMacroOptionsDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        self.draft.setAccessibleName(COPY['draft_path'])
+        for number, field in enumerate(self.passage_fields, 1):
+            field.setAccessibleName(COPY['passage'].format(number=number))
         layout.addRow(make_dialog_footer_divider())
         layout.addRow(buttons)
+        configure_dialog_accessibility(
+            self,
+            default_button=ok_btn,
+            initial_focus=self.draft,
+        )
 
     def selections(self):
         return self.draft.text().strip(), tuple(line for field in self.passage_fields if (line := field.text().strip()))
@@ -79,6 +88,9 @@ class SugarCubeMacroDialog(QDialog):
         self._diff_highlighter = UnifiedDiffHighlighter(self.diff.document(), theme_widget=self)
         self.tabs.addTab(self.diff, COPY['diff'])
         self.tabs.setCurrentWidget(self.diff)
+        self.tabs.setAccessibleName("宏设置编辑与差异预览标签页")
+        self.editor.setAccessibleName(COPY['editor'])
+        self.diff.setAccessibleName(COPY['diff'])
         self._tab_transition = attach_tab_transition(self.tabs, host=self)
         layout.addWidget(self.tabs, 1)
 
@@ -95,6 +107,11 @@ class SugarCubeMacroDialog(QDialog):
         close_btn.clicked.connect(self.reject)
         actions.addWidget(close_btn)
         add_dialog_footer(layout, actions)
+        configure_dialog_accessibility(
+            self,
+            default_button=self.publish_btn,
+            initial_focus=self.editor,
+        )
         self.editor.textChanged.connect(self._refresh)
         self._refresh()
 

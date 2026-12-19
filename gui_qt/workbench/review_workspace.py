@@ -85,20 +85,26 @@ class ReviewWorkspaceWidget(QWidget):
         self.file_filter = QLineEdit()
         self.file_filter.setObjectName("review_file_filter")
         self.file_filter.setPlaceholderText(COPY["file_filter"])
+        self.file_filter.setAccessibleName(COPY["file_filter"])
         self.lifecycle_filter = QComboBox()
         self.lifecycle_filter.setObjectName("review_lifecycle_filter")
+        self.lifecycle_filter.setAccessibleName("审校状态筛选")
         for label, value in COPY["lifecycles"]:
             self.lifecycle_filter.addItem(label, value)
         self.findings_filter = QComboBox()
+        self.findings_filter.setAccessibleName("问题筛选")
         for label, value in COPY["finding_options"]:
             self.findings_filter.addItem(label, value)
         self.severity_filter = QComboBox()
+        self.severity_filter.setAccessibleName("严重度筛选")
         for label, value in COPY["severities"]:
             self.severity_filter.addItem(label, value)
         self.speaker_filter = QLineEdit()
         self.speaker_filter.setPlaceholderText(COPY["speaker_filter"])
+        self.speaker_filter.setAccessibleName(COPY["speaker_filter"])
         self.query_filter = QLineEdit()
         self.query_filter.setPlaceholderText(COPY["query_filter"])
+        self.query_filter.setAccessibleName(COPY["query_filter"])
         for index, widget in enumerate((self.file_filter, self.lifecycle_filter, self.findings_filter,
                                         self.severity_filter, self.speaker_filter, self.query_filter)):
             filters.addWidget(widget, index // 3, index % 3)
@@ -110,6 +116,7 @@ class ReviewWorkspaceWidget(QWidget):
 
         self.table = QTableWidget(0, 5)
         self.table.setObjectName("review_entries_table")
+        self.table.setAccessibleName("审校条目表")
         self.table.setHorizontalHeaderLabels(COPY["columns"])
         self.table.setMinimumHeight(168)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -131,6 +138,7 @@ class ReviewWorkspaceWidget(QWidget):
 
         self.details = QTextEdit()
         self.details.setObjectName("review_entry_details")
+        self.details.setAccessibleName("审校条目详情")
         self.details.setReadOnly(True)
         self.details.setMinimumHeight(100)
         layout.addWidget(self.details)
@@ -138,17 +146,26 @@ class ReviewWorkspaceWidget(QWidget):
         form.setSpacing(8)
         self.proposed = QTextEdit()
         self.proposed.setObjectName("review_proposed_translation")
+        self.proposed.setAccessibleName(COPY["proposed"])
         self.proposed.setMinimumHeight(72)
         self.reason = QLineEdit()
         self.reason.setObjectName("review_reason")
+        self.reason.setAccessibleName(COPY["reason"])
         self.reviewer = QLineEdit()
         self.reviewer.setObjectName("review_reviewer")
+        self.reviewer.setAccessibleName(COPY["reviewer"])
         self.note = QLineEdit()
         self.note.setObjectName("review_note")
-        form.addRow(COPY["proposed"], self.proposed)
-        form.addRow(COPY["reason"], self.reason)
-        form.addRow(COPY["reviewer"], self.reviewer)
-        form.addRow(COPY["note"], self.note)
+        self.note.setAccessibleName(COPY["note"])
+        for row_label_text, field_widget in (
+            (COPY["proposed"], self.proposed),
+            (COPY["reason"], self.reason),
+            (COPY["reviewer"], self.reviewer),
+            (COPY["note"], self.note),
+        ):
+            row_label = QLabel(row_label_text)
+            row_label.setBuddy(field_widget)
+            form.addRow(row_label, field_widget)
         layout.addLayout(form)
         self.proposed.textChanged.connect(self._draft_changed)
         self.reason.textChanged.connect(self._draft_changed)

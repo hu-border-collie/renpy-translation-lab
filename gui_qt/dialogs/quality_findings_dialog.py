@@ -31,6 +31,8 @@ from quality_review.quality_report_export import (
 from gui_qt.appearance.theme import current_theme_tokens
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    bind_label_buddy,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     message_box_information,
     message_box_question,
@@ -99,8 +101,10 @@ class QualityFindingsDialog(QDialog):
             layout.addWidget(facts)
 
         filters = QHBoxLayout()
-        filters.addWidget(QLabel("规则："))
+        rule_label = QLabel("规则：")
+        filters.addWidget(rule_label)
         self.rule_filter = QComboBox()
+        bind_label_buddy(rule_label, self.rule_filter, accessible_name="报警规则筛选")
         self.rule_filter.addItem("全部规则", "")
         reason_codes = sorted({item.reason_code for item in self._items})
         for reason_code in reason_codes:
@@ -110,24 +114,30 @@ class QualityFindingsDialog(QDialog):
             )
         filters.addWidget(self.rule_filter, 1)
 
-        filters.addWidget(QLabel("文件："))
+        file_label = QLabel("文件：")
+        filters.addWidget(file_label)
         self.file_filter = QLineEdit()
+        bind_label_buddy(file_label, self.file_filter, accessible_name="文件名筛选")
         self.file_filter.setPlaceholderText("输入文件名片段")
         self.file_filter.setClearButtonEnabled(True)
         filters.addWidget(self.file_filter, 1)
         layout.addLayout(filters)
 
         filters2 = QHBoxLayout()
-        filters2.addWidget(QLabel("最低严重程度："))
+        severity_label_widget = QLabel("最低严重程度：")
+        filters2.addWidget(severity_label_widget)
         self.severity_filter = QComboBox()
+        bind_label_buddy(severity_label_widget, self.severity_filter, accessible_name="最低严重程度筛选")
         self.severity_filter.addItem("全部", "")
         for severity in ("info", "low", "medium", "high"):
             self.severity_filter.addItem(severity_label(severity), severity)
         filters2.addWidget(self.severity_filter)
 
-        filters2.addWidget(QLabel("确认状态："))
+        state_label = QLabel("确认状态：")
+        filters2.addWidget(state_label)
         self.state_filter = QComboBox()
         self.state_filter.setObjectName("quality_state_filter")
+        bind_label_buddy(state_label, self.state_filter, accessible_name="确认状态筛选")
         self.state_filter.addItem("全部状态", "")
         self.state_filter.addItem("未确认", "unacknowledged")
         self.state_filter.addItem("已确认", "acknowledged")
@@ -140,6 +150,7 @@ class QualityFindingsDialog(QDialog):
 
         self.list_widget = QListWidget()
         self.list_widget.setObjectName("quality_findings_list")
+        self.list_widget.setAccessibleName("质量报警列表")
         self.list_widget.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
@@ -182,6 +193,7 @@ class QualityFindingsDialog(QDialog):
         if close_btn is not None:
             close_btn.setText("关闭")
         add_dialog_footer(layout, buttons)
+        configure_dialog_accessibility(self, default_button=close_btn, initial_focus=self.list_widget)
 
         self.ack_selected_btn.clicked.connect(
             lambda: self._apply_acknowledgement(selected_only=True)

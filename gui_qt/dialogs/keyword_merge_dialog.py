@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from quality_review import keyword_glossary_merge as merge_mod
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    bind_label_buddy,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     mark_primary_button,
 )
@@ -123,6 +125,7 @@ class KeywordMergeDialog(QDialog):
             headers.append(KEYWORD_CANDIDATE_COPY['decision_title'])
         self.table = QTableWidget(0, len(headers))
         self.table.setObjectName("keyword_merge_table")
+        self.table.setAccessibleName("术语候选合并表")
         self.table.setHorizontalHeaderLabels(headers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
@@ -139,8 +142,10 @@ class KeywordMergeDialog(QDialog):
         self._populate_table()
         layout.addWidget(self.table, 1)
 
-        layout.addWidget(QLabel("预览摘要："))
+        preview_label = QLabel("预览摘要：")
+        layout.addWidget(preview_label)
         self.preview_view = QPlainTextEdit()
+        bind_label_buddy(preview_label, self.preview_view, accessible_name="合并预览摘要")
         self.preview_view.setReadOnly(True)
         self.preview_view.setMaximumHeight(120)
         layout.addWidget(self.preview_view)
@@ -157,6 +162,11 @@ class KeywordMergeDialog(QDialog):
         if cancel_btn is not None:
             cancel_btn.clicked.connect(self.reject)
         add_dialog_footer(layout, buttons)
+        configure_dialog_accessibility(
+            self,
+            default_button=write_btn,
+            initial_focus=self.table,
+        )
 
         self.table.itemChanged.connect(self._on_item_changed)
         self._refresh_preview()

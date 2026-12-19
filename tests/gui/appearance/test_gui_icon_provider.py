@@ -148,6 +148,23 @@ class GuiIconProviderTests(unittest.TestCase):
             _opaque_colors(light_nav, QIcon.Mode.Disabled, size=20),
         )
 
+    def test_dynamic_dpr_rendering_matches_requested_scale(self) -> None:
+        for dpr in (1.0, 1.5, 2.0, 3.0):
+            with self.subTest(dpr=dpr):
+                icon = fluent_icon(
+                    self._resources,
+                    "settings",
+                    dark=False,
+                    role="nav",
+                    size=20,
+                    dpr=dpr,
+                )
+                expected_px = round(20 * dpr)
+                pixmap = icon.pixmap(QSize(20, 20), dpr, QIcon.Mode.Normal)
+                self.assertEqual(pixmap.width(), expected_px)
+                self.assertEqual(pixmap.height(), expected_px)
+                self.assertAlmostEqual(pixmap.devicePixelRatio(), dpr, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,6 +27,7 @@ from typing import Any
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
+    QRect,
     QSize,
     Qt,
     QTemporaryDir,
@@ -360,13 +361,18 @@ from .project_state import ProjectState
 from gui_qt.appearance.theme import (
     apply_theme,
     is_applying_theme,
+    is_high_contrast_active,
     is_syncing_color_scheme,
     qcolor_from_token,
     system_accent_hex,
     system_prefers_dark,
 )
 from gui_qt.appearance.app_identity import application_icon, set_windows_app_id
-from gui_qt.appearance.icon_provider import fluent_icon, set_fluent_button_icon
+from gui_qt.appearance.icon_provider import (
+    effective_device_pixel_ratio,
+    fluent_icon,
+    set_fluent_button_icon,
+)
 from gui_qt.appearance.theme_helpers import (
     ACCENT_SYSTEM,
     DEFAULT_ACCENT_PREFERENCE,
@@ -556,6 +562,7 @@ from gui_qt.widgets.widget_helpers import (
 from gui_qt.widgets.wizard_timeline import WizardTimeline
 from gui_qt.widgets.log_highlighter import LogHighlighter
 from gui_qt.appearance.status_icons import StatusBadge
+from gui_qt.widgets.breadcrumb_bar import BreadcrumbBar
 from gui_qt.widgets.info_bar import InfoBar
 from gui_qt.widgets.shell_nav_delegate import ShellNavItemDelegate
 from gui_qt.widgets.toast_widget import ToastNotification, ToastStyle
@@ -1177,6 +1184,24 @@ class MainWindow(QMainWindow):
             watched.click()
             return True
         if (
+            event.type() == QEvent.Type.KeyPress
+            and watched in (
+                getattr(self, "shell_nav", None),
+                getattr(self, "shell_nav_footer", None),
+            )
+            and watched is not None
+        ):
+            key = event.key()
+            if key in {Qt.Key.Key_Up, Qt.Key.Key_Down}:
+                self._move_shell_nav(forward=key == Qt.Key.Key_Down)
+                return True
+            if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space}:
+                item = watched.currentItem()
+                route = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+                if route:
+                    self._activate_shell_route(str(route))
+                    return True
+        if (
             getattr(self, "work_mode_hint_label", None) is watched
             and event.type() == QEvent.Type.Resize
         ):
@@ -1219,6 +1244,11 @@ class MainWindow(QMainWindow):
         the user is editing (#299).
         """
         super().showEvent(event)
+        if not getattr(self, "_screen_changed_connected", False):
+            handle = self.windowHandle()
+            if handle is not None:
+                handle.screenChanged.connect(self._on_screen_or_dpr_changed)
+                self._screen_changed_connected = True
         if not getattr(self, "_initial_focus_set", False):
             self._initial_focus_set = True
             self.setFocus()
@@ -1266,8 +1296,11 @@ class MainWindow(QMainWindow):
         )
         delta = 1 if forward else -1
         target_index = (current_index + delta) % len(entries)
-        nav, row, _route = entries[target_index]
+        nav, row, route = entries[target_index]
+        move_focus = self.shell_nav.hasFocus() or self.shell_nav_footer.hasFocus()
         nav.setCurrentRow(row)
+        if move_focus and self._current_shell_route() == route:
+            nav.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _ensure_focused_widget_visible(self, _old, new) -> None:
         """Scroll the enclosing scroll area so the focused control stays visible.
@@ -1460,11 +1493,8 @@ class MainWindow(QMainWindow):
 
         self.shell_nav = QListWidget()
         self.shell_nav.setObjectName("shell_nav")
-        # The sidebar is a mouse/shortcut navigation rail (Ctrl+1..7) and page
-        # switching with Up/Down is handled at the window level when no control
-        # consumed the key; keeping the list itself out of the Tab chain avoids
-        # unexpected arrow-key behavior while exploring page content (#299).
-        self.shell_nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.shell_nav.setAccessibleName("主导航栏")
+        self.shell_nav.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.shell_nav.setFrameShape(QFrame.Shape.NoFrame)
         self.shell_nav.setSpacing(1)
         self.shell_nav.setIconSize(QSize(20, 20))
@@ -1477,7 +1507,9 @@ class MainWindow(QMainWindow):
         self.shell_nav.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
-        self.shell_nav.currentRowChanged.connect(self._on_shell_nav_row_changed)
+        # Tab focus can move the current index without selecting a route.
+        self.shell_nav.itemSelectionChanged.connect(self._on_shell_nav_selection_changed)
+        self.shell_nav.installEventFilter(self)
         layout.addWidget(self.shell_nav, 1)
 
         self._sidebar_footer_divider = QFrame()
@@ -1488,7 +1520,8 @@ class MainWindow(QMainWindow):
 
         self.shell_nav_footer = QListWidget()
         self.shell_nav_footer.setObjectName("shell_nav_footer")
-        self.shell_nav_footer.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.shell_nav_footer.setAccessibleName("系统导航栏")
+        self.shell_nav_footer.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.shell_nav_footer.setFrameShape(QFrame.Shape.NoFrame)
         self.shell_nav_footer.setSpacing(1)
         self.shell_nav_footer.setIconSize(QSize(20, 20))
@@ -1502,9 +1535,8 @@ class MainWindow(QMainWindow):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self.shell_nav_footer.setFixedHeight(44)
-        self.shell_nav_footer.currentRowChanged.connect(
-            self._on_shell_nav_footer_row_changed
-        )
+        self.shell_nav_footer.itemSelectionChanged.connect(self._on_shell_nav_selection_changed)
+        self.shell_nav_footer.installEventFilter(self)
         layout.addWidget(self.shell_nav_footer, 0)
 
         self._set_sidebar_compact(
@@ -1756,8 +1788,10 @@ class MainWindow(QMainWindow):
         copy = QVBoxLayout()
         copy.setContentsMargins(0, 0, 0, 0)
         copy.setSpacing(4)
-        self.shell_breadcrumb_label = QLabel("工作流 / 批量翻译")
-        self.shell_breadcrumb_label.setObjectName("shell_breadcrumb_label")
+        self.shell_breadcrumb_bar = BreadcrumbBar()
+        self.shell_breadcrumb_bar.set_items([("工作流", None), ("批量翻译", None)])
+        self.shell_breadcrumb_bar.item_clicked.connect(self._on_breadcrumb_clicked)
+        self.shell_breadcrumb_label = self.shell_breadcrumb_bar.current_label
         self.shell_page_title = QLabel("批量翻译")
         self.shell_page_title.setObjectName("shell_page_title")
         self.shell_page_subtitle = QLabel(
@@ -1765,7 +1799,7 @@ class MainWindow(QMainWindow):
         )
         self.shell_page_subtitle.setObjectName("shell_page_subtitle")
         self.shell_page_subtitle.setWordWrap(True)
-        copy.addWidget(self.shell_breadcrumb_label)
+        copy.addWidget(self.shell_breadcrumb_bar)
         copy.addWidget(self.shell_page_title)
         copy.addWidget(self.shell_page_subtitle)
         layout.addLayout(copy, 1)
@@ -1898,21 +1932,15 @@ class MainWindow(QMainWindow):
         )
         self._set_shell_nav_task_lock(False)
 
-    def _on_shell_nav_row_changed(self, row: int) -> None:
-        if row < 0 or self._shell_nav_dispatching:
+    def _on_shell_nav_selection_changed(self) -> None:
+        nav = self.sender()
+        if self._shell_nav_dispatching or not isinstance(nav, QListWidget):
             return
-        item = self.shell_nav.item(row)
-        route = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if route:
-            self._activate_shell_route(str(route))
-
-    def _on_shell_nav_footer_row_changed(self, row: int) -> None:
-        if row < 0 or self._shell_nav_dispatching:
-            return
-        item = self.shell_nav_footer.item(row)
-        route = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        if route:
-            self._activate_shell_route(str(route))
+        selected = nav.selectedItems()
+        if selected:
+            route = selected[0].data(Qt.ItemDataRole.UserRole)
+            if route:
+                self._activate_shell_route(str(route))
 
     def _set_shell_special_route(self, route: str | None) -> None:
         """Isolate a special status-page tab from the active task session."""
@@ -2028,6 +2056,11 @@ class MainWindow(QMainWindow):
             return
         footer = getattr(self, "shell_nav_footer", None)
         route = self._current_shell_route()
+        # Selection signals fire after the list has already moved its current row.
+        prev_row = self._shell_nav_rows.get(getattr(self, "_indicator_route", None), -1)
+        self._indicator_route = route
+        prev_item = nav.item(prev_row) if prev_row >= 0 else None
+        prev_rect = nav.visualItemRect(prev_item) if prev_item is not None else QRect()
         self._shell_nav_dispatching = True
         blocked = nav.blockSignals(True)
         footer_blocked = footer.blockSignals(True) if footer is not None else False
@@ -2050,6 +2083,12 @@ class MainWindow(QMainWindow):
             if footer is not None:
                 footer.blockSignals(footer_blocked)
             self._shell_nav_dispatching = False
+        new_row = nav.currentRow()
+        delegate = getattr(self, "_shell_nav_delegate", None)
+        if delegate is not None and prev_row >= 0 and new_row >= 0 and prev_row != new_row:
+            new_item = nav.item(new_row)
+            new_rect = nav.visualItemRect(new_item) if new_item is not None else QRect()
+            delegate.animate_indicator(prev_rect, new_rect, nav.viewport())
         self._update_shell_header(route)
         self.header_log_btn.setChecked(route == _SHELL_ROUTE_DIAGNOSTICS)
         self._sync_workbench_status_surface(route)
@@ -2060,45 +2099,59 @@ class MainWindow(QMainWindow):
         if previous_route is not None and previous_route != route:
             self._animate_shell_route_entrance(previous_route, route)
 
+    def _on_breadcrumb_clicked(self, target: str) -> None:
+        """Navigate when a clickable parent breadcrumb segment is pressed."""
+        if target == _SHELL_ROUTE_SETTINGS and self._current_shell_route() == _SHELL_ROUTE_SETTINGS:
+            nav = getattr(self, "settings_nav", None)
+            if nav is not None and nav.count() > 0:
+                for row in range(nav.count()):
+                    item = nav.item(row)
+                    if item is not None and not item.isHidden():
+                        nav.setCurrentRow(row)
+                        return
+            return
+        self._activate_shell_route(target)
+
     def _update_shell_header(self, route: str) -> None:
+        keywords_route = f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.KEYWORDS.value}"
         descriptions = {
             _SHELL_ROUTE_PROJECT_PREPARE: (
-                "工作流 / 项目与环境",
+                [("工作流", None), ("项目与环境", None)],
                 "项目与环境",
                 "选择项目、检查环境并准备翻译所需材料。",
             ),
             f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.TRANSLATION.value}": (
-                "工作流 / 翻译",
+                [("工作流", _SHELL_ROUTE_PROJECT_PREPARE), ("翻译", None)],
                 "翻译",
                 "先选择主模型与执行方式，再运行；检查通过后安全写回。",
             ),
-            f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.KEYWORDS.value}": (
-                "翻译资产 / 关键词与术语",
+            keywords_route: (
+                [("翻译资产", None), ("关键词与术语", None)],
                 "关键词 / 术语",
                 "提取术语与剧情候选，人工审核后合并到项目术语表。",
             ),
             f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.REVISION.value}": (
-                "翻译资产 / 订正",
+                [("翻译资产", keywords_route), ("订正", None)],
                 "订正",
                 "生成、检查并安全写回译文订正结果。",
             ),
             f"{_SHELL_WORKBENCH_PREFIX}{WorkbenchNavItem.CONTEXT.value}": (
-                "翻译资产 / 上下文库",
+                [("翻译资产", keywords_route), ("上下文库", None)],
                 "上下文库",
                 "管理记忆库、原文索引与项目分析，为翻译任务提供上下文。",
             ),
             _SHELL_ROUTE_SETTINGS: (
-                "系统 / 设置",
+                [("系统", None), ("设置", None)],
                 "设置",
                 "管理项目列表、当前项目参数、模型、上下文、外观与高级参数。",
             ),
             _SHELL_ROUTE_DIAGNOSTICS: (
-                "系统 / 运行日志",
+                [("系统", None), ("运行日志", None)],
                 "诊断与运行日志",
                 "查看任务上下文、命令参考、任务记录和原始输出。",
             ),
         }
-        breadcrumb, title, subtitle = descriptions.get(
+        items, title, subtitle = descriptions.get(
             route,
             descriptions[
                 f"{_SHELL_WORKBENCH_PREFIX}"
@@ -2108,8 +2161,8 @@ class MainWindow(QMainWindow):
         if route == _SHELL_ROUTE_SETTINGS and hasattr(self, "settings_nav"):
             current = self.settings_nav.currentItem()
             if current is not None:
-                breadcrumb = f"系统 / 设置 / {current.text()}"
-        self.shell_breadcrumb_label.setText(breadcrumb)
+                items = [("系统", None), ("设置", _SHELL_ROUTE_SETTINGS), (current.text(), None)]
+        self.shell_breadcrumb_bar.set_items(items)
         self.shell_page_title.setText(title)
         self.shell_page_subtitle.setText(subtitle)
         self._refresh_shell_status()
@@ -6275,10 +6328,18 @@ class MainWindow(QMainWindow):
             == THEME_DARK
         )
 
+    def _on_screen_or_dpr_changed(self, _screen: object = None) -> None:
+        """Re-render SVG icons when the window moves to a screen with a different DPR."""
+        dpr = effective_device_pixel_ratio(self)
+        if dpr != getattr(self, "_last_device_pixel_ratio", None):
+            self._refresh_action_icons()
+
     def _refresh_action_icons(self) -> None:
         """Apply the Fluent UI action and navigation icon sets for the active theme."""
         dark = self._effective_theme_is_dark()
         resources_dir = self._resources_dir
+        dpr = effective_device_pixel_ratio(self)
+        self._last_device_pixel_ratio = dpr
 
         specs: list[tuple[object, str, str]] = [
             (getattr(self, "header_log_btn", None), "file-text", "default"),
@@ -6318,6 +6379,7 @@ class MainWindow(QMainWindow):
                     name,
                     dark=dark,
                     role=role,
+                    dpr=dpr,
                 )
 
         for page_attr in (
@@ -6342,6 +6404,7 @@ class MainWindow(QMainWindow):
                         dark=dark,
                         role="nav",
                         size=20,
+                        dpr=dpr,
                     )
                 )
         for nav_attr in ("shell_nav", "shell_nav_footer"):
@@ -6358,6 +6421,7 @@ class MainWindow(QMainWindow):
                 dark=dark,
                 role="default",
                 size=20,
+                dpr=dpr,
             )
 
     def _refresh_split_status_table_after_theme_change(self) -> None:
@@ -17416,6 +17480,7 @@ class MainWindow(QMainWindow):
                 accent_preference=accent_pref,
             )
             self._last_applied_system_accent = system_accent_hex(qt_app)
+            self._last_high_contrast_active = is_high_contrast_active(qt_app)
             self._apply_window_backdrop(effective)
             self._refresh_action_icons()
             if hasattr(self, "_log_highlighter"):
@@ -17503,16 +17568,31 @@ class MainWindow(QMainWindow):
             return
         self._apply_theme()
 
+    def event(self, event: QEvent) -> bool:  # noqa: N802 — Qt override
+        dpr_event_types = {
+            t
+            for name in ("ScreenChangeInternal", "DevicePixelRatioChange")
+            if (t := getattr(QEvent.Type, name, None)) is not None
+        }
+        handled = super().event(event)
+        if event.type() in dpr_event_types:
+            self._on_screen_or_dpr_changed()
+        return handled
+
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 — Qt override
         super().changeEvent(event)
         if event.type() != QEvent.Type.ApplicationPaletteChange:
             return
         if is_applying_theme() or is_syncing_color_scheme():
             return
-        if getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE) != ACCENT_SYSTEM:
-            return
         qt_app = getattr(self, "_qt_app", None)
         if qt_app is None:
+            return
+        hc_now = is_high_contrast_active(qt_app)
+        if hc_now or hc_now != getattr(self, "_last_high_contrast_active", None):
+            self._apply_theme()
+            return
+        if getattr(self, "_accent_preference", DEFAULT_ACCENT_PREFERENCE) != ACCENT_SYSTEM:
             return
         if system_accent_hex(qt_app) != getattr(self, "_last_applied_system_accent", None):
             self._apply_theme()
@@ -18170,6 +18250,9 @@ def run_app(argv: list[str] | None = None) -> int:
             accent_preference=accent_preference,
         )
         win._last_applied_system_accent = system_accent_hex(app)
+        win._last_high_contrast_active = is_high_contrast_active(app)
+        if win._last_high_contrast_active:
+            win._refresh_action_icons()
         win._apply_window_backdrop(effective)
     except OSError as exc:
         print(f"警告：无法加载 GUI 样式表：{exc}")

@@ -14,7 +14,12 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.reports.apply_failure_report import ApplyFailureReportView
-from gui_qt.widgets.widget_helpers import add_dialog_footer, configure_dialog_layout
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    bind_label_buddy,
+    configure_dialog_accessibility,
+    configure_dialog_layout,
+)
 
 
 class ApplyFailureDialog(QDialog):
@@ -47,10 +52,12 @@ class ApplyFailureDialog(QDialog):
             facts.setObjectName("writeback_facts_label")
             layout.addWidget(facts)
 
-        layout.addWidget(QLabel("诊断详情："))
+        detail_label = QLabel("诊断详情：")
+        layout.addWidget(detail_label)
 
         self.detail_view = QPlainTextEdit()
         self.detail_view.setObjectName("apply_failure_detail_view")
+        bind_label_buddy(detail_label, self.detail_view, accessible_name="诊断详情")
         self.detail_view.setReadOnly(True)
         self.detail_view.setPlainText("\n".join(report.detail_lines))
         self.detail_view.setMinimumHeight(280)
@@ -77,6 +84,7 @@ class ApplyFailureDialog(QDialog):
         if close_btn is not None:
             close_btn.setText("关闭")
         add_dialog_footer(layout, buttons)
+        configure_dialog_accessibility(self, default_button=close_btn, initial_focus=close_btn)
 
     def _copy_report_path(self) -> None:
         self._copy_text(self._report.report_path)

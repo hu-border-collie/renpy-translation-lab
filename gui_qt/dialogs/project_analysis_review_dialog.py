@@ -40,7 +40,11 @@ from quality_review.project_analysis import (
     resolve_project_analysis_store,
 )
 from gui_qt.appearance.motion import attach_tab_transition
-from gui_qt.widgets.widget_helpers import add_dialog_footer, configure_dialog_layout
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_accessibility,
+    configure_dialog_layout,
+)
 from gui_qt.appearance.theme import current_theme_tokens
 from gui_qt.widgets.widget_helpers import message_box_information, message_box_question, message_box_warning
 from gui_qt.user_copy import (
@@ -213,6 +217,7 @@ class ProjectAnalysisReviewDialog(QDialog):
         close_btn.clicked.connect(self.reject)
         footer.addWidget(close_btn)
         add_dialog_footer(root, footer)
+        configure_dialog_accessibility(self, default_button=close_btn, initial_focus=self.tabs)
 
     def _readonly(self, text: str) -> QPlainTextEdit:
         view = QPlainTextEdit()
@@ -252,11 +257,13 @@ class ProjectAnalysisReviewDialog(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.search = QLineEdit()
+        self.search.setAccessibleName("搜索证据与定位")
         self.search.setPlaceholderText("搜索编号、摘要、来源文件或证据编号…")
         self.search.textChanged.connect(self._filter_records)
         layout.addWidget(self.search)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.record_list = QListWidget()
+        self.record_list.setAccessibleName("证据记录列表")
         self.record_list.setMinimumWidth(300)
         self.record_list.currentItemChanged.connect(self._show_record)
         splitter.addWidget(self.record_list)

@@ -196,6 +196,28 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window.shell_nav.currentRow(), -1)
         self.assertEqual(self.window.shell_nav_footer.currentRow(), -1)
 
+    def test_tab_focus_does_not_navigate_and_arrows_transfer_focus(self) -> None:
+        from PySide6.QtTest import QTest
+
+        self.window.show()
+        self._app.processEvents()
+        nav = self.window.shell_nav
+        footer = self.window.shell_nav_footer
+        route = self.window._current_shell_route()
+        footer.setFocus(Qt.FocusReason.TabFocusReason)
+        self.assertEqual(self.window._current_shell_route(), route)
+        QTest.keyClick(footer, Qt.Key.Key_Return)
+        self.assertEqual(self.window._current_shell_route(), "settings")
+        nav.setFocus(Qt.FocusReason.BacktabFocusReason)
+        self.assertEqual(self.window._current_shell_route(), "settings")
+        footer.setFocus()
+        QTest.keyClick(footer, Qt.Key.Key_Up)
+        self.assertTrue(nav.hasFocus())
+        self.assertEqual(self.window._current_shell_route(), self._all_routes()[-2])
+        QTest.keyClick(nav, Qt.Key.Key_Down)
+        self.assertTrue(footer.hasFocus())
+        self.assertEqual(self.window._current_shell_route(), "settings")
+
     def test_status_bar_only_shows_while_a_message_is_active(self) -> None:
         bar = self.window.statusBar()
         bar.showMessage("下载中…")

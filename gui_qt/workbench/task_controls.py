@@ -46,6 +46,7 @@ class TaskControlSection(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("task_control_section")
+        self.setAccessibleName(title)
         self.setProperty("taskRole", role)
         self.setProperty("sectionLevel", "secondary" if secondary else "primary")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
@@ -90,6 +91,7 @@ class TaskStatusSection(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("task_status_section")
+        self.setAccessibleName(title)
         self.setProperty("taskRole", "status")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
@@ -225,6 +227,7 @@ class TaskStatusActionRow(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("task_status_action_row")
+        self.setAccessibleName(title)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
         layout = QGridLayout(self)
@@ -312,6 +315,9 @@ class TaskPageLayout:
         combo.setMinimumWidth(160)
         combo.setMaximumWidth(240)
         combo.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        label.setBuddy(combo)
+        if not combo.accessibleName():
+            combo.setAccessibleName(label_text.replace("：", "").replace(":", "").strip())
         row_layout.addWidget(combo)
         row_layout.addStretch(1)
         self.root.addWidget(row)

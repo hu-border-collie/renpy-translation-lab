@@ -8,11 +8,14 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
+    QDialog,
     QDialogButtonBox,
     QFrame,
     QInputDialog,
+    QLabel,
     QLayout,
     QMessageBox,
+    QPushButton,
     QTabWidget,
     QVBoxLayout,
 )
@@ -89,6 +92,39 @@ def add_dialog_footer(
     else:
         layout.addWidget(footer)
     return divider
+
+
+def bind_label_buddy(
+    label: QLabel,
+    target: "QWidget",
+    *,
+    accessible_name: str | None = None,
+) -> QLabel:
+    """Bind a label buddy for keyboard mnemonics and set accessibleName if empty."""
+    label.setBuddy(target)
+    if not target.accessibleName():
+        name = (accessible_name or label.text()).replace("：", "").replace(":", "").strip()
+        if name:
+            target.setAccessibleName(name)
+    return label
+
+
+def configure_dialog_accessibility(
+    dialog: QDialog,
+    *,
+    default_button: QPushButton | None = None,
+    initial_focus: "QWidget | None" = None,
+    accessible_name: str | None = None,
+) -> None:
+    """Apply consistent dialog accessible name, default button, and initial focus."""
+    if not dialog.accessibleName():
+        name = (accessible_name or dialog.windowTitle()).strip()
+        if name:
+            dialog.setAccessibleName(name)
+    if default_button is not None:
+        default_button.setDefault(True)
+    if initial_focus is not None:
+        initial_focus.setFocus()
 
 
 def _style_input_dialog(dialog: QInputDialog, title: str, label: str) -> None:

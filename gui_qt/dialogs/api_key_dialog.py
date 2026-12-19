@@ -72,6 +72,7 @@ class ApiKeyDialog(QDialog):
 
         self.key_list = QListWidget()
         self.key_list.setObjectName("api_key_list")
+        self.key_list.setAccessibleName("已保存的 API Key 列表")
         self.key_list.setMinimumHeight(120)
         layout.addWidget(self.key_list)
 
@@ -150,6 +151,9 @@ class ApiKeyDialog(QDialog):
         button_box.accepted.connect(self._on_accept)
         button_box.rejected.connect(self.reject)
         add_dialog_footer(layout, button_box)
+        self.setAccessibleName(self.windowTitle())
+        self.new_key_edit.setAccessibleName("新 API Key 输入框")
+        self.new_key_edit.setFocus()
 
         self._refresh_key_list()
 

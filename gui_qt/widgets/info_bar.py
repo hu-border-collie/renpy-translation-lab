@@ -126,6 +126,8 @@ class InfoBar(QFrame):
 
         self.close_button = QPushButton("")
         self.close_button.setObjectName("info_bar_close_btn")
+        # High Contrast omits the stylesheet that normally supplies close.svg.
+        self.close_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton))
         self.close_button.setFixedSize(32, 32)
         self.close_button.setAccessibleName(INFO_BAR_COPY["close_accessible_name"])
         self.close_button.setToolTip(INFO_BAR_COPY["close_tooltip"])

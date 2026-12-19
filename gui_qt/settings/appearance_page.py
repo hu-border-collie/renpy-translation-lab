@@ -11,8 +11,6 @@ from collections.abc import Callable, Mapping, Sequence
 
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import (
-    QGroupBox,
-    QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
@@ -32,8 +30,9 @@ from gui_qt.appearance.theme_helpers import (
     normalize_backdrop_preference,
     normalize_theme_preference,
 )
+from gui_qt.widgets.settings_card import SettingsCard
 from gui_qt.widgets.widget_helpers import NoWheelComboBox
-from .page_chrome import build_settings_scroll_page, settings_form
+from .page_chrome import build_settings_scroll_page, limit_short_field
 from .page_contract import SettingsIssue, SettingsPageActions
 from .registry import SETTINGS_PAGE_SPEC_OBJECTS
 
@@ -232,29 +231,55 @@ class AppearanceSettingsPage(QObject):
     def _build_widgets(self) -> tuple[QScrollArea, QWidget]:
         page, body, layout = build_settings_scroll_page("settings_appearance")
 
-        appearance_box = QGroupBox("外观")
-        appearance_layout = settings_form(appearance_box)
+        appearance_heading = QLabel("外观")
+        appearance_heading.setObjectName("settings_section_heading")
+        layout.addWidget(appearance_heading)
+
         self.theme_combo = NoWheelComboBox()
         self.theme_combo.setObjectName("theme_combo")
+        self.theme_combo.setMinimumWidth(180)
+        limit_short_field(self.theme_combo, compact=True)
         self.theme_combo.addItem("跟随系统", THEME_SYSTEM)
         self.theme_combo.addItem("浅色", THEME_LIGHT)
         self.theme_combo.addItem("深色", THEME_DARK)
         self.theme_combo.currentIndexChanged.connect(self._emit_theme_preview)
-        appearance_layout.addRow("主题：", self.theme_combo)
+        layout.addWidget(
+            SettingsCard(
+                "主题",
+                description="切换界面浅色、深色或跟随系统。",
+                control=self.theme_combo,
+            )
+        )
 
         self.accent_combo = NoWheelComboBox()
         self.accent_combo.setObjectName("accent_combo")
+        self.accent_combo.setMinimumWidth(180)
+        limit_short_field(self.accent_combo, compact=True)
         self.accent_combo.addItem("默认蓝（Fluent）", ACCENT_DEFAULT)
         self.accent_combo.addItem("跟随系统", ACCENT_SYSTEM)
         self.accent_combo.currentIndexChanged.connect(self._emit_accent_preview)
-        appearance_layout.addRow("强调色：", self.accent_combo)
+        layout.addWidget(
+            SettingsCard(
+                "强调色",
+                description="选择默认蓝或读取系统强调色。",
+                control=self.accent_combo,
+            )
+        )
 
         self.backdrop_combo = NoWheelComboBox()
         self.backdrop_combo.setObjectName("backdrop_combo")
+        self.backdrop_combo.setMinimumWidth(180)
+        limit_short_field(self.backdrop_combo, compact=True)
         self.backdrop_combo.addItem("标准背景", BACKDROP_DEFAULT)
         self.backdrop_combo.addItem("Mica 云母（Windows 11）", BACKDROP_MICA)
         self.backdrop_combo.currentIndexChanged.connect(self._emit_backdrop_preview)
-        appearance_layout.addRow("窗口背景：", self.backdrop_combo)
+        layout.addWidget(
+            SettingsCard(
+                "窗口背景",
+                description="Mica 云母仅在 Windows 11 桌面生效，其他系统自动使用标准背景。",
+                control=self.backdrop_combo,
+            )
+        )
 
         hint = QLabel(
             "切换主题、强调色或窗口背景会立即预览；点击保存设置后才写入 translator_config.json。"
@@ -262,20 +287,16 @@ class AppearanceSettingsPage(QObject):
         )
         hint.setWordWrap(True)
         hint.setObjectName("config_hint_label")
-        appearance_layout.addRow("", hint)
-        layout.addWidget(appearance_box)
+        layout.addWidget(hint)
 
-        fonts_box = QGroupBox("推荐字体")
-        fonts_layout = settings_form(fonts_box)
+        fonts_heading = QLabel("推荐字体")
+        fonts_heading.setObjectName("settings_section_heading")
+        layout.addWidget(fonts_heading)
+
         self.font_install_status_label = QLabel()
         self.font_install_status_label.setWordWrap(True)
         self.font_install_status_label.setObjectName("config_hint_label")
-        fonts_layout.addRow("安装状态：", self.font_install_status_label)
 
-        font_actions = QWidget()
-        font_actions_layout = QHBoxLayout(font_actions)
-        font_actions_layout.setContentsMargins(0, 0, 0, 0)
-        font_actions_layout.setSpacing(8)
         self.download_fonts_btn = QPushButton("下载推荐字体")
         self.download_fonts_btn.setObjectName("secondary_btn")
         self.download_fonts_btn.setToolTip(
@@ -283,16 +304,20 @@ class AppearanceSettingsPage(QObject):
             "下载中点击可停止。"
         )
         self.download_fonts_btn.clicked.connect(self._emit_download_fonts)
-        font_actions_layout.addWidget(self.download_fonts_btn)
-        font_actions_layout.addStretch(1)
-        fonts_layout.addRow("", font_actions)
 
         self.font_install_progress = QProgressBar()
         self.font_install_progress.setObjectName("font_install_progress")
         self.font_install_progress.setRange(0, 0)
         self.font_install_progress.setFormat("正在后台下载并校验推荐字体…")
         self.font_install_progress.setVisible(False)
-        fonts_layout.addRow(self.font_install_progress)
-        layout.addWidget(fonts_box)
+
+        layout.addWidget(
+            SettingsCard(
+                "推荐字体",
+                description_widget=self.font_install_status_label,
+                control=self.download_fonts_btn,
+                footer=self.font_install_progress,
+            )
+        )
         layout.addStretch(1)
         return page, body

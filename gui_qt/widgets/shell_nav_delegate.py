@@ -1,11 +1,16 @@
 """Fluent NavigationView item delegate for the shell navigation rail."""
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEasingCurve, QModelIndex, QRect, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QWidget
 
-from gui_qt.appearance.theme import current_theme_tokens, qcolor_from_token
+from gui_qt.appearance.motion import system_animations_enabled
+from gui_qt.appearance.theme import (
+    current_theme_tokens,
+    is_high_contrast_theme_active,
+    qcolor_from_token,
+)
 
 
 class ShellNavItemDelegate(QStyledItemDelegate):
@@ -15,6 +20,7 @@ class ShellNavItemDelegate(QStyledItemDelegate):
     INDICATOR_HEIGHT = 16.0
     INDICATOR_RADIUS = 1.5
     INDICATOR_LEFT_INSET = 3.0
+    INDICATOR_ANIM_MS = 150
     ROUTE_ITEM_HEIGHT = 36
     FIRST_SECTION_HEIGHT = 24
     SECTION_HEIGHT = 28
@@ -28,6 +34,51 @@ class ShellNavItemDelegate(QStyledItemDelegate):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._compact = False
+        self._animated_indicator_y: float | None = None
+        self._indicator_anim: QVariantAnimation | None = None
+
+    def animate_indicator(
+        self,
+        from_rect: QRect,
+        to_rect: QRect,
+        viewport: QWidget | None,
+    ) -> None:
+        """Smoothly glide the active indicator pill between two item rects."""
+        if self._indicator_anim is not None:
+            self._indicator_anim.stop()
+            self._indicator_anim = None
+        if (
+            viewport is None
+            or not system_animations_enabled()
+            or not from_rect.isValid()
+            or not to_rect.isValid()
+            or from_rect.top() == to_rect.top()
+        ):
+            self._animated_indicator_y = None
+            return
+        start_y = from_rect.top() + (from_rect.height() - self.INDICATOR_HEIGHT) / 2.0
+        end_y = to_rect.top() + (to_rect.height() - self.INDICATOR_HEIGHT) / 2.0
+        self._animated_indicator_y = start_y
+
+        anim = QVariantAnimation(self)
+        anim.setStartValue(start_y)
+        anim.setEndValue(end_y)
+        anim.setDuration(self.INDICATOR_ANIM_MS)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def _on_value(value: object) -> None:
+            self._animated_indicator_y = float(value)
+            viewport.update()
+
+        def _on_finished() -> None:
+            self._animated_indicator_y = None
+            self._indicator_anim = None
+            viewport.update()
+
+        anim.valueChanged.connect(_on_value)
+        anim.finished.connect(_on_finished)
+        self._indicator_anim = anim
+        anim.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
 
     def is_compact(self) -> bool:
         """Return whether the navigation rail is currently targeting compact mode."""
@@ -87,8 +138,16 @@ class ShellNavItemDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(qcolor_from_token(color_token))
+        rect = self.indicator_rect(item_rect)
+        if self._animated_indicator_y is not None:
+            rect = QRectF(
+                rect.left(),
+                self._animated_indicator_y,
+                rect.width(),
+                rect.height(),
+            )
         painter.drawRoundedRect(
-            self.indicator_rect(item_rect),
+            rect,
             self.INDICATOR_RADIUS,
             self.INDICATOR_RADIUS,
         )
@@ -145,6 +204,7 @@ class ShellNavItemDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         enabled = bool(option.state & QStyle.StateFlag.State_Enabled)
+        focused = bool(option.state & QStyle.StateFlag.State_HasFocus)
 
         bg_token: str | None = None
         if (selected and hovered) or (not selected and enabled and hovered):
@@ -186,9 +246,7 @@ class ShellNavItemDelegate(QStyledItemDelegate):
             painter.setClipRect(option.rect.adjusted(0, 0, -8, 0))
             font = QFont(option.font)
             font.setPixelSize(13)
-            font.setWeight(
-                QFont.Weight.DemiBold if selected else QFont.Weight.Normal
-            )
+            font.setWeight(QFont.Weight.Normal)
             painter.setFont(font)
             text_color = (
                 tokens["fg_disabled"]
@@ -218,12 +276,29 @@ class ShellNavItemDelegate(QStyledItemDelegate):
         if selected:
             self._paint_indicator(painter, option.rect, tokens["nav_indicator"])
 
+        if focused and enabled:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            focus_pen = QPen(qcolor_from_token(tokens["focus_stroke_outer"]), 2.0)
+            painter.setPen(focus_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(
+                QRectF(option.rect.adjusted(1, 2, -1, -2)),
+                4.0,
+                4.0,
+            )
+            painter.restore()
+
     def paint(
         self,
         painter: QPainter,
         option: QStyleOptionViewItem,
         index: QModelIndex,
     ) -> None:
+        if is_high_contrast_theme_active():
+            # Respect the native highlight, text and keyboard focus colors.
+            super().paint(painter, option, index)
+            return
         tokens = current_theme_tokens(option.widget)
         opacity = self.text_opacity_for_width(option.rect.width())
         if self.is_section_index(index):

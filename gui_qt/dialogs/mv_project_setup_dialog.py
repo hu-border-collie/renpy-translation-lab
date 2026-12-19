@@ -22,6 +22,7 @@ from engine_adapters.project_setup import build_mv_setup_config, mv_project_setu
 from gui_qt.user_copy import MV_PROJECT_COPY
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     mark_primary_button,
 )
@@ -88,7 +89,15 @@ class MvProjectSetupDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         self.buttons.accepted.connect(self._on_save)
         self.buttons.rejected.connect(self.reject)
+        self.target_edit.setAccessibleName(MV_PROJECT_COPY["setup_target"])
+        self.source_edit.setAccessibleName(MV_PROJECT_COPY["setup_source"])
+        self.window_edit.setAccessibleName(MV_PROJECT_COPY["setup_window"])
         add_dialog_footer(layout, self.buttons)
+        configure_dialog_accessibility(
+            self,
+            default_button=save_btn,
+            initial_focus=self.source_edit,
+        )
 
     def result_config(self) -> dict | None:
         return self._result_config
