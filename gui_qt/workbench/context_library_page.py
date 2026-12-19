@@ -47,6 +47,7 @@ class ContextLibraryPage(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("context_library_panel")
+        self.setAccessibleName("上下文库工作台")
         self._actions = WorkbenchPageActions()
         self._running = False
         self._engine = "renpy"

@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 from quality_review import revision_selection
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    bind_label_buddy,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     mark_primary_button,
 )
@@ -78,12 +80,18 @@ class RevisionProposalSelectionDialog(QDialog):
         self.reason_combo = self._filter_combo("原因")
         self.file_combo = self._filter_combo("文件")
         self.status_combo = self._filter_combo("状态")
-        filters.addWidget(QLabel("原因："), 0, 0)
+        reason_label = QLabel("原因：")
+        file_label = QLabel("文件：")
+        status_label = QLabel("状态：")
+        filters.addWidget(reason_label, 0, 0)
         filters.addWidget(self.reason_combo, 0, 1)
-        filters.addWidget(QLabel("文件："), 0, 2)
+        bind_label_buddy(reason_label, self.reason_combo, accessible_name="原因筛选")
+        filters.addWidget(file_label, 0, 2)
         filters.addWidget(self.file_combo, 0, 3)
-        filters.addWidget(QLabel("状态："), 0, 4)
+        bind_label_buddy(file_label, self.file_combo, accessible_name="文件筛选")
+        filters.addWidget(status_label, 0, 4)
         filters.addWidget(self.status_combo, 0, 5)
+        bind_label_buddy(status_label, self.status_combo, accessible_name="状态筛选")
         self.valid_only_cb = QCheckBox(REVISION_PROPOSAL_COPY["selection_valid_only"])
         self.valid_only_cb.setObjectName("revision_selection_valid_only")
         filters.addWidget(self.valid_only_cb, 1, 0, 1, 2)
@@ -100,6 +108,7 @@ class RevisionProposalSelectionDialog(QDialog):
 
         self.table = QTableWidget(0, 8)
         self.table.setObjectName("revision_selection_table")
+        self.table.setAccessibleName("订正候选选择表")
         self.table.setHorizontalHeaderLabels(
             ["选择", "状态", "文件", "原因", "原文", "当前译文", "建议译文", "identity"]
         )
@@ -132,6 +141,11 @@ class RevisionProposalSelectionDialog(QDialog):
         buttons.accepted.connect(self._accept_selection)
         buttons.rejected.connect(self.reject)
         add_dialog_footer(layout, buttons)
+        configure_dialog_accessibility(
+            self,
+            default_button=self._ok_button,
+            initial_focus=self.table,
+        )
 
         self.reason_combo.currentIndexChanged.connect(self._refresh_table)
         self.file_combo.currentIndexChanged.connect(self._refresh_table)

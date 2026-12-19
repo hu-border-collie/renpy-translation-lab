@@ -54,6 +54,7 @@ class SyncTranslationPage(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("sync_translation_page")
+        self.setAccessibleName("同步翻译工作台")
         # Height-for-content only — keep the task page compact.
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._actions = WorkbenchPageActions()

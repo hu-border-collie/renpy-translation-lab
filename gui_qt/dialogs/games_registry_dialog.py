@@ -7,7 +7,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout, QWidget
 
 from gui_qt.widgets.games_registry_panel import GamesRegistryPanel
-from gui_qt.widgets.widget_helpers import add_dialog_footer, configure_dialog_layout
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_accessibility,
+    configure_dialog_layout,
+)
 
 
 class GamesRegistryDialog(QDialog):
@@ -53,6 +57,7 @@ class GamesRegistryDialog(QDialog):
         if close_btn is not None:
             close_btn.setText("关闭")
         add_dialog_footer(layout, buttons)
+        configure_dialog_accessibility(self, default_button=close_btn, initial_focus=close_btn)
 
         self._panel.activate_section()
 

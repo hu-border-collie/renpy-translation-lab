@@ -21,6 +21,7 @@ from gui_qt.settings.litellm_settings import validate_custom_provider_form
 from gui_qt.user_copy import CUSTOM_LITELLM_PROVIDER_COPY
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     mark_primary_button,
 )
@@ -115,7 +116,18 @@ class CustomLiteLLMProviderDialog(QDialog):
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         self._buttons = buttons
+        self.id_edit.setAccessibleName("Provider id")
+        self.label_edit.setAccessibleName("显示名称")
+        self.base_url_edit.setAccessibleName("API Base URL")
+        self.models_url_edit.setAccessibleName("模型列表 URL")
+        self.api_key_env_edit.setAccessibleName("密钥环境变量")
+        self.requires_key_cb.setAccessibleName("需要 API Key")
         add_dialog_footer(layout, buttons)
+        configure_dialog_accessibility(
+            self,
+            default_button=ok_btn,
+            initial_focus=self.label_edit if self._editing else self.id_edit,
+        )
 
     def _on_accept(self) -> None:
         provider_id = self.id_edit.text().strip()

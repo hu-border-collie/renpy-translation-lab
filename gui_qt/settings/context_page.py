@@ -25,6 +25,7 @@ from gui_qt.settings.settings_schema import (
     validate_value,
 )
 from gui_qt.widgets.info_bar import InfoBar
+from gui_qt.widgets.toggle_switch import ToggleSwitch
 from ..user_copy import CONTEXT_DEFAULTS_COPY, CONTEXT_SETTINGS_ENGINE_COPY
 from .field_widgets import (
     apply_setting_value_to_widget,
@@ -304,20 +305,20 @@ class ContextSettingsPage(QObject):
         context_hint.setObjectName("config_hint_label")
         context_layout.addWidget(context_hint)
 
-        self.rag_enabled_cb = QCheckBox("启用 RAG 记忆库（批量，当前项目）")
+        self.rag_enabled_cb = ToggleSwitch("启用 RAG 记忆库（批量，当前项目）")
         context_layout.addWidget(self.rag_enabled_cb)
-        self.source_index_enabled_cb = QCheckBox("启用原文索引（批量，当前项目）")
+        self.source_index_enabled_cb = ToggleSwitch("启用原文索引（批量，当前项目）")
         context_layout.addWidget(self.source_index_enabled_cb)
-        self.sync_source_index_enabled_cb = QCheckBox(
+        self.sync_source_index_enabled_cb = ToggleSwitch(
             "同步翻译使用原文索引（当前项目）"
         )
         self.sync_source_index_enabled_cb.setToolTip(
             "复用已预建的 Source Index Store。关闭时同步初译保持原行为。"
         )
         context_layout.addWidget(self.sync_source_index_enabled_cb)
-        self.bootstrap_on_build_cb = QCheckBox("开始翻译时自动暖 RAG 库（当前项目）")
+        self.bootstrap_on_build_cb = ToggleSwitch("开始翻译时自动暖 RAG 库（当前项目）")
         context_layout.addWidget(self.bootstrap_on_build_cb)
-        self.context_storage_game_cb = QCheckBox("上下文库保存到游戏目录")
+        self.context_storage_game_cb = ToggleSwitch("上下文库保存到游戏目录")
         self.context_storage_game_cb.setToolTip(
             "启用后，默认 RAG / 原文索引 / 剧情图谱路径会使用 work 同级的 translation_context/。"
         )
@@ -353,7 +354,7 @@ class ContextSettingsPage(QObject):
         analysis_hint.setWordWrap(True)
         analysis_hint.setObjectName("config_hint_label")
         analysis_layout.addWidget(analysis_hint)
-        self.sync_inject_published_brief_cb = QCheckBox(
+        self.sync_inject_published_brief_cb = ToggleSwitch(
             "同步翻译注入已发布项目摘要（当前项目）"
         )
         self.sync_inject_published_brief_cb.setToolTip(

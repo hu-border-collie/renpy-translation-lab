@@ -50,9 +50,15 @@ class SettingsMasterDetail(QWidget):
         self._grid.setColumnStretch(1, 2 if wide else 0)
 
 
-def limit_short_field(widget: QWidget, *, numeric: bool = False) -> None:
+def limit_short_field(
+    widget: QWidget,
+    *,
+    numeric: bool = False,
+    compact: bool = False,
+) -> None:
     """Bound short inputs while allowing model IDs, paths and tables to expand."""
-    widget.setMaximumWidth(240 if numeric else 420)
+    max_w = 240 if numeric else (280 if compact else 420)
+    widget.setMaximumWidth(max_w)
 
 
 def add_model_navigation(

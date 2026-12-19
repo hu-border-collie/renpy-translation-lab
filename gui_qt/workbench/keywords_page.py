@@ -35,6 +35,7 @@ class KeywordsPage(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("keywords_page")
+        self.setAccessibleName("关键词与术语工作台")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._actions = WorkbenchPageActions()
         self._running = False

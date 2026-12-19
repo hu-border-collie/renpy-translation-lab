@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QAbstractButton
+from PySide6.QtWidgets import QAbstractButton, QApplication
 
 from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
 
@@ -47,15 +48,50 @@ def _read_svg_bytes(path_str: str) -> bytes:
     return Path(path_str).read_bytes()
 
 
-def _render_svg(svg: bytes, color: str, *, size: int) -> QPixmap:
-    """Render one SVG color variant at high DPI for a crisp Qt icon."""
+def effective_device_pixel_ratio(
+    source: Any = None,
+    *,
+    dpr: float | None = None,
+) -> float:
+    """Resolve the display devicePixelRatio for crisp dynamic SVG rendering."""
+    if dpr is not None:
+        return max(1.0, float(dpr))
+    for getter in ("devicePixelRatioF", "devicePixelRatio"):
+        fn = getattr(source, getter, None)
+        if callable(fn):
+            try:
+                value = float(fn())
+            except (TypeError, ValueError, RuntimeError):
+                continue
+            if value > 0:
+                return max(1.0, value)
+    app = QApplication.instance()
+    if app is not None:
+        try:
+            value = float(app.devicePixelRatio())
+            if value > 0:
+                return max(1.0, value)
+        except (TypeError, ValueError, RuntimeError):
+            pass
+    return 1.0
+
+
+def _render_svg(
+    svg: bytes,
+    color: str,
+    *,
+    size: int,
+    dpr: float | None = None,
+) -> QPixmap:
+    """Render one SVG color variant at the target screen DPR for a crisp Qt icon."""
     colored_svg = svg.replace(b"currentColor", color.encode("ascii"))
     renderer = QSvgRenderer(QByteArray(colored_svg))
     if not renderer.isValid():
         return QPixmap()
 
-    scale = 2
-    pixmap = QPixmap(size * scale, size * scale)
+    scale = effective_device_pixel_ratio(dpr=dpr)
+    pixel_size = max(1, round(size * scale))
+    pixmap = QPixmap(pixel_size, pixel_size)
     pixmap.setDevicePixelRatio(scale)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -71,6 +107,7 @@ def fluent_icon(
     dark: bool,
     role: str = "default",
     size: int = 18,
+    dpr: float | None = None,
 ) -> QIcon:
     """Return a theme-colored Fluent icon, or a null icon when unavailable."""
     color_keys = _ROLE_COLORS.get(role)
@@ -89,14 +126,15 @@ def fluent_icon(
     normal_hex = QColor(tokens[normal_key]).name()
     disabled_hex = QColor(tokens[disabled_key]).name()
     selected_hex = QColor(tokens[selected_key]).name()
+    scale = effective_device_pixel_ratio(dpr=dpr)
 
     icon = QIcon()
-    normal = _render_svg(svg, normal_hex, size=size)
-    disabled = _render_svg(svg, disabled_hex, size=size)
+    normal = _render_svg(svg, normal_hex, size=size, dpr=scale)
+    disabled = _render_svg(svg, disabled_hex, size=size, dpr=scale)
     selected = (
         normal
         if selected_hex == normal_hex
-        else _render_svg(svg, selected_hex, size=size)
+        else _render_svg(svg, selected_hex, size=size, dpr=scale)
     )
     if not normal.isNull():
         icon.addPixmap(normal, QIcon.Mode.Normal, QIcon.State.Off)
@@ -119,9 +157,13 @@ def set_fluent_button_icon(
     dark: bool,
     role: str = "default",
     size: int = 18,
+    dpr: float | None = None,
 ) -> None:
     """Apply one consistently sized Fluent icon to a Qt button."""
-    button.setIcon(fluent_icon(resources_dir, name, dark=dark, role=role, size=size))
+    scale = effective_device_pixel_ratio(button, dpr=dpr)
+    button.setIcon(
+        fluent_icon(resources_dir, name, dark=dark, role=role, size=size, dpr=scale)
+    )
     button.setIconSize(QSize(size, size))
 
 
@@ -132,9 +174,10 @@ def tabler_icon(
     dark: bool,
     role: str = "default",
     size: int = 18,
+    dpr: float | None = None,
 ) -> QIcon:
     """Backward-compatible alias for :func:`fluent_icon`."""
-    return fluent_icon(resources_dir, name, dark=dark, role=role, size=size)
+    return fluent_icon(resources_dir, name, dark=dark, role=role, size=size, dpr=dpr)
 
 
 def set_tabler_button_icon(
@@ -145,6 +188,15 @@ def set_tabler_button_icon(
     dark: bool,
     role: str = "default",
     size: int = 18,
+    dpr: float | None = None,
 ) -> None:
     """Backward-compatible alias for :func:`set_fluent_button_icon`."""
-    set_fluent_button_icon(button, resources_dir, name, dark=dark, role=role, size=size)
+    set_fluent_button_icon(
+        button,
+        resources_dir,
+        name,
+        dark=dark,
+        role=role,
+        size=size,
+        dpr=dpr,
+    )

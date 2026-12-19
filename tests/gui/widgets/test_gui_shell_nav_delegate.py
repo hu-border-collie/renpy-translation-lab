@@ -268,6 +268,50 @@ class GuiShellNavDelegateTests(unittest.TestCase):
                 sidebar.deleteLater()
                 self._app.processEvents()
 
+    def test_focus_ring_and_regular_selected_weight(self) -> None:
+        from PySide6.QtGui import QFont, QPixmap, QPainter
+        from PySide6.QtWidgets import QStyle
+        from unittest import mock
+
+        for theme_name, tokens in (("light", LIGHT_TOKENS), ("dark", DARK_TOKENS)):
+            with self.subTest(theme=theme_name):
+                sidebar = _themed_sidebar(224, theme_name)
+                nav = QListWidget(sidebar)
+                nav.setObjectName("shell_nav")
+                delegate = ShellNavItemDelegate(nav)
+                nav.setItemDelegate(delegate)
+                item = QListWidgetItem("Translate")
+                item.setData(Qt.ItemDataRole.UserRole, "workbench:translation")
+                nav.addItem(item)
+
+                pixmap = QPixmap(200, 40)
+                pixmap.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(pixmap)
+                option = QStyleOptionViewItem()
+                option.widget = nav
+                option.rect = QRect(0, 0, 200, 36)
+                option.state = (
+                    QStyle.StateFlag.State_Enabled
+                    | QStyle.StateFlag.State_Selected
+                    | QStyle.StateFlag.State_HasFocus
+                )
+                seen_weights: list[int] = []
+                orig_set_font = painter.setFont
+
+                def _capture_font(font: QFont) -> None:
+                    seen_weights.append(int(font.weight()))
+                    orig_set_font(font)
+
+                with mock.patch.object(painter, "setFont", side_effect=_capture_font):
+                    delegate.paint(painter, option, nav.indexFromItem(item))
+                painter.end()
+
+                self.assertIn(int(QFont.Weight.Normal), seen_weights)
+                self.assertNotIn(int(QFont.Weight.DemiBold), seen_weights)
+                focus_hex = QColor(tokens["focus_stroke_outer"]).name()
+                self.assertIn(focus_hex, _colors_in_image(pixmap.toImage()))
+                sidebar.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,8 @@ from PySide6.QtWidgets import (
 from execution import batch_export
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    bind_label_buddy,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     mark_primary_button,
 )
@@ -182,7 +184,15 @@ class ExportWritebackDialog(QDialog):
             cancel_btn.setText("取消")
         self._buttons.rejected.connect(self.reject)
         self._buttons.accepted.connect(self._accept)
+        self._mode_combo.setAccessibleName("导出操作模式")
+        self._path_edit.setAccessibleName("导出目录")
+        bind_label_buddy(preview_label, self._tree, accessible_name="受管文件列表")
         add_dialog_footer(layout, self._buttons)
+        configure_dialog_accessibility(
+            self,
+            default_button=self._ok_button,
+            initial_focus=self._path_edit,
+        )
 
         self._refresh()
 

@@ -31,7 +31,9 @@ from gui_qt.settings.settings_schema import (
 )
 from gui_qt.user_copy import QUALITY_POLICY_JSON_PLACEHOLDER
 from gui_qt.widgets.form_text_navigation import FormTextNavigation
+from gui_qt.widgets.toggle_switch import ToggleSwitch
 from gui_qt.widgets.widget_helpers import NoWheelComboBox
+from .page_chrome import limit_short_field
 
 SettingValue = Any
 
@@ -169,7 +171,7 @@ def format_setting_text(field: SettingField, value: object) -> str:
 
 def create_basic_setting_widget(field: SettingField) -> QWidget:
     if field.kind == "bool":
-        checkbox = QCheckBox()
+        checkbox = ToggleSwitch()
         checkbox.toggled.connect(lambda _checked=False, w=checkbox: _clear_invalid_raw(w))
         widget: QWidget = checkbox
     elif field.kind == "int":
@@ -203,6 +205,7 @@ def create_basic_setting_widget(field: SettingField) -> QWidget:
         widget = text
     elif field.kind == "str" and field.choices is not None:
         combo = NoWheelComboBox()
+        limit_short_field(combo, compact=True)
         combo.currentIndexChanged.connect(
             lambda _idx=0, f=field, c=combo: _on_choice_combo_changed(f, c)
         )

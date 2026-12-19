@@ -52,6 +52,7 @@ class BatchTranslationPage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("batch_translation_page")
+        self.setAccessibleName("批量翻译工作台")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._actions = WorkbenchPageActions()
         self._state = BatchActionState()

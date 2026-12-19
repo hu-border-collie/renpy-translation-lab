@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     mark_primary_button,
 )
@@ -154,7 +155,15 @@ class GameIngestDialog(QDialog):
         cancel_btn = self._buttons.button(QDialogButtonBox.StandardButton.Cancel)
         if cancel_btn is not None:
             cancel_btn.setText("取消")
+        self._source_edit.setAccessibleName("源路径")
+        self._name_edit.setAccessibleName("游戏名称")
+        self._path_preview.setAccessibleName("目标工作区路径预览")
         add_dialog_footer(layout, self._buttons)
+        configure_dialog_accessibility(
+            self,
+            default_button=self._ok_button,
+            initial_focus=self._name_edit,
+        )
 
         self._refresh_preview()
 
