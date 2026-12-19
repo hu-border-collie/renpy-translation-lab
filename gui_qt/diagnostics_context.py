@@ -1496,6 +1496,7 @@ def sugarcube_cli_commands(python_exe: str, batch_script_path: str) -> list[Diag
         (SUGARCUBE_PROJECT_COPY['wiki_literals_export_command'], ['coverage-status', '--export-dir', '<OUTPUT_DIR>']),
         ('导入覆盖审阅', ['coverage-review-import', '--file', '<REVIEW.json>']),
         ('离线预筛 SugarCube 术语', ['sugarcube-keywords', '--candidates-jsonl', '<NEW_CANDIDATES.jsonl>']),
+        ('导出 SugarCube 图鉴/词典术语', ['sugarcube-keywords', '--codex-only', '--candidates-jsonl', '<NEW_CANDIDATES.jsonl>']),
         ('离线草拟 SugarCube 宏设定', ['sugarcube-macro-draft']),
         ('预览宏设定差异与预算', ['sugarcube-macro-preview']),
         ('发布已审阅的宏设定', ['sugarcube-macro-publish', '--review-sha256', '<RECEIPT>']),

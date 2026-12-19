@@ -493,6 +493,24 @@ def format_candidate_preview(candidate: dict, action: MergeAction) -> str:
         )
     if evidence:
         lines.append(f'evidence: {evidence}')
+    entry_scope = candidate.get('entry_scope')
+    if candidate.get('candidate_origin') == 'sugarcube_codex' or isinstance(entry_scope, dict):
+        scope = entry_scope if isinstance(entry_scope, dict) else {}
+        entry_id = _compact_text(candidate.get('entry_id') or scope.get('entry_id'))
+        passage_name = _compact_text(scope.get('passage_name'))
+        term_role = _compact_text(candidate.get('term_role'))
+        if entry_id or passage_name:
+            role_suffix = f' ({term_role})' if term_role else ''
+            lines.append(f'entry: {passage_name or "?"} [{entry_id or "?"}]{role_suffix}')
+        for relation in candidate.get('alias_relations') or []:
+            if not isinstance(relation, dict):
+                continue
+            related = _compact_text(relation.get('related_term'))
+            rel_kind = _compact_text(relation.get('relation'))
+            rel_evidence = _compact_text(relation.get('evidence'))
+            if related:
+                ev_suffix = f' — {rel_evidence}' if rel_evidence else ''
+                lines.append(f'alias: {related} ({rel_kind}){ev_suffix}')
     if action.existing_target:
         lines.append(f'existing: {action.existing_target}')
     if action.reason:
@@ -696,11 +714,32 @@ def _macro_mentions_term(line: str, term: str) -> bool:
     return _match_key(term) in _match_key(line)
 
 
+def _homonym_entry_counts(candidates: Iterable[dict]) -> dict[str, int]:
+    """Count distinct structured entry IDs sharing the same normalized term."""
+    entries_by_source: dict[str, set[str]] = {}
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        source_key = _match_key(candidate.get('source'))
+        entry_id = _compact_text(candidate.get('entry_id'))
+        if source_key and entry_id:
+            entries_by_source.setdefault(source_key, set()).add(entry_id)
+    return {key: len(entries) for key, entries in entries_by_source.items()}
+
+
+def _homonym_warning(homonym_entry_count: int) -> str:
+    return (
+        f'同名多条目：当前候选文件中有 {homonym_entry_count} 个独立条目使用相同词头，'
+        '请核对位置与语境后再决定是否写入全局术语表'
+    )
+
+
 def detect_candidate_warnings(
     candidate: dict,
     action: MergeAction,
     *,
     macro_setting_text: str = '',
+    homonym_entry_count: int = 0,
 ) -> list[str]:
     warnings: list[str] = []
     source = _compact_text(candidate.get('source'))
@@ -748,6 +787,9 @@ def detect_candidate_warnings(
         ):
             warnings.append('macro_setting 可能要求保留英文，但候选建议翻译')
 
+    if homonym_entry_count > 1:
+        warnings.append(_homonym_warning(homonym_entry_count))
+
     return warnings
 
 
@@ -757,7 +799,9 @@ def build_candidate_merge_rows(
     *,
     min_confidence: float = 0.0,
     macro_setting_text: str = '',
+    homonym_counts: dict[str, int] | None = None,
 ) -> list[CandidateMergeRow]:
+    counts = _homonym_entry_counts(candidates) if homonym_counts is None else homonym_counts
     rows: list[CandidateMergeRow] = []
     for index, candidate in enumerate(candidates):
         action = plan_merge_action(
@@ -772,6 +816,7 @@ def build_candidate_merge_rows(
                 candidate,
                 action,
                 macro_setting_text=macro_setting_text,
+                homonym_entry_count=counts.get(_match_key(candidate.get('source')), 0),
             )
         )
         default_checked = (
@@ -922,6 +967,7 @@ def merge_keywords_to_glossary(
         interactive = False
 
     candidates = load_keyword_candidates_jsonl(candidates_path)
+    homonym_counts = _homonym_entry_counts(candidates)
     glossary_before = load_glossary_file(glossary_path)
     glossary_after = json.loads(json.dumps(glossary_before, ensure_ascii=False))
 
@@ -980,8 +1026,10 @@ def merge_keywords_to_glossary(
         macro_warnings = [warning for warning in detect_candidate_warnings(
             candidate, action, macro_setting_text=macro_setting_text,
         ) if warning.startswith('macro_setting')] if macro_setting_text else []
-        summary.review_warnings.extend(f'{action.source}: {warning}' for warning in macro_warnings)
-        summary.preview_lines.extend(f'! {action.source}: {warning}' for warning in macro_warnings)
+        homonym_count = homonym_counts.get(_match_key(candidate.get('source')), 0)
+        homonym_warnings = [_homonym_warning(homonym_count)] if homonym_count > 1 else []
+        summary.review_warnings.extend(f'{action.source}: {warning}' for warning in (*macro_warnings, *homonym_warnings))
+        summary.preview_lines.extend(f'! {action.source}: {warning}' for warning in (*macro_warnings, *homonym_warnings))
         if (
             _history_requires_review(candidate)
             and not interactive
@@ -1003,7 +1051,7 @@ def merge_keywords_to_glossary(
             should_apply = True
         elif interactive:
             print(format_candidate_preview(candidate, action))
-            for warning in macro_warnings:
+            for warning in (*macro_warnings, *homonym_warnings):
                 print(warning)
             while True:
                 prompt = 'Add to glossary? [y/N/q]: '

@@ -204,6 +204,8 @@ class SugarCubeProjectConfig:
     batch_max_enqueued_tokens: int = DEFAULT_SUGARCUBE_BATCH_MAX_ENQUEUED_TOKENS
     confirmed_wiki_literals_file: Path | None = None
     localize_builtin_ui: bool = False
+    codex_index_passages: tuple[str, ...] = ()
+    codex_entry_passages: tuple[str, ...] = ()
 
 
 def read_sugarcube_project_config(
@@ -246,6 +248,15 @@ def read_sugarcube_project_config(
     if (not isinstance(ids, list) or any(not isinstance(item, str) or not item.strip() for item in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError("sugarcube.candidate_ids must be a list of unique nonempty IDs.")
+    codex_scopes: dict[str, tuple[str, ...]] = {}
+    for name in ("codex_index_passages", "codex_entry_passages"):
+        raw_scope = section.get(name, [])
+        if not isinstance(raw_scope, list) or any(not isinstance(item, str) or not item.strip() for item in raw_scope):
+            raise ValueError(f"sugarcube.{name} must be a list of unique nonempty passage IDs or names.")
+        normalized_scope = tuple(item.strip() for item in raw_scope)
+        if len(set(normalized_scope)) != len(normalized_scope):
+            raise ValueError(f"sugarcube.{name} must be a list of unique nonempty passage IDs or names.")
+        codex_scopes[name] = normalized_scope
     grouping = section.get("request_grouping", DEFAULT_SUGARCUBE_REQUEST_GROUPING)
     if not isinstance(grouping, str) or grouping not in SUGARCUBE_REQUEST_GROUPINGS:
         raise ValueError("sugarcube.request_grouping must be file_order or scene.")
@@ -277,7 +288,7 @@ def read_sugarcube_project_config(
         raise ValueError("sugarcube.localize_builtin_ui must be a boolean.")
     return SugarCubeProjectConfig(root, source, output, tuple(ids), grouping,
                                   confirmed_wiki_literals_file=confirmation,
-                                  localize_builtin_ui=localize_builtin_ui, **budget)
+                                  localize_builtin_ui=localize_builtin_ui, **codex_scopes, **budget)
 
 
 def _path(value: Any, base: Path, label: str) -> Path:

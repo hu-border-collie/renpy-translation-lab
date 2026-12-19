@@ -2567,7 +2567,7 @@ class MainWindow(QMainWindow):
                         writeback=self._on_open_keyword_merge,
                         open_candidates=self._on_open_keyword_candidates,
                         select_mode=self._on_keywords_page_mode_selected,
-                        action=self._on_task_page_gate_action,
+                        action=self._on_keywords_page_action,
                     )
                 )
                 self.keywords_page = page
@@ -9401,6 +9401,7 @@ class MainWindow(QMainWindow):
         page.set_engine_chrome(
             start_label=KEYWORD_CANDIDATE_COPY["sugarcube_start"] if sugarcube else "提取关键词",
             mode_selector_visible=not sugarcube,
+            codex_export_visible=sugarcube,
         )
         page.set_task_running(running)
         page.set_stop_label(self._task_stop_button_label() if running else "停止")
@@ -9415,6 +9416,7 @@ class MainWindow(QMainWindow):
             merge_message=result_hint,
             open_enabled=open_ready,
             open_message=open_message,
+            codex_export_enabled=open_ready if sugarcube else False,
         )
         if workbench_nav_for_work_mode(mode) == WorkbenchNavItem.KEYWORDS:
             self._refresh_active_workbench_page(work_mode_spec(mode))
@@ -13058,15 +13060,25 @@ class MainWindow(QMainWindow):
                 TRANSLATION_PREFLIGHT_COPY["start_failed_message"],
             )
 
-    def _start_sugarcube_keyword_screen(self):
+    def _on_keywords_page_action(self, action_id: str) -> None:
+        if action_id == "sugarcube_codex_keywords":
+            self._start_sugarcube_keyword_screen(codex_only=True)
+            return
+        self._on_task_page_gate_action(action_id)
+
+    def _start_sugarcube_keyword_screen(self, *, codex_only: bool = False):
         ready, reason = self._keyword_candidate_open_state()
         if not ready:
             message_box_information(self, KEYWORD_CANDIDATE_COPY['unavailable_title'], reason)
             return
+        args = ['sugarcube-keywords']
+        if codex_only:
+            args.append('--codex-only')
+        args.extend(['--output', 'json', '--non-interactive'])
         self._start_cli_command(
             CommandKind.SUGARCUBE_KEYWORDS,
             self.state.get_batch_script_path(),
-            ['sugarcube-keywords', '--output', 'json', '--non-interactive'],
+            args,
         )
 
     def _finish_sugarcube_keyword_screen(self):
@@ -13081,6 +13093,7 @@ class MainWindow(QMainWindow):
         self._active_command = ''
         self._set_task_running(False)
         result = envelope.get('result') or {}
+        is_codex = result.get('mode') == 'codex'
         count = int(result.get('candidate_count') or 0)
         path = str(result.get('candidates_jsonl') or '')
         if envelope.get('ok') and path and count:
@@ -13088,12 +13101,14 @@ class MainWindow(QMainWindow):
             self._keyword_candidate_selection = self._load_keyword_candidate_selection(path, source='extraction')
             self._sync_keywords_page_controls()
             self._update_keyword_merge_btn_enabled()
-            message = copy['sugarcube_done'].format(count=count)
+            template = copy['sugarcube_codex_done'] if is_codex else copy['sugarcube_done']
+            message = template.format(count=count)
         elif envelope.get('ok'):
-            message = copy['sugarcube_empty']
+            message = copy['sugarcube_codex_empty'] if is_codex else copy['sugarcube_empty']
         else:
             message = (envelope.get('error') or {}).get('message') or copy['sugarcube_failed']
-        message_box_information(self, copy['sugarcube_start'], message)
+        title = copy['sugarcube_codex_start'] if is_codex else copy['sugarcube_start']
+        message_box_information(self, title, message)
 
     def _select_sugarcube_batch_profile(self) -> str | None:
         from providers.model_routing_reader import profile_strategy_choices
