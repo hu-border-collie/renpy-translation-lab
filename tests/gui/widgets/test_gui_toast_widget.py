@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 try:
     from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QWidget
@@ -121,6 +122,31 @@ class ToastWidgetTests(unittest.TestCase):
             toast.close()
             parent.deleteLater()
             app.processEvents()
+
+    def test_reduced_motion_skips_slide_and_fade_animations(self):
+        app = QApplication.instance() or QApplication([])
+        parent = QWidget()
+        parent.resize(480, 320)
+        with mock.patch(
+            "gui_qt.widgets.toast_widget.system_animations_enabled",
+            return_value=False,
+        ):
+            toast = ToastNotification.show_toast(
+                parent,
+                "保存完成",
+                ToastStyle.SUCCESS,
+                duration_ms=500,
+            )
+            try:
+                self.assertIsNone(toast._slide_anim)
+                self.assertEqual(toast.pos(), toast._position_at_bottom_center())
+                toast._start_fade_out()
+                self.assertIsNone(toast._fade_anim)
+                self.assertFalse(toast.isVisible())
+            finally:
+                toast.close()
+                parent.deleteLater()
+                app.processEvents()
 
 
 if __name__ == "__main__":

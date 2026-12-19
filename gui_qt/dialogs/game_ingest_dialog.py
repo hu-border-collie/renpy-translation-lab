@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.widgets.widget_helpers import mark_primary_button
 from execution.game_ingest import (
     folder_conflict_message,
     game_name_to_folder,
@@ -144,6 +145,7 @@ class GameIngestDialog(QDialog):
         self._buttons.rejected.connect(self.reject)
         self._ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._ok_button.setText("导入")
+        mark_primary_button(self._ok_button)
         # Keep Cancel in Chinese to match the rest of the workbench.
         cancel_btn = self._buttons.button(QDialogButtonBox.StandardButton.Cancel)
         if cancel_btn is not None:

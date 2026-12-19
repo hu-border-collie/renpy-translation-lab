@@ -1,10 +1,17 @@
 import unittest
+from unittest import mock
 
 try:
     from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent, QStandardItem, QStandardItemModel
+    from PySide6.QtGui import QMouseEvent, QPainter, QStandardItem, QStandardItemModel
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QStyleOptionViewItem, QTableWidget, QTableWidgetItem
+    from PySide6.QtWidgets import (
+        QApplication,
+        QStyle,
+        QStyleOptionViewItem,
+        QTableWidget,
+        QTableWidgetItem,
+    )
 
     from gui_qt.widgets.split_status_delegate import (
         SPLIT_ACTION_DATA_ROLE,
@@ -176,6 +183,38 @@ class GuiSplitStatusDelegateTests(unittest.TestCase):
         finally:
             gui_test_support.close_main_window(window)
             window.deleteLater()
+
+    def test_paint_forwards_has_focus_state_to_button_option(self):
+        table = QTableWidget(1, 1)
+        delegate = SplitStatusActionDelegate(table)
+        item = QTableWidgetItem("")
+        item.setData(
+            SPLIT_ACTION_DATA_ROLE,
+            split_action_item_payload(
+                selectable=True,
+                manifest_path=r"C:\pkg\part01\manifest.json",
+                part_label="part01/01",
+            ),
+        )
+        table.setItem(0, 0, item)
+        index = table.model().index(0, 0)
+        option = QStyleOptionViewItem()
+        option.rect = table.visualRect(index).adjusted(0, 0, 100, 32)
+        option.state = QStyle.StateFlag.State_Enabled | QStyle.StateFlag.State_HasFocus
+        option.widget = table
+
+        captured_states: list[QStyle.StateFlag] = []
+
+        def fake_draw_control(element, btn_option, painter, widget=None):
+            if element == QStyle.ControlElement.CE_PushButton:
+                captured_states.append(btn_option.state)
+
+        painter = mock.MagicMock(spec=QPainter)
+        with mock.patch.object(table.style(), "drawControl", side_effect=fake_draw_control):
+            delegate.paint(painter, option, index)
+
+        self.assertEqual(len(captured_states), 1)
+        self.assertTrue(bool(captured_states[0] & QStyle.StateFlag.State_HasFocus))
 
 
 if __name__ == "__main__":

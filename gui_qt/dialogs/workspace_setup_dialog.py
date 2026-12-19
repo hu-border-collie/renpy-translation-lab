@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from execution.games_registry import WorkspaceScene, plan_workspace_setup
+from gui_qt.widgets.widget_helpers import mark_primary_button
 from execution.renpy_sdk_install import (
     default_sdk_target,
     existing_valid_sdk,
@@ -147,6 +148,7 @@ class WorkspaceSetupDialog(QDialog):
         self._ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._ok_button.setText("接入工作区")
         self._ok_button.setObjectName("workspace_setup_ok_btn")
+        mark_primary_button(self._ok_button)
         cancel_btn = self._buttons.button(QDialogButtonBox.StandardButton.Cancel)
         if cancel_btn is not None:
             cancel_btn.setText("取消")

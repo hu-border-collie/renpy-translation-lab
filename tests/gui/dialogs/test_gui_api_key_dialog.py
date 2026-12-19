@@ -3,7 +3,9 @@ import unittest
 from gui_qt.settings.api_key_helpers import commit_pending_key, mask_api_key
 
 try:
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QDialogButtonBox
 
     from gui_qt.dialogs.api_key_dialog import ApiKeyDialog
 except ImportError as exc:
@@ -71,6 +73,28 @@ class GuiApiKeyDialogActiveKeyTests(unittest.TestCase):
             dialog._on_remove_selected()
             self.assertEqual(dialog.result_keys(), ["alpha-key-1111"])
             self.assertEqual(dialog.result_active_index(), 0)
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_enter_in_input_adds_key_without_closing_dialog_and_save_is_primary(self):
+        dialog = ApiKeyDialog(None, keys=[], title="管理测试 Key")
+        try:
+            button_box = dialog.findChild(QDialogButtonBox)
+            self.assertIsNotNone(button_box)
+            save_btn = button_box.button(QDialogButtonBox.StandardButton.Save)
+            self.assertTrue(save_btn.property("primary"))
+            self.assertFalse(save_btn.isDefault())
+            self.assertFalse(save_btn.autoDefault())
+            self.assertEqual(dialog.add_btn.objectName(), "secondary_btn")
+            self.assertFalse(dialog.add_btn.autoDefault())
+
+            dialog.show()
+            dialog.new_key_edit.setText("new-key-9999")
+            QTest.keyClick(dialog.new_key_edit, Qt.Key.Key_Return)
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(dialog.result_keys(), ["new-key-9999"])
+            self.assertEqual(dialog.new_key_edit.text(), "")
         finally:
             dialog.close()
             dialog.deleteLater()

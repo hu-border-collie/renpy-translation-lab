@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from quality_review import keyword_glossary_merge as merge_mod
+from gui_qt.widgets.widget_helpers import mark_primary_button
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
@@ -148,6 +149,7 @@ class KeywordMergeDialog(QDialog):
         if preview_btn is not None:
             preview_btn.clicked.connect(self._on_preview)
         if write_btn is not None:
+            mark_primary_button(write_btn)
             write_btn.clicked.connect(self._on_write)
         if cancel_btn is not None:
             cancel_btn.clicked.connect(self.reject)

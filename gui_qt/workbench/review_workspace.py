@@ -16,6 +16,7 @@ from quality_review import review_index
 from quality_review import review_workspace as service
 
 from ..user_copy import REVIEW_WORKSPACE_COPY as COPY
+from ..widgets.widget_helpers import mark_primary_button
 
 _ACTIVE_WORKERS: set[QThread] = set()
 
@@ -178,12 +179,17 @@ class ReviewWorkspaceWidget(QWidget):
         self._generation += 1
         if not self._save_if_dirty():
             message = QMessageBox(self)
+            message.setIcon(QMessageBox.Icon.Warning)
             message.setWindowTitle(COPY["draft_error"])
             message.setText(COPY["unsaved_warning"])
             message.setDetailedText(
                 f"{COPY['proposed']}:\n{self.proposed.toPlainText()}\n\n"
                 f"{COPY['reason']}:\n{self.reason.text()}"
             )
+            ok_btn = message.addButton("确定", QMessageBox.ButtonRole.AcceptRole)
+            mark_primary_button(ok_btn)
+            message.setDefaultButton(ok_btn)
+            message.setEscapeButton(ok_btn)
             message.exec()
         self._filter_timer.stop()
         self.manifest = None

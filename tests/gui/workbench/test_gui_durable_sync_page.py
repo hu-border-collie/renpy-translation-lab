@@ -454,8 +454,8 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                 {'id': 'sync-only', 'label': 'Sync', 'model': 'other', 'strategies': ('sync',)},
                 {'id': 'sc-batch', 'label': 'Batch', 'model': 'gemini-flash', 'strategies': ('sync', 'gemini_batch')},
             ]}),
-            mock.patch('gui_qt.app.QInputDialog.getText', return_value=('new-package', True)),
-            mock.patch('gui_qt.app.QInputDialog.getItem', side_effect=[
+            mock.patch('gui_qt.app.input_dialog_text', return_value=('new-package', True)),
+            mock.patch('gui_qt.app.input_dialog_item', side_effect=[
                 ('创建本地分包', True), ('Batch · gemini-flash [sc-batch]', True),
             ]) as choose,
             mock.patch.object(self.window, '_start_cli_command', return_value=True) as start,
@@ -504,8 +504,8 @@ class DurableSyncAppWiringTests(unittest.TestCase):
             manifest.write_text(json.dumps({"kind": "sugarcube_gemini_batch_offline"}), encoding="utf-8")
             with (
                 mock.patch.object(self.window, "_active_project_engine", return_value="sugarcube"),
-                mock.patch("gui_qt.app.QInputDialog.getItem", return_value=("提交分包", True)),
-                mock.patch("gui_qt.app.QInputDialog.getInt", return_value=(2, True)),
+                mock.patch("gui_qt.app.input_dialog_item", return_value=("提交分包", True)),
+                mock.patch("gui_qt.app.input_dialog_int", return_value=(2, True)),
                 mock.patch("gui_qt.app.QFileDialog.getOpenFileName", return_value=(str(manifest), "")),
                 mock.patch("gui_qt.app.message_box_question", side_effect=("no", "yes")),
                 mock.patch.object(self.window, "_submit_max_cost_from_config", return_value=4.0),
@@ -537,7 +537,7 @@ class DurableSyncAppWiringTests(unittest.TestCase):
             manifest.write_text(json.dumps({"kind": "sugarcube_gemini_batch_offline"}), encoding="utf-8")
             with (
                 mock.patch.object(self.window, "_active_project_engine", return_value="sugarcube"),
-                mock.patch("gui_qt.app.QInputDialog.getItem", return_value=("启动或继续 Sync 补译", True)),
+                mock.patch("gui_qt.app.input_dialog_item", return_value=("启动或继续 Sync 补译", True)),
                 mock.patch("gui_qt.app.QFileDialog.getOpenFileName", return_value=(str(manifest), "")),
                 mock.patch("gui_qt.app.message_box_question", side_effect=("no", "yes")),
                 mock.patch.object(self.window, "_start_cli_command", return_value=True) as start,

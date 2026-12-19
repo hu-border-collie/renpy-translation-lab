@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from execution import batch_export
+from gui_qt.widgets.widget_helpers import mark_primary_button
 
 EXPORT_ONLY_MODE = "export-only"
 APPLY_EXPORT_MODE = "apply-export"
@@ -171,6 +172,10 @@ class ExportWritebackDialog(QDialog):
         )
         self._ok_button = self._buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._ok_button.setText("继续")
+        mark_primary_button(self._ok_button)
+        cancel_btn = self._buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setText("取消")
         self._buttons.rejected.connect(self.reject)
         self._buttons.accepted.connect(self._accept)
         layout.addWidget(self._buttons)
@@ -239,6 +244,14 @@ class ExportWritebackDialog(QDialog):
                     )
                     notice = error
         self._notice_label.setText(notice)
+        tone = "danger" if error else "info"
+        if self._notice_label.property("tone") != tone:
+            self._notice_label.setProperty("tone", tone)
+            style = self._notice_label.style()
+            if style is not None:
+                style.unpolish(self._notice_label)
+                style.polish(self._notice_label)
+            self._notice_label.update()
         self._ok_button.setEnabled(root is not None and not error)
 
     def _accept(self) -> None:

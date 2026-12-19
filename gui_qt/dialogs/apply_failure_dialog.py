@@ -33,7 +33,7 @@ class ApplyFailureDialog(QDialog):
         layout.setSpacing(12)
 
         heading = QLabel(report.heading)
-        heading.setObjectName("writeback_status_label")
+        heading.setObjectName("dialog_heading")
         layout.addWidget(heading)
 
         message = QLabel(report.message)

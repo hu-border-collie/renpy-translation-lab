@@ -10,7 +10,12 @@ from foundation.atomic_io import AtomicWriteTransactionError
 from gui_qt.appearance.motion import attach_tab_transition
 from gui_qt.dialogs.project_analysis_review_dialog import UnifiedDiffHighlighter
 from gui_qt.user_copy import SUGARCUBE_MACRO_COPY as COPY
-from gui_qt.widgets.widget_helpers import message_box_information, message_box_question, message_box_warning
+from gui_qt.widgets.widget_helpers import (
+    mark_primary_button,
+    message_box_information,
+    message_box_question,
+    message_box_warning,
+)
 
 
 class SugarCubeMacroOptionsDialog(QDialog):
@@ -30,7 +35,9 @@ class SugarCubeMacroOptionsDialog(QDialog):
         hint.setWordWrap(True)
         layout.addRow(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(COPY['options_open'])
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_btn.setText(COPY['options_open'])
+        mark_primary_button(ok_btn)
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -75,6 +82,7 @@ class SugarCubeMacroDialog(QDialog):
         actions.addWidget(self.save_btn)
         actions.addStretch(1)
         self.publish_btn = QPushButton(COPY['publish'])
+        mark_primary_button(self.publish_btn)
         self.publish_btn.clicked.connect(self._publish)
         actions.addWidget(self.publish_btn)
         close_btn = QPushButton('关闭')

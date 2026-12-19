@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.motion import system_animations_enabled
 from gui_qt.appearance.theme import (
     current_effective_theme,
     current_theme_tokens,
@@ -247,17 +248,21 @@ class ToastNotification(QWidget):
     def _start_animations(self) -> None:
         """Start slide-up entrance and schedule auto-dismiss fade-out."""
         final_pos = self._position_at_bottom_center()
-        start_pos = QPoint(final_pos.x(), final_pos.y() + _SLIDE_OFFSET_PX)
-
         self.setWindowOpacity(1.0)
-        self.move(start_pos)
 
-        self._slide_anim = QPropertyAnimation(self, b"pos", self)
-        self._slide_anim.setStartValue(start_pos)
-        self._slide_anim.setEndValue(final_pos)
-        self._slide_anim.setDuration(_SLIDE_DURATION_MS)
-        self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._slide_anim.start()
+        if system_animations_enabled():
+            start_pos = QPoint(final_pos.x(), final_pos.y() + _SLIDE_OFFSET_PX)
+            self.move(start_pos)
+
+            self._slide_anim = QPropertyAnimation(self, b"pos", self)
+            self._slide_anim.setStartValue(start_pos)
+            self._slide_anim.setEndValue(final_pos)
+            self._slide_anim.setDuration(_SLIDE_DURATION_MS)
+            self._slide_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._slide_anim.start()
+        else:
+            self._slide_anim = None
+            self.move(final_pos)
 
         self._dismiss_timer = QTimer(self)
         self._dismiss_timer.setSingleShot(True)
@@ -267,6 +272,10 @@ class ToastNotification(QWidget):
 
     def _start_fade_out(self) -> None:
         """Fade window opacity out cleanly without displacing card drop shadow."""
+        if not system_animations_enabled():
+            self._fade_anim = None
+            self._on_fade_finished()
+            return
         self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade_anim.setStartValue(1.0)
         self._fade_anim.setEndValue(0.0)

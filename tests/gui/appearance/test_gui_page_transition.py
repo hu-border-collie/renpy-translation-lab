@@ -341,6 +341,23 @@ class PageTransitionControllerTests(unittest.TestCase):
         dialog.deleteLater()
         self._app.processEvents()
 
+    def test_resolve_backdrop_color_uses_active_theme_bg_surface(self) -> None:
+        from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS
+
+        host = QWidget()
+        host._theme_preference = "light"  # type: ignore[attr-defined]
+        self.assertEqual(
+            motion_mod._resolve_backdrop_color(host).name().upper(),
+            LIGHT_TOKENS["bg_surface"].upper(),
+        )
+        host._theme_preference = "dark"  # type: ignore[attr-defined]
+        self.assertEqual(
+            motion_mod._resolve_backdrop_color(host).name().upper(),
+            DARK_TOKENS["bg_surface"].upper(),
+        )
+        host.deleteLater()
+        self._app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
