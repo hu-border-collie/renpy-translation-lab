@@ -76,7 +76,7 @@ class EmptyStateWidget(QWidget):
         # ---- icon --------------------------------------------------------
         self._icon_label = QLabel(icon)
         self._icon_label.setObjectName("empty_state_icon")
-        icon_font = QFont()
+        icon_font = QFont(self.font())
         icon_font.setPixelSize(32)
         self._icon_label.setFont(icon_font)
         self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -89,8 +89,8 @@ class EmptyStateWidget(QWidget):
         # ---- title -------------------------------------------------------
         self._title_label = QLabel(title)
         self._title_label.setObjectName("empty_state_title")
-        title_font = QFont()
-        title_font.setPixelSize(15)
+        title_font = QFont(self.font())
+        title_font.setPixelSize(16)
         title_font.setWeight(QFont.Weight.DemiBold)
         self._title_label.setFont(title_font)
         self._title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -104,7 +104,7 @@ class EmptyStateWidget(QWidget):
         # ---- description -------------------------------------------------
         self._desc_label = QLabel(description)
         self._desc_label.setObjectName("empty_state_desc")
-        desc_font = QFont()
+        desc_font = QFont(self.font())
         desc_font.setPixelSize(12)
         self._desc_label.setFont(desc_font)
         self._desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -124,7 +124,6 @@ class EmptyStateWidget(QWidget):
             self._action_btn.setObjectName(
                 "primary_btn" if action_style == "primary" else "secondary_btn"
             )
-            self._action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self._action_btn.setSizePolicy(
                 QSizePolicy.Policy.Fixed,
                 QSizePolicy.Policy.Fixed,

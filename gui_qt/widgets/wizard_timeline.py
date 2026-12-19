@@ -57,7 +57,7 @@ class WizardTimeline(QWidget):
         self._anim_timer.timeout.connect(self._on_anim_tick)
         self._anim_tick_count = 0
 
-        self.setMinimumHeight(66)
+        self.setMinimumHeight(68)
         self.setMaximumHeight(80)
 
     def set_steps(self, steps: list[tuple[str, str]]) -> None:
@@ -194,13 +194,12 @@ class WizardTimeline(QWidget):
             painter.drawLine(x1 + radius + 1, y_center, x2 - radius - 1, y_center)
 
         # 2. Draw nodes and text
-        # Use standalone pixel-sized fonts. Copying QWidget.font() after QSS px
-        # rules leaves pointSize at -1 and can trigger Qt warnings when toggled.
-        font_index = QFont()
+        # Preserve the configured Fluent UI font family while using explicit px sizes.
+        font_index = QFont(self.font())
         font_index.setPixelSize(12)
         font_index.setWeight(QFont.Weight.DemiBold)
 
-        font_label = QFont()
+        font_label = QFont(self.font())
         font_label.setPixelSize(13)
         font_label_bold = QFont(font_label)
         font_label_bold.setWeight(QFont.Weight.DemiBold)

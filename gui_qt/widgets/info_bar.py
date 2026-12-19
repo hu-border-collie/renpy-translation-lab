@@ -76,11 +76,12 @@ class InfoBar(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setProperty("infoBar", True)
+        self.setMinimumHeight(48)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
         root = QHBoxLayout(self)
-        root.setContentsMargins(12, 8, 12, 8)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(12)
 
         self.icon_label = GlyphBadgeLabel("")
         self.icon_label.setObjectName("info_bar_icon")
@@ -90,7 +91,7 @@ class InfoBar(QFrame):
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(2)
+        text_col.setSpacing(4)
 
         self.title_label = QLabel("")
         self.title_label.setObjectName("info_bar_title")
@@ -123,9 +124,9 @@ class InfoBar(QFrame):
         self.action_button.clicked.connect(self.action_clicked.emit)
         root.addWidget(self.action_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.close_button = QPushButton("×")
+        self.close_button = QPushButton("")
         self.close_button.setObjectName("info_bar_close_btn")
-        self.close_button.setFixedSize(24, 24)
+        self.close_button.setFixedSize(32, 32)
         self.close_button.setAccessibleName(INFO_BAR_COPY["close_accessible_name"])
         self.close_button.setToolTip(INFO_BAR_COPY["close_tooltip"])
         self.close_button.clicked.connect(self._on_close_clicked)

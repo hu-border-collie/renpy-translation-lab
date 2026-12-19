@@ -51,7 +51,7 @@ class TaskControlSection(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
@@ -94,8 +94,8 @@ class TaskStatusSection(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         self.title_label = QLabel(title)
@@ -228,8 +228,8 @@ class TaskStatusActionRow(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
         layout = QGridLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setHorizontalSpacing(10)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setHorizontalSpacing(12)
         layout.setVerticalSpacing(4)
 
         self.title_label = QLabel(title)

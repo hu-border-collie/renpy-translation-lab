@@ -25,7 +25,11 @@ from PySide6.QtWidgets import (
 )
 
 from execution.games_registry import WorkspaceScene, plan_workspace_setup
-from gui_qt.widgets.widget_helpers import mark_primary_button
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+)
 from execution.renpy_sdk_install import (
     default_sdk_target,
     existing_valid_sdk,
@@ -125,7 +129,7 @@ class WorkspaceSetupDialog(QDialog):
         self._sdk_status_message: str = ""
 
         root = QVBoxLayout(self)
-        root.setSpacing(12)
+        configure_dialog_layout(root)
 
         self._stack = QStackedWidget()
         self._stack.setObjectName("workspace_setup_stack")
@@ -153,7 +157,7 @@ class WorkspaceSetupDialog(QDialog):
         if cancel_btn is not None:
             cancel_btn.setText("取消")
             cancel_btn.setObjectName("workspace_setup_cancel_btn")
-        root.addWidget(self._buttons)
+        add_dialog_footer(root, self._buttons)
 
         if initial_path is not None:
             self._set_path(Path(initial_path))
@@ -231,7 +235,7 @@ class WorkspaceSetupDialog(QDialog):
     def _build_sdk_page(self, page: QWidget) -> None:
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
 
         hint = QLabel(
             "工作区已就绪。可选择配置 Ren'Py SDK（可选，可稍后在设置中配置）。\n"

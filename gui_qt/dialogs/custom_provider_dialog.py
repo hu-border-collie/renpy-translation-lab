@@ -19,7 +19,11 @@ from PySide6.QtWidgets import (
 
 from gui_qt.settings.litellm_settings import validate_custom_provider_form
 from gui_qt.user_copy import CUSTOM_LITELLM_PROVIDER_COPY
-from gui_qt.widgets.widget_helpers import mark_primary_button
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+)
 
 
 class CustomLiteLLMProviderDialog(QDialog):
@@ -49,8 +53,7 @@ class CustomLiteLLMProviderDialog(QDialog):
         values = dict(provider) if isinstance(provider, Mapping) else {}
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        configure_dialog_layout(layout)
 
         intro = QLabel(CUSTOM_LITELLM_PROVIDER_COPY["dialog_intro"])
         intro.setWordWrap(True)
@@ -112,7 +115,7 @@ class CustomLiteLLMProviderDialog(QDialog):
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
         self._buttons = buttons
-        layout.addWidget(buttons)
+        add_dialog_footer(layout, buttons)
 
     def _on_accept(self) -> None:
         provider_id = self.id_edit.text().strip()

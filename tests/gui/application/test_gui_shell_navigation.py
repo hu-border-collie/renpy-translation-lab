@@ -46,8 +46,12 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.window.deleteLater()
 
     def _route_item(self, route: str):
-        row = self.window._shell_nav_rows[route]
-        return self.window.shell_nav.item(row)
+        item = self.window._shell_route_item(route)
+        self.assertIsNotNone(item, route)
+        return item
+
+    def _all_routes(self) -> list[str]:
+        return [route for _nav, _row, route in self.window._all_shell_nav_routes()]
 
     def test_single_primary_sidebar_and_default_batch_route(self) -> None:
         batch_route = _workbench_route(WorkbenchNavItem.TRANSLATION)
@@ -57,7 +61,9 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertTrue(self.window.workbench_nav.isHidden())
         # Settings categories remain a horizontal page-local selector.
         self.assertFalse(self.window.settings_nav.isHidden())
-        self.assertEqual(len(self.window._shell_nav_rows), 6)
+        self.assertEqual(len(self.window._shell_nav_rows), 5)
+        self.assertIn("settings", self.window._shell_footer_rows)
+        self.assertFalse(self.window.shell_nav_footer.isHidden())
         self.assertEqual(self.window._current_shell_route(), batch_route)
         self.assertEqual(self.window.statusBar().currentMessage(), "")
         self.assertTrue(self.window.statusBar().isHidden())
@@ -90,7 +96,7 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window.global_project_bar_label.text(), "当前项目")
         self.assertEqual(self.window.shell_nav.iconSize(), QSize(20, 20))
         self.assertIsInstance(self.window.shell_nav.itemDelegate(), ShellNavItemDelegate)
-        for route in self.window._shell_nav_rows:
+        for route in self._all_routes():
             item = self._route_item(route)
             self.assertFalse(item.icon().isNull(), route)
             self.assertTrue(item.text(), route)
@@ -165,7 +171,11 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window._current_shell_route(), "settings")
         self.assertEqual(
             self.window.shell_nav.currentRow(),
-            self.window._shell_nav_rows["settings"],
+            -1,
+        )
+        self.assertEqual(
+            self.window.shell_nav_footer.currentRow(),
+            self.window._shell_footer_rows["settings"],
         )
 
         self.window._set_work_mode(
@@ -184,6 +194,7 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.window._expand_diagnostics_log(switch_tab=True)
         self.assertEqual(self.window._current_shell_route(), "diagnostics")
         self.assertEqual(self.window.shell_nav.currentRow(), -1)
+        self.assertEqual(self.window.shell_nav_footer.currentRow(), -1)
 
     def test_running_lock_preserves_diagnostics_and_active_task_access(self) -> None:
         batch_route = _workbench_route(WorkbenchNavItem.TRANSLATION)
@@ -219,7 +230,7 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window._current_shell_route(), batch_route)
 
         self.window._set_task_running(False)
-        for route in self.window._shell_nav_rows:
+        for route in self._all_routes():
             self.assertTrue(
                 bool(self._route_item(route).flags() & Qt.ItemFlag.ItemIsEnabled),
                 route,
@@ -251,7 +262,7 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertTrue(self.window._task_running)
         self.assertFalse(self.window._context_switching_locked())
 
-        for route in self.window._shell_nav_rows:
+        for route in self._all_routes():
             self.assertTrue(
                 bool(self._route_item(route).flags() & Qt.ItemFlag.ItemIsEnabled),
                 route,
@@ -382,7 +393,7 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.window.runner.finished.emit(1)
         self.assertEqual(self.window.bootstrap_work_btn.text(), "准备工作目录")
         self.assertEqual(self.window.bootstrap_work_btn.objectName(), "secondary_btn")
-        for route in self.window._shell_nav_rows:
+        for route in self._all_routes():
             self.assertTrue(
                 bool(self._route_item(route).flags() & Qt.ItemFlag.ItemIsEnabled),
                 route,
@@ -557,7 +568,11 @@ class GuiShellNavigationTests(unittest.TestCase):
         settings_item = self._route_item("settings")
         self.assertTrue(settings_item.toolTip())
         self.assertFalse(settings_item.icon().isNull())
-        self.window.shell_nav.setCurrentRow(self.window._shell_nav_rows["settings"])
+        self.assertGreater(
+            self.window.shell_nav_footer.y(),
+            self.window.shell_nav.y(),
+        )
+        self.window._select_shell_nav_route("settings")
         self.assertEqual(self.window._current_shell_route(), "settings")
 
         # Ctrl+B restores expanded state.

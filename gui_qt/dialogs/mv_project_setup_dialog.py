@@ -20,7 +20,11 @@ from PySide6.QtWidgets import (
 from engine_adapters.project_config import resolve_project_configuration
 from engine_adapters.project_setup import build_mv_setup_config, mv_project_setup_status
 from gui_qt.user_copy import MV_PROJECT_COPY
-from gui_qt.widgets.widget_helpers import mark_primary_button
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+)
 
 
 class MvProjectSetupDialog(QDialog):
@@ -40,6 +44,7 @@ class MvProjectSetupDialog(QDialog):
         self.setObjectName("mv_project_setup_dialog")
         self.setMinimumWidth(650)
         layout = QVBoxLayout(self)
+        configure_dialog_layout(layout)
         hint = QLabel(MV_PROJECT_COPY["setup_message"])
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -83,7 +88,7 @@ class MvProjectSetupDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         self.buttons.accepted.connect(self._on_save)
         self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
+        add_dialog_footer(layout, self.buttons)
 
     def result_config(self) -> dict | None:
         return self._result_config

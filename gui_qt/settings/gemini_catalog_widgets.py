@@ -68,14 +68,14 @@ def create_gemini_catalog_list_editor(
     host.setProperty("catalog_kind", kind)
     layout = QVBoxLayout(host)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(6)
+    layout.setSpacing(8)
 
     model_list = QListWidget()
     host.setFocusProxy(model_list)
     model_list.setObjectName(f"gemini_catalog_list_{kind}")
     model_list.setAlternatingRowColors(True)
     model_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-    model_list.setMaximumHeight(110)
+    model_list.setMaximumHeight(112)
     model_list.setMinimumHeight(72)
     layout.addWidget(model_list)
 
