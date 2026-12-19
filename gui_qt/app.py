@@ -1251,13 +1251,18 @@ class MainWindow(QMainWindow):
 
     def _move_shell_nav(self, *, forward: bool) -> None:
         """Move the shell sidebar selection by one page, skipping section headers."""
-        entries = self._all_shell_nav_routes()
+        entries = [
+            (nav, row, route)
+            for nav, row, route in self._all_shell_nav_routes()
+            if nav.item(row).flags() & Qt.ItemFlag.ItemIsEnabled
+            and not nav.item(row).isHidden()
+        ]
         if not entries:
             return
         current_route = self._current_shell_route()
         current_index = next(
             (idx for idx, (_nav, _row, route) in enumerate(entries) if route == current_route),
-            -1,
+            -1 if forward else 0,
         )
         delta = 1 if forward else -1
         target_index = (current_index + delta) % len(entries)
@@ -2391,6 +2396,8 @@ class MainWindow(QMainWindow):
         status_bar.addPermanentWidget(self.safety_status_label)
         status_bar.setSizeGripEnabled(False)
         status_bar.hide()
+        # Keep progress and command results visible only while a message is active.
+        status_bar.messageChanged.connect(lambda message: status_bar.setVisible(bool(message)))
         self._refresh_shell_status()
 
     @staticmethod
@@ -7640,8 +7647,7 @@ class MainWindow(QMainWindow):
         toast: bool = False,
         style: ToastStyle = ToastStyle.SUCCESS,
     ) -> None:
-        """Record status text on the hidden status bar and optionally show a toast."""
-        self.statusBar().showMessage(message, duration_ms)
+        """Use a toast for brief confirmations without duplicating status feedback."""
         if toast and self.isVisible():
             ToastNotification.show_toast(
                 self,
@@ -7649,6 +7655,8 @@ class MainWindow(QMainWindow):
                 style,
                 duration_ms=duration_ms,
             )
+        else:
+            self.statusBar().showMessage(message, duration_ms)
 
     def _copy_to_clipboard(self, text: str, *, kind: str = "command") -> None:
         clipboard = QGuiApplication.clipboard()

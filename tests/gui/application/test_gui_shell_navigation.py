@@ -196,6 +196,13 @@ class GuiShellNavigationTests(unittest.TestCase):
         self.assertEqual(self.window.shell_nav.currentRow(), -1)
         self.assertEqual(self.window.shell_nav_footer.currentRow(), -1)
 
+    def test_status_bar_only_shows_while_a_message_is_active(self) -> None:
+        bar = self.window.statusBar()
+        bar.showMessage("下载中…")
+        self.assertFalse(bar.isHidden())
+        bar.clearMessage()
+        self.assertTrue(bar.isHidden())
+
     def test_running_lock_preserves_diagnostics_and_active_task_access(self) -> None:
         batch_route = _workbench_route(WorkbenchNavItem.TRANSLATION)
         self.window._activate_shell_route(batch_route)
@@ -222,6 +229,10 @@ class GuiShellNavigationTests(unittest.TestCase):
             bool(self._route_item("settings").flags() & Qt.ItemFlag.ItemIsEnabled)
         )
 
+        self.window._move_shell_nav(forward=True)
+        self.assertEqual(self.window._current_shell_route(), "settings")
+        self.window._move_shell_nav(forward=False)
+        self.assertEqual(self.window._current_shell_route(), batch_route)
         self.window._activate_shell_route("settings")
         self.assertEqual(self.window._current_shell_route(), "settings")
         self.window._expand_diagnostics_log(switch_tab=True)
