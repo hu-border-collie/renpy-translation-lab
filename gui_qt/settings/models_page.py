@@ -324,6 +324,7 @@ class ModelsSettingsPage(QObject):
         page, body, layout = build_settings_scroll_page("settings_models")
         routing_hint = QLabel(MODEL_ROUTING_RUNTIME_COPY["settings_hint"])
         routing_hint.setWordWrap(True)
+        routing_hint.setObjectName("config_hint_label")
         layout.addWidget(routing_hint)
         self.model_navigation_buttons = add_model_navigation(
             layout, lambda key: self._actions.navigate and self._actions.navigate(key),

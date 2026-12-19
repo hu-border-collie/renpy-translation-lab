@@ -178,6 +178,11 @@ class InfoBarWidgetTests(unittest.TestCase):
             self.assertTrue(bar.wordWrap())
             self.assertFalse(bar.action_button.isHidden())
             self.assertFalse(bar.close_button.isHidden())
+            self.assertGreaterEqual(bar.minimumHeight(), 48)
+            self.assertEqual(bar.close_button.width(), 32)
+            self.assertEqual(bar.close_button.height(), 32)
+            self.assertEqual(bar.close_button.text(), "")
+            self.assertTrue(bar.close_button.accessibleName())
 
             bar.set_tone("success")
             self.assertEqual(bar.property("tone"), "success")

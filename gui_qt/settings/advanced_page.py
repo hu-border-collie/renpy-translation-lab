@@ -340,7 +340,7 @@ class AdvancedSettingsPage(QObject):
     def _build_model_catalog_group(self, fields: Sequence[SettingField]) -> QWidget:
         group = QGroupBox("模型目录")
         outer = QVBoxLayout(group)
-        outer.setContentsMargins(14, 18, 14, 14)
+        outer.setContentsMargins(16, 20, 16, 16)
         outer.setSpacing(12)
 
         intro = QLabel(

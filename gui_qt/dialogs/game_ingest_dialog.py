@@ -19,7 +19,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui_qt.widgets.widget_helpers import mark_primary_button
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+)
 from execution.game_ingest import (
     folder_conflict_message,
     game_name_to_folder,
@@ -65,7 +69,7 @@ class GameIngestDialog(QDialog):
         self._source: Path | None = None
 
         layout = QVBoxLayout(self)
-        layout.setSpacing(12)
+        configure_dialog_layout(layout)
 
         hint = QLabel(
             "从游戏目录或 .zip 复制到工作区，整理为 Game_*/original/work/build 并加入总表。\n"
@@ -150,7 +154,7 @@ class GameIngestDialog(QDialog):
         cancel_btn = self._buttons.button(QDialogButtonBox.StandardButton.Cancel)
         if cancel_btn is not None:
             cancel_btn.setText("取消")
-        layout.addWidget(self._buttons)
+        add_dialog_footer(layout, self._buttons)
 
         self._refresh_preview()
 

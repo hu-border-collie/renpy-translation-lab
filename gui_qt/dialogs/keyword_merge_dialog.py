@@ -5,7 +5,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from quality_review import keyword_glossary_merge as merge_mod
-from gui_qt.widgets.widget_helpers import mark_primary_button
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+)
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
@@ -77,8 +81,7 @@ class KeywordMergeDialog(QDialog):
         self._result: KeywordMergeDialogResult | None = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+        configure_dialog_layout(layout)
 
         hint = QLabel(
             "请勾选要写入术语表的候选，确认前可用「预览写入」查看结果；"
@@ -153,7 +156,7 @@ class KeywordMergeDialog(QDialog):
             write_btn.clicked.connect(self._on_write)
         if cancel_btn is not None:
             cancel_btn.clicked.connect(self.reject)
-        layout.addWidget(buttons)
+        add_dialog_footer(layout, buttons)
 
         self.table.itemChanged.connect(self._on_item_changed)
         self._refresh_preview()

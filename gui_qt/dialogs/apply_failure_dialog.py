@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.reports.apply_failure_report import ApplyFailureReportView
+from gui_qt.widgets.widget_helpers import add_dialog_footer, configure_dialog_layout
 
 
 class ApplyFailureDialog(QDialog):
@@ -29,8 +30,7 @@ class ApplyFailureDialog(QDialog):
         self._report = report
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        configure_dialog_layout(layout)
 
         heading = QLabel(report.heading)
         heading.setObjectName("dialog_heading")
@@ -76,7 +76,7 @@ class ApplyFailureDialog(QDialog):
         close_btn = buttons.button(QDialogButtonBox.StandardButton.Close)
         if close_btn is not None:
             close_btn.setText("关闭")
-        layout.addWidget(buttons)
+        add_dialog_footer(layout, buttons)
 
     def _copy_report_path(self) -> None:
         self._copy_text(self._report.report_path)

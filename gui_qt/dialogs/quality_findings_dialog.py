@@ -30,6 +30,8 @@ from quality_review.quality_report_export import (
 
 from gui_qt.appearance.theme import current_theme_tokens
 from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
     message_box_information,
     message_box_question,
     message_box_warning,
@@ -79,8 +81,7 @@ class QualityFindingsDialog(QDialog):
         self._visible_items: list[object] = []
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
+        configure_dialog_layout(layout)
 
         heading = QLabel(report.heading)
         heading.setObjectName("dialog_heading")
@@ -180,7 +181,7 @@ class QualityFindingsDialog(QDialog):
         close_btn = buttons.button(QDialogButtonBox.StandardButton.Close)
         if close_btn is not None:
             close_btn.setText("关闭")
-        layout.addWidget(buttons)
+        add_dialog_footer(layout, buttons)
 
         self.ack_selected_btn.clicked.connect(
             lambda: self._apply_acknowledgement(selected_only=True)

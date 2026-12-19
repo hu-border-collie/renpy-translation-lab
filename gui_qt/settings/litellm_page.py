@@ -58,6 +58,7 @@ from providers.litellm_provider_config import (
 )
 
 from gui_qt.settings.api_key_helpers import mask_api_key
+from .page_chrome import build_settings_scroll_page, settings_form, settings_group
 from gui_qt.dialogs.custom_provider_dialog import CustomLiteLLMProviderDialog
 from gui_qt.settings.litellm_catalog_cache import (
     CatalogSnapshot,
@@ -653,56 +654,13 @@ class LiteLLMSettingsPage(QObject):
             self._message_information("无法安装 LiteLLM", message)
 
     def _build_scroll_page(self, object_name: str) -> tuple[QScrollArea, QWidget, QVBoxLayout]:
-        scroll = QScrollArea()
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setObjectName(f"{object_name}_scroll")
-        _style_themed_surface(scroll)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        viewport = scroll.viewport()
-        viewport.setObjectName(f"{object_name}_viewport")
-        _style_themed_surface(viewport)
-        content = QWidget()
-        content.setObjectName(f"{object_name}_content")
-        _style_themed_surface(content)
-        content_layout = QHBoxLayout(content)
-        content_layout.setContentsMargins(0, 0, 0, 0)
-        content_layout.setSpacing(0)
-        body = QWidget()
-        body.setObjectName("settings_page_body")
-        body.setProperty("settingsPage", object_name)
-        body.setMinimumWidth(0)
-        body.setMaximumWidth(16777215)
-        body.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.MinimumExpanding,
-        )
-        _style_themed_surface(body)
-        layout = QVBoxLayout(body)
-        layout.setContentsMargins(20, 18, 20, 20)
-        layout.setSpacing(14)
-        content_layout.addWidget(body, 1)
-        scroll.setWidget(content)
-        return scroll, body, layout
+        return build_settings_scroll_page(object_name)
 
     def _settings_group(self, title: str) -> tuple[QGroupBox, QVBoxLayout]:
-        group = QGroupBox(title)
-        layout = QVBoxLayout(group)
-        layout.setSpacing(10)
-        layout.setContentsMargins(14, 18, 14, 14)
-        return group, layout
+        return settings_group(title)
 
     def _settings_form(self, group: QGroupBox) -> QFormLayout:
-        form = QFormLayout(group)
-        form.setObjectName("settings_form")
-        form.setContentsMargins(14, 18, 14, 14)
-        form.setHorizontalSpacing(16)
-        form.setVerticalSpacing(10)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        return form
+        return settings_form(group)
 
     def _configure_editable_model_combo(self, combo: NoWheelComboBox) -> None:
         combo.setEditable(True)
@@ -712,6 +670,7 @@ class LiteLLMSettingsPage(QObject):
         page, body, layout = self._build_scroll_page("settings_litellm")
         hint = QLabel(SETTINGS_MODEL_ENTRY_COPY["litellm_hint"])
         hint.setWordWrap(True)
+        hint.setObjectName("config_hint_label")
         layout.addWidget(hint)
         self.model_navigation_buttons = add_model_navigation(
             layout, lambda key: self._actions.navigate and self._actions.navigate(key),

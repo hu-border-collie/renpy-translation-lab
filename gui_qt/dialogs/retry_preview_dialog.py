@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.reports.retry_report import RetryPreviewReport
+from gui_qt.widgets.widget_helpers import add_dialog_footer, configure_dialog_layout
 
 
 class RetryPreviewDialog(QDialog):
@@ -36,8 +37,7 @@ class RetryPreviewDialog(QDialog):
         self._confirmed = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        configure_dialog_layout(layout)
 
         heading = QLabel(report.heading)
         heading.setObjectName("dialog_heading")
@@ -86,7 +86,7 @@ class RetryPreviewDialog(QDialog):
             close_btn.setObjectName("secondary_btn")
         buttons.accepted.connect(self._on_confirm)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        add_dialog_footer(layout, buttons)
 
     @property
     def confirmed(self) -> bool:

@@ -9,9 +9,12 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
     QDialogButtonBox,
+    QFrame,
     QInputDialog,
+    QLayout,
     QMessageBox,
     QTabWidget,
+    QVBoxLayout,
 )
 
 if TYPE_CHECKING:
@@ -52,6 +55,40 @@ def mark_primary_button(button: QAbstractButton | None) -> None:
             style.unpolish(button)
             style.polish(button)
         button.update()
+
+
+def configure_dialog_layout(
+    layout: QLayout,
+    *,
+    margins: int = 24,
+    spacing: int = 12,
+) -> None:
+    """Apply WinUI 3 ContentDialog padding and 4px-grid vertical spacing."""
+    layout.setContentsMargins(margins, margins, margins, margins)
+    layout.setSpacing(spacing)
+
+
+def make_dialog_footer_divider() -> QFrame:
+    """Build the 1px horizontal divider separating dialog body from commands."""
+    divider = QFrame()
+    divider.setObjectName("dialog_footer_divider")
+    divider.setFrameShape(QFrame.Shape.HLine)
+    divider.setFixedHeight(1)
+    return divider
+
+
+def add_dialog_footer(
+    layout: QVBoxLayout,
+    footer: "QWidget | QLayout",
+) -> QFrame:
+    """Append a ContentDialog hairline divider followed by the footer widget/layout."""
+    divider = make_dialog_footer_divider()
+    layout.addWidget(divider)
+    if isinstance(footer, QLayout):
+        layout.addLayout(footer)
+    else:
+        layout.addWidget(footer)
+    return divider
 
 
 def _style_input_dialog(dialog: QInputDialog, title: str, label: str) -> None:
