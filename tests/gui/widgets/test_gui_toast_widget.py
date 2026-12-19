@@ -148,6 +148,59 @@ class ToastWidgetTests(unittest.TestCase):
                 parent.deleteLater()
                 app.processEvents()
 
+    def test_closing_a_toast_during_entrance_keeps_the_new_stack_position(self):
+        app = QApplication.instance() or QApplication([])
+        parent = QWidget()
+        parent.resize(480, 320)
+        with mock.patch("gui_qt.widgets.toast_widget.system_animations_enabled", return_value=True):
+            first = ToastNotification.show_toast(parent, "first")
+            second = ToastNotification.show_toast(parent, "second")
+            try:
+                first.close()
+                self.assertEqual(second._slide_anim.state(), second._slide_anim.State.Stopped)
+                self.assertEqual(second.pos(), second._position_at_bottom_center())
+            finally:
+                second.close()
+                parent.deleteLater()
+                app.processEvents()
+
+    def test_concurrent_toasts_stack_and_support_hover_pause_and_click_dismiss(self):
+        app = QApplication.instance() or QApplication([])
+        parent = QWidget()
+        parent.resize(480, 320)
+        with mock.patch(
+            "gui_qt.widgets.toast_widget.system_animations_enabled",
+            return_value=False,
+        ):
+            first = ToastNotification.show_toast(parent, "第一条", ToastStyle.SUCCESS, duration_ms=5000)
+            second = ToastNotification.show_toast(parent, "第二条", ToastStyle.WARNING, duration_ms=5000)
+            try:
+                self.assertLess(second.y(), first.y())
+                self.assertTrue(first._dismiss_timer.isActive())
+                from PySide6.QtCore import QEvent, QPointF, Qt
+                from PySide6.QtGui import QEnterEvent, QMouseEvent
+
+                first.enterEvent(QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+                self.assertFalse(first._dismiss_timer.isActive())
+                first.leaveEvent(QEvent(QEvent.Type.Leave))
+                self.assertTrue(first._dismiss_timer.isActive())
+
+                click = QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(10, 10),
+                    QPointF(10, 10),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                first.mousePressEvent(click)
+                self.assertFalse(first.isVisible())
+            finally:
+                first.close()
+                second.close()
+                parent.deleteLater()
+                app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

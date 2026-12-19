@@ -287,7 +287,7 @@ class ProfilesSettingsPage(QObject):
             section.setObjectName(f"profiles_{key}_page")
             section_layout = QVBoxLayout(section)
             section_layout.setContentsMargins(0, 0, 0, 0)
-            section_layout.setSpacing(14)
+            section_layout.setSpacing(16)
             self._sections.append(section)
             section_layouts.append(section_layout)
         routes_section, profiles_section, providers_section = section_layouts
@@ -325,7 +325,7 @@ class ProfilesSettingsPage(QObject):
         notice_layout.addWidget(self.legacy_fields_label)
 
         action_row = QHBoxLayout()
-        action_row.setSpacing(10)
+        action_row.setSpacing(8)
 
         self.create_btn = QPushButton(MODEL_PROFILES_PAGE_COPY["create_button"])
         self.create_btn.setObjectName("profiles_create_btn")
@@ -667,7 +667,7 @@ class ProfilesSettingsPage(QObject):
         layout.addWidget(hint)
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(10)
+        grid.setVerticalSpacing(12)
         for column, key in enumerate(("route_override", "route_profile", "route_strategy")):
             label = QLabel(MODEL_PROFILES_PAGE_COPY[key])
             label.setObjectName("settings_description_label")

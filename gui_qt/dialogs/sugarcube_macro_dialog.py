@@ -11,6 +11,9 @@ from gui_qt.appearance.motion import attach_tab_transition
 from gui_qt.dialogs.project_analysis_review_dialog import UnifiedDiffHighlighter
 from gui_qt.user_copy import SUGARCUBE_MACRO_COPY as COPY
 from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    make_dialog_footer_divider,
     mark_primary_button,
     message_box_information,
     message_box_question,
@@ -25,6 +28,7 @@ class SugarCubeMacroOptionsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(COPY['options_title'])
         layout = QFormLayout(self)
+        configure_dialog_layout(layout)
         self.draft = QLineEdit()
         self.draft.setPlaceholderText(str(default_draft))
         layout.addRow(COPY['draft_path'], self.draft)
@@ -41,6 +45,7 @@ class SugarCubeMacroOptionsDialog(QDialog):
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('取消')
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        layout.addRow(make_dialog_footer_divider())
         layout.addRow(buttons)
 
     def selections(self):
@@ -59,6 +64,7 @@ class SugarCubeMacroDialog(QDialog):
         self.resize(850, 620)
 
         layout = QVBoxLayout(self)
+        configure_dialog_layout(layout)
         location = QLabel(str(self._workspace.target))
         location.setWordWrap(True)
         layout.addWidget(location)
@@ -88,7 +94,7 @@ class SugarCubeMacroDialog(QDialog):
         close_btn = QPushButton('关闭')
         close_btn.clicked.connect(self.reject)
         actions.addWidget(close_btn)
-        layout.addLayout(actions)
+        add_dialog_footer(layout, actions)
         self.editor.textChanged.connect(self._refresh)
         self._refresh()
 

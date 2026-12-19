@@ -164,9 +164,9 @@ class RevisionPage(QFrame):
             QSizePolicy.Policy.Minimum,
         )
         corpus_layout = QGridLayout(self.corpus_result)
-        corpus_layout.setContentsMargins(12, 10, 12, 10)
-        corpus_layout.setHorizontalSpacing(10)
-        corpus_layout.setVerticalSpacing(5)
+        corpus_layout.setContentsMargins(16, 12, 16, 12)
+        corpus_layout.setHorizontalSpacing(12)
+        corpus_layout.setVerticalSpacing(8)
         self.corpus_result_title = QLabel(REVISION_CORPUS_COPY["result_title"])
         self.corpus_result_title.setObjectName("revision_corpus_result_title")
         corpus_layout.addWidget(self.corpus_result_title, 0, 0, 1, 2)
@@ -193,7 +193,7 @@ class RevisionPage(QFrame):
 
         corpus_actions = QFrame(self.corpus_result)
         corpus_actions_layout = QGridLayout(corpus_actions)
-        corpus_actions_layout.setContentsMargins(0, 2, 0, 0)
+        corpus_actions_layout.setContentsMargins(0, 4, 0, 0)
         corpus_actions_layout.setHorizontalSpacing(8)
         self.corpus_open_output_btn = QPushButton(
             REVISION_CORPUS_COPY["open_output_dir"]
@@ -219,8 +219,8 @@ class RevisionPage(QFrame):
             QSizePolicy.Policy.Minimum,
         )
         proposal_layout = QGridLayout(self.proposal_result)
-        proposal_layout.setContentsMargins(12, 8, 12, 8)
-        proposal_layout.setHorizontalSpacing(10)
+        proposal_layout.setContentsMargins(16, 12, 16, 12)
+        proposal_layout.setHorizontalSpacing(12)
         proposal_layout.setVerticalSpacing(4)
         self.proposal_result_title = QLabel(REVISION_PROPOSAL_COPY["result_title"])
         self.proposal_result_title.setObjectName("revision_proposal_result_title")

@@ -558,7 +558,7 @@ from gui_qt.widgets.log_highlighter import LogHighlighter
 from gui_qt.appearance.status_icons import StatusBadge
 from gui_qt.widgets.info_bar import InfoBar
 from gui_qt.widgets.shell_nav_delegate import ShellNavItemDelegate
-from gui_qt.widgets.toast_widget import ToastNotification
+from gui_qt.widgets.toast_widget import ToastNotification, ToastStyle
 
 # #348 P3: each work mode maps to the routing stage whose resolved profile is
 # shown as a workflow fact.
@@ -952,6 +952,7 @@ class MainWindow(QMainWindow):
         self._advanced_setting_error_labels: dict[str, QLabel] = {}
         self._settings_nav_rows: dict[str, int] = {}
         self._shell_nav_rows: dict[str, int] = {}
+        self._shell_footer_rows: dict[str, int] = {}
         self._shell_section_items: list[QListWidgetItem] = []
         self._shell_nav_dispatching = False
         self._sidebar_compact = False
@@ -1250,17 +1251,23 @@ class MainWindow(QMainWindow):
 
     def _move_shell_nav(self, *, forward: bool) -> None:
         """Move the shell sidebar selection by one page, skipping section headers."""
-        rows = self.shell_nav.count()
-        if rows <= 0:
+        entries = [
+            (nav, row, route)
+            for nav, row, route in self._all_shell_nav_routes()
+            if nav.item(row).flags() & Qt.ItemFlag.ItemIsEnabled
+            and not nav.item(row).isHidden()
+        ]
+        if not entries:
             return
+        current_route = self._current_shell_route()
+        current_index = next(
+            (idx for idx, (_nav, _row, route) in enumerate(entries) if route == current_route),
+            -1 if forward else 0,
+        )
         delta = 1 if forward else -1
-        next_row = self.shell_nav.currentRow()
-        for _ in range(rows):
-            next_row = (next_row + delta) % rows
-            item = self.shell_nav.item(next_row)
-            if item is not None and item.data(Qt.ItemDataRole.UserRole):
-                self.shell_nav.setCurrentRow(next_row)
-                return
+        target_index = (current_index + delta) % len(entries)
+        nav, row, _route = entries[target_index]
+        nav.setCurrentRow(row)
 
     def _ensure_focused_widget_visible(self, _old, new) -> None:
         """Scroll the enclosing scroll area so the focused control stays visible.
@@ -1389,7 +1396,7 @@ class MainWindow(QMainWindow):
 
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(8, 12, 8, 12)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
         self._app_sidebar_layout = layout
 
         self.sidebar_collapse_btn = QPushButton("")
@@ -1427,7 +1434,7 @@ class MainWindow(QMainWindow):
         )
         brand_copy_layout = QVBoxLayout(self._sidebar_brand_text)
         brand_copy_layout.setContentsMargins(0, 0, 0, 0)
-        brand_copy_layout.setSpacing(1)
+        brand_copy_layout.setSpacing(2)
         self.sidebar_brand_title = QLabel(APP_BRAND_COPY["name"])
         self.sidebar_brand_title.setObjectName("sidebar_brand_title")
         self.sidebar_brand_title.setWordWrap(False)
@@ -1473,6 +1480,33 @@ class MainWindow(QMainWindow):
         self.shell_nav.currentRowChanged.connect(self._on_shell_nav_row_changed)
         layout.addWidget(self.shell_nav, 1)
 
+        self._sidebar_footer_divider = QFrame()
+        self._sidebar_footer_divider.setObjectName("sidebar_footer_divider")
+        self._sidebar_footer_divider.setFrameShape(QFrame.Shape.HLine)
+        self._sidebar_footer_divider.setFixedHeight(1)
+        layout.addWidget(self._sidebar_footer_divider)
+
+        self.shell_nav_footer = QListWidget()
+        self.shell_nav_footer.setObjectName("shell_nav_footer")
+        self.shell_nav_footer.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.shell_nav_footer.setFrameShape(QFrame.Shape.NoFrame)
+        self.shell_nav_footer.setSpacing(1)
+        self.shell_nav_footer.setIconSize(QSize(20, 20))
+        self.shell_nav_footer.setMouseTracking(True)
+        self._shell_nav_footer_delegate = ShellNavItemDelegate(self.shell_nav_footer)
+        self.shell_nav_footer.setItemDelegate(self._shell_nav_footer_delegate)
+        self.shell_nav_footer.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.shell_nav_footer.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.shell_nav_footer.setFixedHeight(44)
+        self.shell_nav_footer.currentRowChanged.connect(
+            self._on_shell_nav_footer_row_changed
+        )
+        layout.addWidget(self.shell_nav_footer, 0)
+
         self._set_sidebar_compact(
             False,
             user_initiated=False,
@@ -1508,6 +1542,9 @@ class MainWindow(QMainWindow):
         nav = getattr(self, "shell_nav", None)
         if nav is not None:
             nav.viewport().update()
+        footer = getattr(self, "shell_nav_footer", None)
+        if footer is not None:
+            footer.viewport().update()
         sync_timer = getattr(self, "_layout_sync_timer", None)
         if sync_timer is not None:
             sync_timer.start()
@@ -1642,6 +1679,9 @@ class MainWindow(QMainWindow):
         delegate = getattr(self, "_shell_nav_delegate", None)
         if delegate is not None:
             delegate.set_compact(compact)
+        footer_delegate = getattr(self, "_shell_nav_footer_delegate", None)
+        if footer_delegate is not None:
+            footer_delegate.set_compact(compact)
 
         collapse_btn = getattr(self, "sidebar_collapse_btn", None)
         if collapse_btn is not None:
@@ -1685,6 +1725,9 @@ class MainWindow(QMainWindow):
                 nav = getattr(self, "shell_nav", None)
                 if nav is not None:
                     nav.viewport().update()
+                footer = getattr(self, "shell_nav_footer", None)
+                if footer is not None:
+                    footer.viewport().update()
 
             def _on_finished() -> None:
                 if getattr(self, "_sidebar_anim", None) is anim:
@@ -1707,12 +1750,12 @@ class MainWindow(QMainWindow):
         header = QFrame()
         header.setObjectName("page_header")
         layout = QHBoxLayout(header)
-        layout.setContentsMargins(24, 14, 20, 14)
+        layout.setContentsMargins(24, 12, 24, 12)
         layout.setSpacing(16)
 
         copy = QVBoxLayout()
         copy.setContentsMargins(0, 0, 0, 0)
-        copy.setSpacing(2)
+        copy.setSpacing(4)
         self.shell_breadcrumb_label = QLabel("工作流 / 批量翻译")
         self.shell_breadcrumb_label.setObjectName("shell_breadcrumb_label")
         self.shell_page_title = QLabel("批量翻译")
@@ -1776,10 +1819,53 @@ class MainWindow(QMainWindow):
         self.shell_nav.addItem(item)
         self._shell_nav_rows[route] = self.shell_nav.row(item)
 
+    def _add_shell_footer_route(
+        self,
+        route: str,
+        label: str,
+    ) -> None:
+        item = QListWidgetItem(label)
+        item.setData(Qt.ItemDataRole.UserRole, route)
+        item.setToolTip(label)
+        self.shell_nav_footer.addItem(item)
+        self._shell_footer_rows[route] = self.shell_nav_footer.row(item)
+
+    def _all_shell_nav_routes(self) -> list[tuple[QListWidget, int, str]]:
+        entries: list[tuple[QListWidget, int, str]] = []
+        nav = getattr(self, "shell_nav", None)
+        if nav is not None:
+            for route, row in self._shell_nav_rows.items():
+                entries.append((nav, row, route))
+        footer = getattr(self, "shell_nav_footer", None)
+        if footer is not None:
+            for route, row in self._shell_footer_rows.items():
+                entries.append((footer, row, route))
+        return entries
+
+    def _shell_route_item(self, route: str) -> QListWidgetItem | None:
+        row = self._shell_nav_rows.get(route)
+        if row is not None and getattr(self, "shell_nav", None) is not None:
+            return self.shell_nav.item(row)
+        footer_row = self._shell_footer_rows.get(route)
+        if footer_row is not None and getattr(self, "shell_nav_footer", None) is not None:
+            return self.shell_nav_footer.item(footer_row)
+        return None
+
+    def _select_shell_nav_route(self, route: str) -> None:
+        row = self._shell_nav_rows.get(route)
+        if row is not None and getattr(self, "shell_nav", None) is not None:
+            self.shell_nav.setCurrentRow(row)
+            return
+        footer_row = self._shell_footer_rows.get(route)
+        if footer_row is not None and getattr(self, "shell_nav_footer", None) is not None:
+            self.shell_nav_footer.setCurrentRow(footer_row)
+
     def _populate_shell_nav(self) -> None:
-        """Populate the selected third-concept information architecture."""
+        """Populate the NavigationView rail with Settings pinned in PaneFooter."""
         self.shell_nav.clear()
+        self.shell_nav_footer.clear()
         self._shell_nav_rows = {}
+        self._shell_footer_rows = {}
         self._shell_section_items = []
 
         self._add_shell_section("工作流")
@@ -1806,8 +1892,7 @@ class MainWindow(QMainWindow):
             workbench_nav_spec(WorkbenchNavItem.CONTEXT).label,
         )
 
-        self._add_shell_section("系统")
-        self._add_shell_route(
+        self._add_shell_footer_route(
             _SHELL_ROUTE_SETTINGS,
             "设置",
         )
@@ -1817,6 +1902,14 @@ class MainWindow(QMainWindow):
         if row < 0 or self._shell_nav_dispatching:
             return
         item = self.shell_nav.item(row)
+        route = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if route:
+            self._activate_shell_route(str(route))
+
+    def _on_shell_nav_footer_row_changed(self, row: int) -> None:
+        if row < 0 or self._shell_nav_dispatching:
+            return
+        item = self.shell_nav_footer.item(row)
         route = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         if route:
             self._activate_shell_route(str(route))
@@ -1933,18 +2026,29 @@ class MainWindow(QMainWindow):
         nav = getattr(self, "shell_nav", None)
         if nav is None:
             return
+        footer = getattr(self, "shell_nav_footer", None)
         route = self._current_shell_route()
         self._shell_nav_dispatching = True
         blocked = nav.blockSignals(True)
+        footer_blocked = footer.blockSignals(True) if footer is not None else False
         try:
             row = self._shell_nav_rows.get(route)
+            footer_row = self._shell_footer_rows.get(route)
             if row is None:
                 nav.setCurrentRow(-1)
                 nav.clearSelection()
             else:
                 nav.setCurrentRow(row)
+            if footer is not None:
+                if footer_row is None:
+                    footer.setCurrentRow(-1)
+                    footer.clearSelection()
+                else:
+                    footer.setCurrentRow(footer_row)
         finally:
             nav.blockSignals(blocked)
+            if footer is not None:
+                footer.blockSignals(footer_blocked)
             self._shell_nav_dispatching = False
         self._update_shell_header(route)
         self.header_log_btn.setChecked(route == _SHELL_ROUTE_DIAGNOSTICS)
@@ -2152,8 +2256,8 @@ class MainWindow(QMainWindow):
             f"{_SHELL_WORKBENCH_PREFIX}"
             f"{workbench_nav_for_work_mode(self._current_work_mode()).value}"
         )
-        for route, row in self._shell_nav_rows.items():
-            item = nav.item(row)
+        for nav_widget, row, route in self._all_shell_nav_routes():
+            item = nav_widget.item(row)
             if item is None:
                 continue
             enabled = True
@@ -2292,6 +2396,8 @@ class MainWindow(QMainWindow):
         status_bar.addPermanentWidget(self.safety_status_label)
         status_bar.setSizeGripEnabled(False)
         status_bar.hide()
+        # Keep progress and command results visible only while a message is active.
+        status_bar.messageChanged.connect(lambda message: status_bar.setVisible(bool(message)))
         self._refresh_shell_status()
 
     @staticmethod
@@ -2427,7 +2533,7 @@ class MainWindow(QMainWindow):
 
         if compact:
             self.global_project_bar_label.setVisible(False)
-            layout.setContentsMargins(10, 6, 10, 6)
+            layout.setContentsMargins(12, 8, 12, 8)
             layout.setVerticalSpacing(0)
             layout.addWidget(self.global_project_path_edit, 0, 0)
             layout.addWidget(self.global_project_actions, 0, 1)
@@ -2438,7 +2544,7 @@ class MainWindow(QMainWindow):
         else:
             self.global_project_bar_label.setVisible(True)
             layout.setContentsMargins(12, 8, 12, 8)
-            layout.setVerticalSpacing(6)
+            layout.setVerticalSpacing(8)
             layout.addWidget(self.global_project_bar_label, 0, 0, 1, 2)
             layout.addWidget(self.global_project_path_edit, 1, 0, 1, 2)
             layout.addWidget(self.global_project_actions, 2, 0, 1, 2)
@@ -2492,8 +2598,8 @@ class MainWindow(QMainWindow):
         right.setObjectName("workbench_content")
         self._style_themed_surface(right)
         layout = QVBoxLayout(right)
-        layout.setContentsMargins(20, 18, 20, 20)
-        layout.setSpacing(14)
+        layout.setContentsMargins(24, 16, 24, 20)
+        layout.setSpacing(12)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         right_scroll.setWidget(right)
         outer.addWidget(right_scroll, 1)
@@ -2602,7 +2708,7 @@ class MainWindow(QMainWindow):
         self.workbench_primary.setObjectName("workbench_primary")
         primary_layout = QVBoxLayout(self.workbench_primary)
         primary_layout.setContentsMargins(0, 0, 0, 0)
-        primary_layout.setSpacing(14)
+        primary_layout.setSpacing(12)
         self.project_environment_bar = self._build_global_project_bar()
         primary_layout.addWidget(self.project_environment_bar)
         self.workbench_body = QWidget()
@@ -2610,7 +2716,7 @@ class MainWindow(QMainWindow):
         self._style_themed_surface(self.workbench_body)
         body_layout = QVBoxLayout(self.workbench_body)
         body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(14)
+        body_layout.setSpacing(12)
         # The coordinator clears this top alignment only while a project gate
         # owns the page and should fill the remaining workbench height.
         body_layout.addWidget(
@@ -2633,7 +2739,7 @@ class MainWindow(QMainWindow):
         self._mode_frame = mode_frame
         mode_outer = QVBoxLayout(mode_frame)
         mode_outer.setContentsMargins(12, 8, 12, 8)
-        mode_outer.setSpacing(6)
+        mode_outer.setSpacing(8)
 
         self.work_mode_hint_label = QLabel()
         self.work_mode_hint_label.setWordWrap(True)
@@ -2658,7 +2764,7 @@ class MainWindow(QMainWindow):
         action_frame.setObjectName("action_frame")
         self._action_frame = action_frame
         action_outer = QVBoxLayout(action_frame)
-        action_outer.setContentsMargins(12, 10, 12, 10)
+        action_outer.setContentsMargins(16, 12, 16, 12)
         action_outer.setSpacing(8)
         action_outer.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
@@ -2695,7 +2801,7 @@ class MainWindow(QMainWindow):
         self._workbench_actions_column = actions_column
         actions_column_layout = QVBoxLayout(actions_column)
         actions_column_layout.setContentsMargins(0, 0, 0, 0)
-        actions_column_layout.setSpacing(10)
+        actions_column_layout.setSpacing(8)
         actions_column_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         actions_column.setSizePolicy(
             QSizePolicy.Policy.Expanding,
@@ -2750,7 +2856,7 @@ class MainWindow(QMainWindow):
         self._style_themed_surface(doctor_tab)
         doctor_layout = QVBoxLayout(doctor_tab)
         doctor_layout.setContentsMargins(12, 12, 12, 12)
-        doctor_layout.setSpacing(6)
+        doctor_layout.setSpacing(8)
         # Stack empty CTA vs summary so they never share the same column height
         # (VBox + dual stretch caused multi-line empty description to collapse).
         self.doctor_page_stack = QStackedWidget()
@@ -2762,7 +2868,7 @@ class MainWindow(QMainWindow):
         self._style_themed_surface(doctor_summary_page)
         doctor_summary_layout = QVBoxLayout(doctor_summary_page)
         doctor_summary_layout.setContentsMargins(0, 0, 0, 0)
-        doctor_summary_layout.setSpacing(6)
+        doctor_summary_layout.setSpacing(8)
         self.doctor_status_label = StatusBadge("doctor_status_label")
         doctor_summary_layout.addWidget(self.doctor_status_label)
         self.doctor_summary_scroll = QScrollArea()
@@ -2782,7 +2888,7 @@ class MainWindow(QMainWindow):
         self._style_themed_surface(doctor_content)
         doctor_content_layout = QVBoxLayout(doctor_content)
         doctor_content_layout.setContentsMargins(0, 0, 0, 0)
-        doctor_content_layout.setSpacing(6)
+        doctor_content_layout.setSpacing(8)
         self.doctor_message_label = QLabel()
         self.doctor_message_label.setWordWrap(True)
         self.doctor_message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -2918,7 +3024,7 @@ class MainWindow(QMainWindow):
         self._style_themed_surface(workflow_content)
         workflow_layout = QVBoxLayout(workflow_content)
         workflow_layout.setContentsMargins(12, 12, 12, 12)
-        workflow_layout.setSpacing(6)
+        workflow_layout.setSpacing(8)
         self.workflow_status_label = StatusBadge("workflow_status_label")
         workflow_layout.addWidget(self.workflow_status_label)
         # P3 / #166: empty CTA when there is no project / no resumable progress yet.
@@ -3014,7 +3120,7 @@ class MainWindow(QMainWindow):
         self._style_themed_surface(writeback_tab)
         writeback_layout = QVBoxLayout(writeback_tab)
         writeback_layout.setContentsMargins(12, 12, 12, 12)
-        writeback_layout.setSpacing(10)
+        writeback_layout.setSpacing(8)
         writeback_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.writeback_status_label = StatusBadge("writeback_status_label")
         writeback_layout.addWidget(self.writeback_status_label)
@@ -3196,8 +3302,8 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Minimum,
         )
         outer = QVBoxLayout(frame)
-        outer.setContentsMargins(12, 10, 12, 10)
-        outer.setSpacing(6)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(8)
 
         title = QLabel("高级工具")
         title.setObjectName("action_group_label")
@@ -3777,8 +3883,8 @@ class MainWindow(QMainWindow):
         self.settings_nav.setObjectName("settings_nav")
         self.settings_nav.setAccessibleName(SETTINGS_MODEL_ENTRY_COPY["category_navigation"])
         self.settings_nav.setToolTip(SETTINGS_MODEL_ENTRY_COPY["category_tooltip"])
-        self.settings_nav.setFixedHeight(50)
-        self.settings_nav.setSpacing(1)
+        self.settings_nav.setFixedHeight(44)
+        self.settings_nav.setSpacing(4)
         self.settings_nav.setFrameShape(QFrame.Shape.NoFrame)
         self.settings_nav.setFlow(QListView.Flow.LeftToRight)
         self.settings_nav.setMovement(QListView.Movement.Static)
@@ -3840,7 +3946,7 @@ class MainWindow(QMainWindow):
         action_bar = QFrame()
         action_bar.setObjectName("settings_action_bar")
         action_layout = QHBoxLayout(action_bar)
-        action_layout.setContentsMargins(12, 10, 12, 10)
+        action_layout.setContentsMargins(16, 12, 16, 12)
         action_layout.setSpacing(8)
         self.settings_action_context_label = QLabel(
             SETTINGS_WORKSPACE_IMMEDIATE_SAVE
@@ -5354,7 +5460,7 @@ class MainWindow(QMainWindow):
             chosen = chosen_label
 
         line_edit.setText(canonical_abs_path(chosen))
-        self.statusBar().showMessage(f"已填入查找到的 Ren'Py SDK：{chosen}", 6000)
+        self._notify_status(f"已填入查找到的 Ren'Py SDK：{chosen}", duration_ms=4000, toast=True)
         self._append_log(f"查找 Ren'Py SDK：已选择 {chosen}")
 
     def _configure_editable_model_combo(self, combo: NoWheelComboBox) -> None:
@@ -5418,7 +5524,7 @@ class MainWindow(QMainWindow):
         self._diagnostics_tab = tab
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(12, 16, 12, 12)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
 
         diag_hint = QLabel(
             "查看当前任务的上下文、复现命令、任务记录与原始命令输出。"
@@ -5534,7 +5640,7 @@ class MainWindow(QMainWindow):
         self._style_themed_surface(context_content)
         context_layout = QVBoxLayout(context_content)
         context_layout.setContentsMargins(12, 12, 12, 12)
-        context_layout.setSpacing(10)
+        context_layout.setSpacing(12)
 
         self.diagnostics_status_label = StatusBadge("diagnostics_status_label")
         context_layout.addWidget(self.diagnostics_status_label)
@@ -5546,7 +5652,7 @@ class MainWindow(QMainWindow):
         facts_frame = QFrame()
         facts_frame.setObjectName("diagnostics_facts_frame")
         facts_layout = QVBoxLayout(facts_frame)
-        facts_layout.setContentsMargins(10, 10, 10, 10)
+        facts_layout.setContentsMargins(12, 12, 12, 12)
         self.diagnostics_facts_label = QLabel()
         self.diagnostics_facts_label.setWordWrap(True)
         self.diagnostics_facts_label.setObjectName("diagnostics_facts_label")
@@ -5559,7 +5665,7 @@ class MainWindow(QMainWindow):
         self.diagnostics_paths_host = QWidget()
         self.diagnostics_paths_layout = QVBoxLayout(self.diagnostics_paths_host)
         self.diagnostics_paths_layout.setContentsMargins(0, 0, 0, 0)
-        self.diagnostics_paths_layout.setSpacing(6)
+        self.diagnostics_paths_layout.setSpacing(8)
         context_layout.addWidget(self.diagnostics_paths_host)
         context_layout.addStretch()
         context_scroll.setWidget(context_content)
@@ -5626,7 +5732,7 @@ class MainWindow(QMainWindow):
         self.diagnostics_log_panel = log_panel
         log_panel_layout = QVBoxLayout(log_panel)
         log_panel_layout.setContentsMargins(0, 4, 0, 0)
-        log_panel_layout.setSpacing(6)
+        log_panel_layout.setSpacing(8)
         log_title = QLabel(DIAGNOSTICS_LOG_COPY["section_label"])
         log_title.setObjectName("diagnostics_section_label")
         log_panel_layout.addWidget(log_title)
@@ -6225,22 +6331,23 @@ class MainWindow(QMainWindow):
             if page is not None:
                 page.apply_action_icons(resources_dir, dark=dark)
 
-        nav = getattr(self, "shell_nav", None)
-        if nav is not None:
-            for route, row in self._shell_nav_rows.items():
-                item = nav.item(row)
-                icon_name = _SHELL_ROUTE_ICONS.get(route)
-                if item is not None and icon_name is not None:
-                    item.setIcon(
-                        fluent_icon(
-                            resources_dir,
-                            icon_name,
-                            dark=dark,
-                            role="nav",
-                            size=20,
-                        )
+        for nav_widget, row, route in self._all_shell_nav_routes():
+            item = nav_widget.item(row)
+            icon_name = _SHELL_ROUTE_ICONS.get(route)
+            if item is not None and icon_name is not None:
+                item.setIcon(
+                    fluent_icon(
+                        resources_dir,
+                        icon_name,
+                        dark=dark,
+                        role="nav",
+                        size=20,
                     )
-            nav.viewport().update()
+                )
+        for nav_attr in ("shell_nav", "shell_nav_footer"):
+            nav_widget = getattr(self, nav_attr, None)
+            if nav_widget is not None:
+                nav_widget.viewport().update()
 
         collapse_btn = getattr(self, "sidebar_collapse_btn", None)
         if isinstance(collapse_btn, QPushButton):
@@ -7532,6 +7639,25 @@ class MainWindow(QMainWindow):
                 self._clear_layout(child_layout)
                 child_layout.deleteLater()
 
+    def _notify_status(
+        self,
+        message: str,
+        *,
+        duration_ms: int = 3500,
+        toast: bool = False,
+        style: ToastStyle = ToastStyle.SUCCESS,
+    ) -> None:
+        """Use a toast for brief confirmations without duplicating status feedback."""
+        if toast and self.isVisible():
+            ToastNotification.show_toast(
+                self,
+                message,
+                style,
+                duration_ms=duration_ms,
+            )
+        else:
+            self.statusBar().showMessage(message, duration_ms)
+
     def _copy_to_clipboard(self, text: str, *, kind: str = "command") -> None:
         clipboard = QGuiApplication.clipboard()
         if clipboard is not None:
@@ -7540,11 +7666,11 @@ class MainWindow(QMainWindow):
             message = "路径已复制到剪贴板。"
         else:
             message = "命令已复制到剪贴板。"
-        self.statusBar().showMessage(message, 3000)
+        self._notify_status(message, duration_ms=3000, toast=True)
 
     def _on_clear_log(self) -> None:
         self._clear_log_view()
-        self.statusBar().showMessage("运行日志已清空。", 3000)
+        self._notify_status("运行日志已清空。", duration_ms=3000, toast=True)
 
     def _resolve_diagnostics_manifest_path(self) -> str | None:
         if self._workflow is not None and self._workflow.manifest_path:

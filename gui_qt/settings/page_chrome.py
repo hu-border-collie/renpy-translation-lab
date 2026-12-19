@@ -29,7 +29,7 @@ class SettingsMasterDetail(QWidget):
         self._wide: bool | None = None
         self._grid = QGridLayout(self)
         self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setSpacing(14)
+        self._grid.setSpacing(16)
         self._reflow(False)
 
     def resizeEvent(self, event) -> None:
@@ -111,8 +111,8 @@ def build_settings_scroll_page(
     )
     style_themed_surface(body)
     layout = QVBoxLayout(body)
-    layout.setContentsMargins(20, 18, 20, 20)
-    layout.setSpacing(14)
+    layout.setContentsMargins(24, 20, 24, 24)
+    layout.setSpacing(16)
     content_layout.addWidget(body, 1)
     scroll.setWidget(content)
     return scroll, body, layout
@@ -121,17 +121,17 @@ def build_settings_scroll_page(
 def settings_group(title: str) -> tuple[QGroupBox, QVBoxLayout]:
     group = QGroupBox(title)
     layout = QVBoxLayout(group)
-    layout.setSpacing(10)
-    layout.setContentsMargins(14, 18, 14, 14)
+    layout.setSpacing(12)
+    layout.setContentsMargins(16, 20, 16, 16)
     return group, layout
 
 
 def settings_form(group: QGroupBox) -> QFormLayout:
     form = QFormLayout(group)
     form.setObjectName("settings_form")
-    form.setContentsMargins(14, 18, 14, 14)
+    form.setContentsMargins(16, 20, 16, 16)
     form.setHorizontalSpacing(16)
-    form.setVerticalSpacing(10)
+    form.setVerticalSpacing(12)
     form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
     form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
     form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)

@@ -30,7 +30,11 @@ from PySide6.QtWidgets import (
 )
 
 from execution import batch_export
-from gui_qt.widgets.widget_helpers import mark_primary_button
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+)
 
 EXPORT_ONLY_MODE = "export-only"
 APPLY_EXPORT_MODE = "apply-export"
@@ -80,7 +84,7 @@ class ExportWritebackDialog(QDialog):
         self._choice: ExportWritebackChoice | None = None
 
         layout = QVBoxLayout(self)
-        layout.setSpacing(12)
+        configure_dialog_layout(layout)
 
         hint = QLabel(
             "选择导出目录后执行「仅导出」或「写回并导出」。"
@@ -178,7 +182,7 @@ class ExportWritebackDialog(QDialog):
             cancel_btn.setText("取消")
         self._buttons.rejected.connect(self.reject)
         self._buttons.accepted.connect(self._accept)
-        layout.addWidget(self._buttons)
+        add_dialog_footer(layout, self._buttons)
 
         self._refresh()
 

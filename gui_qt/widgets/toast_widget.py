@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from enum import Enum, auto
+from weakref import WeakKeyDictionary
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -79,6 +80,8 @@ _SLIDE_DURATION_MS = 220
 _CORNER_RADIUS = 8
 _SHADOW_BLUR_RADIUS = 20
 _SHADOW_OFFSET_Y = 4
+_STACK_GAP_PX = 8
+_ACTIVE_TOASTS: WeakKeyDictionary[QWidget, list[ToastNotification]] = WeakKeyDictionary()
 
 
 class _ToastCard(QFrame):
@@ -147,12 +150,14 @@ class ToastNotification(QWidget):
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.Tool
-            | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._dismissing = False
+        self._slide_anim: QPropertyAnimation | None = None
+        self._fade_anim: QPropertyAnimation | None = None
+        self._dismiss_timer: QTimer | None = None
 
         self._card = _ToastCard(self)
         self._shadow_effect = QGraphicsDropShadowEffect(self._card)
@@ -176,13 +181,13 @@ class ToastNotification(QWidget):
     def _setup_ui(self, message: str) -> None:
         """Build the outer shadow-padded container and inner flyout card."""
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(12, 8, 12, 14)
+        outer.setContentsMargins(12, 8, 12, 16)
         outer.setSpacing(0)
         outer.addWidget(self._card)
 
         layout = QHBoxLayout(self._card)
-        layout.setContentsMargins(14, 10, 16, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(12)
 
         self._icon_label = GlyphBadgeLabel(_ICON_TEXT[self._style])
         self._icon_label.setObjectName("toast_icon")
@@ -235,18 +240,57 @@ class ToastNotification(QWidget):
     # ------------------------------------------------------------------
 
     def _position_at_bottom_center(self) -> QPoint:
-        """Position the flyout above the bottom center of the parent widget."""
+        """Position the flyout above the bottom center, stacked above active siblings."""
         parent = self.parentWidget()
         if parent is None:
             return QPoint(0, 0)
 
         parent_rect = parent.rect()
         x = parent_rect.center().x() - self.width() // 2
-        y = parent_rect.bottom() - self.height() - 24
+        offset_y = 0
+        for sibling in _ACTIVE_TOASTS.get(parent, ()):
+            if sibling is self:
+                break
+            offset_y += sibling.height() + _STACK_GAP_PX
+        y = parent_rect.bottom() - self.height() - 24 - offset_y
         return parent.mapToGlobal(QPoint(x, y))
+
+    @classmethod
+    def _register_toast(cls, toast: ToastNotification) -> None:
+        parent = toast.parentWidget()
+        if parent is None:
+            return
+        stack = _ACTIVE_TOASTS.setdefault(parent, [])
+        if toast not in stack:
+            stack.append(toast)
+
+    @classmethod
+    def _unregister_toast(cls, toast: ToastNotification) -> None:
+        parent = toast.parentWidget()
+        if parent is None:
+            return
+        stack = _ACTIVE_TOASTS.get(parent)
+        if not stack:
+            return
+        try:
+            stack.remove(toast)
+        except ValueError:
+            return
+        if not stack:
+            _ACTIVE_TOASTS.pop(parent, None)
+            return
+        for remaining in list(stack):
+            try:
+                # An in-flight entrance would otherwise restore the old stack position.
+                if remaining._slide_anim is not None:
+                    remaining._slide_anim.stop()
+                remaining.move(remaining._position_at_bottom_center())
+            except RuntimeError:
+                continue
 
     def _start_animations(self) -> None:
         """Start slide-up entrance and schedule auto-dismiss fade-out."""
+        self._register_toast(self)
         final_pos = self._position_at_bottom_center()
         self.setWindowOpacity(1.0)
 
@@ -270,8 +314,30 @@ class ToastNotification(QWidget):
         self._dismiss_timer.timeout.connect(self._start_fade_out)
         self._dismiss_timer.start()
 
+    def enterEvent(self, event) -> None:  # noqa: N802
+        if self._dismiss_timer is not None and self._dismiss_timer.isActive():
+            self._dismiss_timer.stop()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if not self._dismissing and self._dismiss_timer is not None:
+            self._dismiss_timer.start()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._start_fade_out()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def _start_fade_out(self) -> None:
         """Fade window opacity out cleanly without displacing card drop shadow."""
+        if self._dismissing:
+            return
+        self._dismissing = True
+        if self._dismiss_timer is not None:
+            self._dismiss_timer.stop()
         if not system_animations_enabled():
             self._fade_anim = None
             self._on_fade_finished()
@@ -286,5 +352,10 @@ class ToastNotification(QWidget):
 
     def _on_fade_finished(self) -> None:
         """Close and delete once fade-out completes."""
+        self._unregister_toast(self)
         self.close()
         self.deleteLater()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._unregister_toast(self)
+        super().closeEvent(event)

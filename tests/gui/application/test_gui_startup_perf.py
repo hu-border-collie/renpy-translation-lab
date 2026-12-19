@@ -214,9 +214,7 @@ class GuiStartupPerfTests(unittest.TestCase):
                 ) as read_manifest:
                     for _ in range(3):
                         for target in ("settings", route):
-                            self.window.shell_nav.setCurrentRow(
-                                self.window._shell_nav_rows[target]
-                            )
+                            self.window._select_shell_nav_route(target)
                             self._app.processEvents()
                             self.assertEqual(self.window._current_shell_route(), target)
                     read_manifest.assert_not_called()

@@ -40,7 +40,13 @@ QWidget#context_library_panel {
 QFrame#app_sidebar {
     background-color: ${bg_surface_alt};
     border: none;
-    border-right: 1px solid ${border_light};
+}
+
+QFrame#sidebar_footer_divider {
+    background-color: ${border_light};
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
 }
 
 QPushButton#sidebar_collapse_btn {
@@ -78,29 +84,32 @@ QLabel#sidebar_brand_subtitle {
     font-weight: 600;
 }
 
-QListWidget#shell_nav {
+QListWidget#shell_nav,
+QListWidget#shell_nav_footer {
     background-color: transparent;
     border: none;
     outline: none;
     padding: 2px 0;
 }
 
-QListWidget#shell_nav::item {
+QListWidget#shell_nav::item,
+QListWidget#shell_nav_footer::item {
     background-color: transparent;
     border: none;
     padding: 0;
 }
 
 QListWidget#shell_nav::item:hover,
-QListWidget#shell_nav::item:selected {
+QListWidget#shell_nav::item:selected,
+QListWidget#shell_nav_footer::item:hover,
+QListWidget#shell_nav_footer::item:selected {
     background-color: transparent;
     color: inherit;
 }
 
 QFrame#page_header {
-    background-color: ${bg_surface};
+    background-color: ${bg_window};
     border: none;
-    border-bottom: 1px solid ${border_light};
 }
 
 /* Windows 11 Mica shell chrome (opt-in via gui.backdrop=mica; keeps content layer opaque) */
@@ -197,7 +206,7 @@ QPushButton#header_log_btn {
     border: 1px solid transparent;
     border-radius: 4px;
     color: ${fg_primary};
-    font-weight: 500;
+    font-weight: 400;
     min-width: 86px;
     padding: 6px 10px;
 }
@@ -272,7 +281,7 @@ QToolButton#doctor_details_toggle {
     border-radius: 0;
     color: ${fg_hint};
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 400;
     padding: 0;
     margin: 0;
     min-height: 20px;
@@ -330,8 +339,10 @@ QLineEdit#api_key_input {
 }
 
 QLineEdit#api_key_input:focus {
-    border-color: ${border_api_input_focus};
+    border: 1px solid ${border_api_input};
+    border-bottom: 2px solid ${border_api_input_focus};
     background-color: ${bg_api_input_focus};
+    padding-bottom: 7px;
 }
 
 QListWidget#api_key_list {
@@ -398,7 +409,9 @@ QTabBar::tab:disabled {
 
 QTabWidget#main_tabs::pane {
     border: none;
-    border-radius: 0;
+    border-top: 1px solid ${border_card};
+    border-left: 1px solid ${border_card};
+    border-top-left-radius: 8px;
     background-color: ${bg_surface};
     top: 0;
 }
@@ -450,25 +463,31 @@ QListWidget#settings_nav {
     background-color: ${bg_surface};
     border: none;
     border-bottom: 1px solid ${border_light};
-    padding: 8px 16px;
+    padding: 4px 16px;
     outline: none;
 }
 
 QListWidget#settings_nav::item {
-    color: ${fg_body};
+    color: ${tab_fg};
     padding: 6px 10px;
-    margin: 0 1px;
-    border-radius: 4px;
+    margin: 0 2px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    font-weight: 600;
 }
 
 QListWidget#settings_nav::item:selected {
-    background-color: ${badge_info_bg};
-    color: ${accent_primary};
+    background-color: transparent;
+    color: ${tab_fg_selected};
+    border-bottom: 2px solid ${tab_border_selected};
     font-weight: 600;
 }
 
 QListWidget#settings_nav::item:hover:!selected {
-    background-color: ${bg_secondary_hover};
+    background-color: ${bg_subtle_hover};
+    color: ${tab_fg_hover};
+    border-bottom: 2px solid ${tab_border_hover};
 }
 
 QListWidget#workbench_nav {
@@ -495,10 +514,15 @@ QLabel#sync_mode_warning {
     border-radius: 4px;
     padding: 8px 10px;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: 400;
 }
 
 /* Fluent 2 InfoBar banners across page notices and writeback feedback */
+QFrame#task_page_notice,
+QFrame[infoBar="true"] {
+    min-height: 44px;
+}
+
 QFrame#task_page_notice[tone="info"],
 QFrame[infoBar="true"][tone="info"] {
     background-color: ${badge_info_bg};
@@ -530,7 +554,7 @@ QFrame[infoBar="true"][tone="danger"] {
 QLabel#info_bar_icon {
     border-radius: 9px;
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
     color: ${fg_on_accent};
     border: none;
 }
@@ -555,7 +579,7 @@ QLabel#info_bar_title {
     color: ${fg_primary};
     background: transparent;
     border: none;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
 }
 
@@ -563,7 +587,7 @@ QLabel#info_bar_body {
     color: ${fg_primary};
     background: transparent;
     border: none;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 400;
 }
 
@@ -600,6 +624,8 @@ QPushButton#info_bar_close_btn {
     padding: 0;
     font-size: 14px;
     font-weight: 600;
+    qproperty-icon: url("${indicator_dir}/close.svg");
+    qproperty-iconSize: 12px 12px;
 }
 
 QPushButton#info_bar_close_btn:hover {
@@ -920,14 +946,14 @@ QTabWidget#main_tabs QTabBar#profiles_section_tabs::tab {
 
 QTabBar#profiles_section_tabs::tab:selected,
 QTabWidget#main_tabs QTabBar#profiles_section_tabs::tab:selected {
-    background-color: ${badge_info_bg};
+    background-color: transparent;
     color: ${tab_fg_selected};
     border-bottom-color: ${tab_border_selected};
 }
 
 QTabBar#profiles_section_tabs::tab:hover:!selected,
 QTabWidget#main_tabs QTabBar#profiles_section_tabs::tab:hover:!selected {
-    background-color: ${bg_secondary_hover};
+    background-color: ${bg_subtle_hover};
     color: ${tab_fg_hover};
 }
 
@@ -1122,8 +1148,8 @@ QGroupBox[compactModelSettings="true"] {
 
 /* Label styling */
 QLabel {
-    color: ${fg_secondary};
-    font-weight: 500;
+    color: ${fg_primary};
+    font-weight: 400;
 }
 
 /* Shared form primitives keep native light backgrounds out of dark mode. */
@@ -1156,7 +1182,9 @@ QPlainTextEdit:focus,
 QSpinBox:focus,
 QDoubleSpinBox:focus {
     background-color: ${bg_input_focus};
-    border: 2px solid ${accent_primary};
+    border: 1px solid ${border_default};
+    border-bottom: 2px solid ${accent_primary};
+    padding-bottom: 5px;
 }
 
 QLineEdit:disabled,
@@ -1276,12 +1304,16 @@ QComboBox QLineEdit:focus {
 }
 
 QComboBox:hover {
-    border-color: ${accent_primary_hover};
+    background-color: ${bg_button_hover};
+    border-color: ${border_hover};
+    border-bottom-color: ${border_input_bottom};
 }
 
 QComboBox:focus {
-    border: 2px solid ${accent_primary};
+    border: 1px solid ${border_default};
+    border-bottom: 2px solid ${accent_primary};
     background-color: ${bg_input_focus};
+    padding-bottom: 5px;
 }
 
 QComboBox:disabled {
@@ -1988,12 +2020,19 @@ QTableWidget#custom_provider_table:focus {
 }
 
 /* Keep the same marks on standalone controls and checkable review cells. */
-QCheckBox::indicator,
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border: 1px solid ${fg_table_header};
+    border-radius: 4px;
+    background-color: ${bg_table};
+}
+
 QTableWidget::indicator {
     width: 14px;
     height: 14px;
     border: 1px solid ${fg_table_header};
-    border-radius: 3px;
+    border-radius: 4px;
     background-color: ${bg_table};
 }
 
@@ -2210,6 +2249,13 @@ QLabel#workspace_setup_sdk_status[tone="danger"] {
     color: ${badge_danger_fg};
 }
 
+QFrame#dialog_footer_divider {
+    background-color: ${border_light};
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
+}
+
 /* Empty-state placeholder labels */
 QLabel#empty_state_icon {
     color: ${fg_muted};
@@ -2217,7 +2263,7 @@ QLabel#empty_state_icon {
 }
 
 QLabel#empty_state_title {
-    color: ${fg_secondary};
+    color: ${fg_primary};
     background: transparent;
 }
 
@@ -2229,7 +2275,7 @@ QLabel#empty_state_desc {
 /* Fluent 2 flyout toast notification styling */
 QLabel#toast_icon {
     font-size: 11px;
-    font-weight: 700;
+    font-weight: 600;
     color: ${fg_on_semantic};
     background-color: ${toast_success_bg};
     border: none;
@@ -2250,7 +2296,7 @@ QLabel#toast_icon[toastStyle="error"] {
 
 QLabel#toast_message {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 400;
     color: ${toast_fg};
     background: transparent;
     border: none;

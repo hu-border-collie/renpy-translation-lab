@@ -21,7 +21,11 @@ from PySide6.QtWidgets import (
 )
 
 from quality_review import revision_selection
-from gui_qt.widgets.widget_helpers import mark_primary_button
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+)
 
 from gui_qt.user_copy import REVISION_PROPOSAL_COPY
 
@@ -55,8 +59,7 @@ class RevisionProposalSelectionDialog(QDialog):
         self.setMinimumSize(760, 500)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(7)
+        configure_dialog_layout(layout)
 
         hint = QLabel(
             REVISION_PROPOSAL_COPY["selection_hint"]
@@ -70,8 +73,8 @@ class RevisionProposalSelectionDialog(QDialog):
         layout.addWidget(self.summary_label)
 
         filters = QGridLayout()
-        filters.setHorizontalSpacing(6)
-        filters.setVerticalSpacing(5)
+        filters.setHorizontalSpacing(8)
+        filters.setVerticalSpacing(8)
         self.reason_combo = self._filter_combo("原因")
         self.file_combo = self._filter_combo("文件")
         self.status_combo = self._filter_combo("状态")
@@ -128,7 +131,7 @@ class RevisionProposalSelectionDialog(QDialog):
             cancel_btn.setText("取消")
         buttons.accepted.connect(self._accept_selection)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        add_dialog_footer(layout, buttons)
 
         self.reason_combo.currentIndexChanged.connect(self._refresh_table)
         self.file_combo.currentIndexChanged.connect(self._refresh_table)

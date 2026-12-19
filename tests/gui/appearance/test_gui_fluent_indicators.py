@@ -195,3 +195,19 @@ class FluentIndicatorTests(unittest.TestCase):
         ):
             with self.subTest(snippet=snippet):
                 self.assertIn(snippet, qss)
+
+    def test_qss_contains_batch2_fluent_controls_and_shell_rules(self):
+        qss = (_RESOURCES / "app_template.qss").read_text(encoding="utf-8")
+        for snippet in (
+            "border-bottom: 2px solid ${accent_primary};",
+            "border-top-left-radius: 8px;",
+            "QFrame#sidebar_footer_divider",
+            "QListWidget#shell_nav_footer",
+            "QFrame#dialog_footer_divider",
+            "close.svg",
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertIn(snippet, qss)
+        self.assertNotIn("font-weight: 700;", qss)
+        self.assertNotIn("QLabel {\n    color: ${fg_secondary};\n    font-weight: 500;", qss)
+        self.assertNotIn("QComboBox:hover {\n    border-color: ${accent_primary_hover};", qss)

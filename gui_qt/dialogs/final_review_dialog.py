@@ -10,7 +10,11 @@ from PySide6.QtWidgets import (
 )
 
 from quality_review.final_review import REVISION_STATE_APPLIED, SELECTION_STATE_SELECTED
-from gui_qt.widgets.widget_helpers import mark_primary_button
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+)
 
 
 class FinalReviewFindingsDialog(QDialog):
@@ -19,6 +23,7 @@ class FinalReviewFindingsDialog(QDialog):
         self.setWindowTitle("选择需要订正的问题")
         self.resize(1100, 620)
         layout = QVBoxLayout(self)
+        configure_dialog_layout(layout)
         hint = QLabel("最终审校默认只报告。勾选的问题会先生成订正预览；此操作不会修改 .rpy 文件。")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -65,7 +70,7 @@ class FinalReviewFindingsDialog(QDialog):
             cancel_btn.setText("取消")
         buttons.accepted.connect(self._accept_selection)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        add_dialog_footer(layout, buttons)
         self.table.itemChanged.connect(self._sync_accept_enabled)
         self._sync_accept_enabled()
 

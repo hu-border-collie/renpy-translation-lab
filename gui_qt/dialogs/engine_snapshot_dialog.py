@@ -31,7 +31,11 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.appearance.motion import attach_tab_transition
-from gui_qt.widgets.widget_helpers import message_box_warning
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    message_box_warning,
+)
 from gui_qt.workbench.engine_snapshot_actions import (
     MAX_REUSE_CANDIDATES,
     collect_engine_snapshot_overview,
@@ -83,6 +87,7 @@ class EngineSnapshotDialog(QDialog):
         self.resize(1040, 700)
 
         outer = QVBoxLayout(self)
+        configure_dialog_layout(outer, margins=16)
         snapshots_supported = engine_supports_operation(engine, "export-project-snapshot")
         intro = QLabel(ENGINE_SNAPSHOT_COPY["dialog_intro" if snapshots_supported else "overview_only_intro"])
         intro.setWordWrap(True)
@@ -108,7 +113,7 @@ class EngineSnapshotDialog(QDialog):
         self.close_btn.setObjectName("engine_snapshot_close_btn")
         self.close_btn.clicked.connect(self.reject)
         close_row.addWidget(self.close_btn)
-        outer.addLayout(close_row)
+        add_dialog_footer(outer, close_row)
 
         index = max(0, min(int(start_tab or 0), self.tabs.count() - 1))
         self.tabs.setCurrentIndex(index if self.tabs.isTabEnabled(index) else 0)

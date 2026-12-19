@@ -45,8 +45,8 @@ class TranslationTargetSection(QFrame):
         self._updating = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(6)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
 
         title = QLabel(TRANSLATION_TARGET_COPY["section_title"])
         title.setObjectName("translation_target_title")

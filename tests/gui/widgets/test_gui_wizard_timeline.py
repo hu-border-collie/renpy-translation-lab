@@ -97,6 +97,17 @@ class WizardTimelineAnimationTests(unittest.TestCase):
         timeline.hide()
         self.assertFalse(timeline._anim_timer.isActive())
 
+    def test_empty_state_uses_arrow_cursor_and_16px_title(self):
+        from PySide6.QtCore import Qt
+        from gui_qt.widgets.empty_state import EmptyStateWidget
+
+        widget = EmptyStateWidget("", "标题", "描述", action_text="去设置")
+        try:
+            self.assertEqual(widget._title_label.font().pixelSize(), 16)
+            self.assertEqual(widget._action_btn.cursor().shape(), Qt.CursorShape.ArrowCursor)
+        finally:
+            widget.deleteLater()
+
     def test_reduced_motion_disables_pulse_timer(self):
         timeline = WizardTimeline()
         timeline.set_steps([("build", "准备"), ("submit", "提交")])

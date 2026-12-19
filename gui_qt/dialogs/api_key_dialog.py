@@ -15,7 +15,12 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.settings.api_key_helpers import commit_pending_key, mask_api_key
-from gui_qt.widgets.widget_helpers import mark_primary_button, message_box_information
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    configure_dialog_layout,
+    mark_primary_button,
+    message_box_information,
+)
 
 
 _DEFAULT_INTRO = (
@@ -56,8 +61,7 @@ class ApiKeyDialog(QDialog):
             self._active_index = 0
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        configure_dialog_layout(layout)
 
         intro_label = QLabel(str(intro or _DEFAULT_INTRO))
         intro_label.setWordWrap(True)
@@ -145,7 +149,7 @@ class ApiKeyDialog(QDialog):
             cancel_btn.setAutoDefault(False)
         button_box.accepted.connect(self._on_accept)
         button_box.rejected.connect(self.reject)
-        layout.addWidget(button_box)
+        add_dialog_footer(layout, button_box)
 
         self._refresh_key_list()
 

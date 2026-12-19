@@ -237,9 +237,9 @@ class GuiSettingsLayoutTests(unittest.TestCase):
                 margins = body.layout().contentsMargins()
                 self.assertEqual(
                     (margins.left(), margins.top(), margins.right(), margins.bottom()),
-                    (20, 18, 20, 20),
+                    (24, 20, 24, 24),
                 )
-                self.assertEqual(body.layout().spacing(), 14)
+                self.assertEqual(body.layout().spacing(), 16)
 
     def test_settings_pages_do_not_require_horizontal_scrolling(self) -> None:
         for width in (960, 1280, 1600):
@@ -344,10 +344,10 @@ class GuiSettingsLayoutTests(unittest.TestCase):
                 margins = form.contentsMargins()
                 self.assertEqual(
                     (margins.left(), margins.top(), margins.right(), margins.bottom()),
-                    (14, 18, 14, 14),
+                    (16, 20, 16, 16),
                 )
                 self.assertEqual(form.horizontalSpacing(), 16)
-                self.assertEqual(form.verticalSpacing(), 10)
+                self.assertEqual(form.verticalSpacing(), 12)
                 self.assertEqual(
                     form.rowWrapPolicy(),
                     QFormLayout.RowWrapPolicy.WrapLongRows,

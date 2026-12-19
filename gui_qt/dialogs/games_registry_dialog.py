@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout, QWidget
 
 from gui_qt.widgets.games_registry_panel import GamesRegistryPanel
+from gui_qt.widgets.widget_helpers import add_dialog_footer, configure_dialog_layout
 
 
 class GamesRegistryDialog(QDialog):
@@ -43,8 +44,7 @@ class GamesRegistryDialog(QDialog):
         )
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        configure_dialog_layout(layout)
         layout.addWidget(self._panel, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -52,7 +52,7 @@ class GamesRegistryDialog(QDialog):
         close_btn = buttons.button(QDialogButtonBox.StandardButton.Close)
         if close_btn is not None:
             close_btn.setText("关闭")
-        layout.addWidget(buttons)
+        add_dialog_footer(layout, buttons)
 
         self._panel.activate_section()
 
