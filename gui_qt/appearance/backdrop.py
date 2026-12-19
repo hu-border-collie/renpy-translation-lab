@@ -1,4 +1,10 @@
-"""Optional Windows 11 DWM Mica backdrop helpers (no-op on other platforms)."""
+"""Optional Windows 11 DWM Mica backdrop helpers (no-op on other platforms).
+
+Titlebar evaluation (#707): ``ExtendsContentIntoTitleBar`` (custom frameless
+caption chrome) was intentionally deferred in favor of native Win32 titlebar
+plus DWM dark-mode / Mica attributes to preserve Windows 11 Snap Layouts,
+system menu behavior, and reliable multi-monitor DPI transitions.
+"""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -175,6 +181,14 @@ def apply_window_backdrop(
         else bool(supported)
     )
     targets = tuple(w for w in (window, *chrome_widgets) if w is not None)
+    try:
+        from gui_qt.appearance.theme import is_high_contrast_theme_active
+
+        if is_high_contrast_theme_active():
+            _set_mica_property(targets, False)
+            return False
+    except ImportError:
+        pass
     if not is_supported or window is None:
         _set_mica_property(targets, False)
         return False

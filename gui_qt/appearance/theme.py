@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
 
 from gui_qt.appearance.font_helpers import GuiFontFamilies, build_font_stylesheet, load_gui_fonts
+from gui_qt.appearance.high_contrast import is_windows_high_contrast
 from gui_qt.appearance.theme_helpers import (
     ACCENT_SYSTEM,
     DEFAULT_ACCENT_PREFERENCE,
@@ -29,6 +30,7 @@ _CURRENT_EFFECTIVE_THEME: str | None = None
 _CURRENT_ACCENT_HEX: str | None = None
 _SYNCING_COLOR_SCHEME: bool = False
 _APPLYING_THEME: bool = False
+_HIGH_CONTRAST_ACTIVE: bool = False
 _REQUESTED_COLOR_SCHEME_OVERRIDE: Qt.ColorScheme | None = None
 _RGB_FUNC_RE = re.compile(
     r"^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$"
@@ -43,6 +45,23 @@ def is_syncing_color_scheme() -> bool:
 def is_applying_theme() -> bool:
     """Return True while ``apply_theme`` is installing the app stylesheet."""
     return _APPLYING_THEME
+
+
+def is_high_contrast_theme_active() -> bool:
+    """Return True if the most recent ``apply_theme`` respected High Contrast."""
+    return _HIGH_CONTRAST_ACTIVE
+
+
+def is_high_contrast_active(
+    app: QApplication | None = None,
+    *,
+    high_contrast: bool | None = None,
+) -> bool:
+    """Resolve whether Windows High Contrast mode should bypass full QSS."""
+    del app
+    if high_contrast is not None:
+        return bool(high_contrast)
+    return is_windows_high_contrast()
 
 
 def system_accent_hex(app: QApplication) -> str | None:
@@ -83,11 +102,12 @@ def _set_app_color_scheme(app: QApplication, scheme: Qt.ColorScheme) -> None:
 
 def clear_theme_caches() -> None:
     """Reset module-level caches; primarily intended for test isolation."""
-    global _CURRENT_EFFECTIVE_THEME, _CURRENT_ACCENT_HEX, _REQUESTED_COLOR_SCHEME_OVERRIDE
+    global _CURRENT_EFFECTIVE_THEME, _CURRENT_ACCENT_HEX, _REQUESTED_COLOR_SCHEME_OVERRIDE, _HIGH_CONTRAST_ACTIVE
     clear_stylesheet_cache()
     _FONT_CACHE.clear()
     _CURRENT_EFFECTIVE_THEME = None
     _CURRENT_ACCENT_HEX = None
+    _HIGH_CONTRAST_ACTIVE = False
     app = QApplication.instance()
     if isinstance(app, QApplication):
         _set_app_color_scheme(app, Qt.ColorScheme.Unknown)
@@ -193,14 +213,19 @@ def apply_theme(
     preference: str,
     *,
     accent_preference: str = DEFAULT_ACCENT_PREFERENCE,
+    high_contrast: bool | None = None,
 ) -> str:
-    global _CURRENT_EFFECTIVE_THEME, _CURRENT_ACCENT_HEX, _APPLYING_THEME
+    global _CURRENT_EFFECTIVE_THEME, _CURRENT_ACCENT_HEX, _APPLYING_THEME, _HIGH_CONTRAST_ACTIVE
     normalized = normalize_theme_preference(preference)
+    hc = is_high_contrast_active(app, high_contrast=high_contrast)
     if normalized == THEME_SYSTEM:
         _set_app_color_scheme(app, Qt.ColorScheme.Unknown)
+        sys_dark = system_prefers_dark(app)
+        if hc and sys_dark is None:
+            sys_dark = app.palette().color(QPalette.ColorRole.Window).lightness() < 128
         effective = resolve_effective_theme(
             normalized,
-            system_is_dark=system_prefers_dark(app),
+            system_is_dark=sys_dark,
         )
     elif normalized == THEME_DARK:
         _set_app_color_scheme(app, Qt.ColorScheme.Dark)
@@ -211,14 +236,19 @@ def apply_theme(
     accent_hex = resolve_effective_accent_hex(app, accent_preference)
     _CURRENT_EFFECTIVE_THEME = effective
     _CURRENT_ACCENT_HEX = accent_hex
-    stylesheet = load_theme_stylesheet(
-        resources_dir,
-        effective,
-        accent_hex=accent_hex,
-    )
+    _HIGH_CONTRAST_ACTIVE = hc
     font_stylesheet = build_font_stylesheet(cached_gui_fonts(resources_dir))
-    if font_stylesheet:
-        stylesheet = f"{font_stylesheet}\n{stylesheet}"
+    if hc:
+        # Preserve OS High Contrast system palette colors; only keep font family rules.
+        stylesheet = font_stylesheet
+    else:
+        stylesheet = load_theme_stylesheet(
+            resources_dir,
+            effective,
+            accent_hex=accent_hex,
+        )
+        if font_stylesheet:
+            stylesheet = f"{font_stylesheet}\n{stylesheet}"
     _APPLYING_THEME = True
     try:
         if stylesheet:

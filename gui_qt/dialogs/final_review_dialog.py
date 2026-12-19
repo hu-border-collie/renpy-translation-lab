@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from quality_review.final_review import REVISION_STATE_APPLIED, SELECTION_STATE_SELECTED
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     mark_primary_button,
 )
@@ -28,6 +29,7 @@ class FinalReviewFindingsDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.table = QTableWidget(0, 7)
+        self.table.setAccessibleName("最终审校问题表")
         self.table.setHorizontalHeaderLabels(["选择", "严重度", "类型", "文件", "当前译文", "建议译文", "原因"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -71,6 +73,11 @@ class FinalReviewFindingsDialog(QDialog):
         buttons.accepted.connect(self._accept_selection)
         buttons.rejected.connect(self.reject)
         add_dialog_footer(layout, buttons)
+        configure_dialog_accessibility(
+            self,
+            default_button=self._ok_button,
+            initial_focus=self.table,
+        )
         self.table.itemChanged.connect(self._sync_accept_enabled)
         self._sync_accept_enabled()
 

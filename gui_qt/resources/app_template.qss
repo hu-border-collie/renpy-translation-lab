@@ -2301,3 +2301,106 @@ QLabel#toast_message {
     background: transparent;
     border: none;
 }
+
+/* WinUI 3 / Fluent 2 SettingsCard & SettingsExpander */
+QLabel#settings_section_heading {
+    color: ${fg_primary};
+    font-size: 14px;
+    font-weight: 600;
+    padding: 4px 0 0 0;
+}
+
+QFrame#settings_card {
+    background-color: ${bg_card};
+    border: 1px solid ${border_card};
+    border-radius: 6px;
+}
+
+QLabel#settings_card_title {
+    color: ${fg_primary};
+    font-size: 13px;
+    font-weight: 600;
+    background: transparent;
+}
+
+QLabel#settings_card_desc {
+    color: ${fg_secondary};
+    font-size: 12px;
+    font-weight: 400;
+    background: transparent;
+}
+
+QFrame#settings_expander {
+    background-color: ${bg_card};
+    border: 1px solid ${border_card};
+    border-radius: 6px;
+}
+
+QPushButton#settings_expander_header {
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+    text-align: left;
+    padding: 0;
+}
+
+QPushButton#settings_expander_header:hover {
+    background-color: ${bg_subtle_hover};
+}
+
+QPushButton#settings_expander_header:pressed {
+    background-color: ${bg_subtle_pressed};
+}
+
+QPushButton#settings_expander_header:focus {
+    border: 2px solid ${focus_stroke_outer};
+}
+
+QLabel#settings_expander_chevron {
+    color: ${fg_secondary};
+    font-size: 16px;
+    background: transparent;
+}
+
+QFrame#settings_expander_body {
+    background-color: ${bg_surface};
+    border: none;
+    border-top: 1px solid ${border_light};
+    border-bottom-left-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+
+/* Interactive WinUI 3 BreadcrumbBar */
+QPushButton#breadcrumb_item_btn {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: ${fg_secondary};
+    font-size: 12px;
+    font-weight: 400;
+    padding: 2px 4px;
+    min-height: 0;
+}
+
+QPushButton#breadcrumb_item_btn:hover {
+    background-color: ${bg_subtle_hover};
+    color: ${fg_primary};
+}
+
+QPushButton#breadcrumb_item_btn:pressed {
+    background-color: ${bg_subtle_pressed};
+    color: ${fg_primary};
+}
+
+QPushButton#breadcrumb_item_btn:focus {
+    border: 2px solid ${focus_stroke_outer};
+    padding: 0 2px;
+}
+
+QLabel#breadcrumb_segment_label,
+QLabel#breadcrumb_chevron {
+    color: ${fg_muted};
+    font-size: 12px;
+    font-weight: 400;
+    background: transparent;
+}

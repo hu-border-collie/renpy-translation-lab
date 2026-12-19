@@ -14,7 +14,12 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.reports.retry_report import RetryPreviewReport
-from gui_qt.widgets.widget_helpers import add_dialog_footer, configure_dialog_layout
+from gui_qt.widgets.widget_helpers import (
+    add_dialog_footer,
+    bind_label_buddy,
+    configure_dialog_accessibility,
+    configure_dialog_layout,
+)
 
 
 class RetryPreviewDialog(QDialog):
@@ -54,10 +59,12 @@ class RetryPreviewDialog(QDialog):
             facts.setObjectName("writeback_facts_label")
             layout.addWidget(facts)
 
-        layout.addWidget(QLabel("预览详情："))
+        detail_label = QLabel("预览详情：")
+        layout.addWidget(detail_label)
 
         self.detail_view = QPlainTextEdit()
         self.detail_view.setObjectName("retry_preview_detail_view")
+        bind_label_buddy(detail_label, self.detail_view, accessible_name="补译包预览详情")
         self.detail_view.setReadOnly(True)
         self.detail_view.setPlainText("\n".join(report.detail_lines))
         self.detail_view.setMinimumHeight(280)
@@ -87,6 +94,7 @@ class RetryPreviewDialog(QDialog):
         buttons.accepted.connect(self._on_confirm)
         buttons.rejected.connect(self.reject)
         add_dialog_footer(layout, buttons)
+        configure_dialog_accessibility(self, default_button=confirm_btn, initial_focus=confirm_btn)
 
     @property
     def confirmed(self) -> bool:

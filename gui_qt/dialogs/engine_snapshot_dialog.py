@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from gui_qt.appearance.motion import attach_tab_transition
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     message_box_warning,
 )
@@ -114,6 +115,7 @@ class EngineSnapshotDialog(QDialog):
         self.close_btn.clicked.connect(self.reject)
         close_row.addWidget(self.close_btn)
         add_dialog_footer(outer, close_row)
+        configure_dialog_accessibility(self, default_button=self.close_btn, initial_focus=self.tabs)
 
         index = max(0, min(int(start_tab or 0), self.tabs.count() - 1))
         self.tabs.setCurrentIndex(index if self.tabs.isTabEnabled(index) else 0)
@@ -141,6 +143,7 @@ class EngineSnapshotDialog(QDialog):
         layout.addWidget(self.snapshot_root_label)
         self.snapshot_table = self._make_table(ENGINE_SNAPSHOT_COPY["snapshot_columns"])
         self.snapshot_table.setObjectName("engine_snapshot_table")
+        self.snapshot_table.setAccessibleName("快照列表")
         layout.addWidget(self.snapshot_table, 1)
         row = QHBoxLayout()
         self.refresh_overview_btn = QPushButton(ENGINE_SNAPSHOT_COPY["refresh"])
@@ -188,6 +191,7 @@ class EngineSnapshotDialog(QDialog):
         layout.addWidget(QLabel(ENGINE_SNAPSHOT_COPY["diff_items"]))
         self.diff_table = self._make_table(ENGINE_SNAPSHOT_COPY["diff_columns"])
         self.diff_table.setObjectName("engine_snapshot_diff_table")
+        self.diff_table.setAccessibleName("快照差异表")
         layout.addWidget(self.diff_table, 1)
         self._diff_buttons = (self.diff_run_btn,)
         return tab

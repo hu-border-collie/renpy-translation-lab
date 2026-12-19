@@ -132,14 +132,19 @@ class GuiDiagnosticsAccessibilityTests(unittest.TestCase):
             Qt.FocusPolicy.NoFocus,
         )
 
-    def test_sidebar_and_stage_tabs_are_excluded_from_focus_chain(self) -> None:
-        # Arrow keys on the sidebar would switch pages and on the stage tab bar
-        # would flip batch stages while the user explores page content; both
-        # navigation rails stay out of the Tab chain (#299).
+    def test_sidebar_accepts_tab_focus_and_stage_tabs_stay_excluded(self) -> None:
+        # Sidebar rails participate in Tab keyboard traversal (#707) with
+        # visible focus rings and accessible names; stage tabs stay excluded (#299).
         self.assertEqual(
             self.window.shell_nav.focusPolicy(),
-            Qt.FocusPolicy.NoFocus,
+            Qt.FocusPolicy.TabFocus,
         )
+        self.assertEqual(
+            self.window.shell_nav_footer.focusPolicy(),
+            Qt.FocusPolicy.TabFocus,
+        )
+        self.assertEqual(self.window.shell_nav.accessibleName(), "主导航栏")
+        self.assertEqual(self.window.shell_nav_footer.accessibleName(), "系统导航栏")
         self.assertEqual(
             self.window.workbench_status_tabs.tabBar().focusPolicy(),
             Qt.FocusPolicy.NoFocus,

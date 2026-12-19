@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from execution.games_registry import WorkspaceScene, plan_workspace_setup
 from gui_qt.widgets.widget_helpers import (
     add_dialog_footer,
+    configure_dialog_accessibility,
     configure_dialog_layout,
     mark_primary_button,
 )
@@ -158,6 +159,7 @@ class WorkspaceSetupDialog(QDialog):
             cancel_btn.setText("取消")
             cancel_btn.setObjectName("workspace_setup_cancel_btn")
         add_dialog_footer(root, self._buttons)
+        configure_dialog_accessibility(self, default_button=self._ok_button)
 
         if initial_path is not None:
             self._set_path(Path(initial_path))
