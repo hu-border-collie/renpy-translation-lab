@@ -11,8 +11,8 @@
 | 跟踪 | 已有基础与剩余工作 |
 | --- | --- |
 | [#581 同步恢复](https://github.com/hu-border-collie/renpy-translation-lab/issues/581) | 终审、项目分析和显式向量预建支持按派发确认。自动更新和建包查询仍有边界，见[同步任务恢复验收](#581-同步任务恢复验收)。 |
-| [#567 MV 与 Komorebi 交付](https://github.com/hu-border-collie/renpy-translation-lab/issues/567) | A1–A3、A4 离线增量及限定显示字段／预处理已由 #568、#571、#573–#576 合并；产品路线及新增 Batch 合同见[MV Batch / 耐久 Sync](../rpgmaker_mv_sync.md)。原生补证、完整章节与全游戏交付仍未验收。 |
-| [#565 Komorebi 调查](https://github.com/hu-border-collie/renpy-translation-lab/issues/565) | 离线调查与独立 101＋7 试点已交付；原生可达、显示、存读档和验收回填待完成。core 版本声明冲突继续保留，以实际材料摘要固定窗口。 |
+| [#567 MV 与 Komorebi 交付](https://github.com/hu-border-collie/renpy-translation-lab/issues/567) | A1–A3、A4 离线增量及限定显示字段／预处理已由 #568、#571、#573–#576 合并；产品路线及新增 Batch 合同见[MV Batch / 耐久 Sync](../rpgmaker_mv_sync.md)。A4 三场景试点原生验收在冻结窗口内通过，附两项原版限制，回顾界面与独立人工审校未验收，见[A4 原生验收报告](issue-567-a4-native-acceptance-2026-12-20.md)。完整章节、全游戏交付与通用 MV 版本兼容性仍未验收。 |
+| [#565 Komorebi 调查](https://github.com/hu-border-collie/renpy-translation-lab/issues/565) | 离线调查与独立 101＋7 试点已交付；原生补证由 #567 承接并完成三场景试点（附两项原版限制，回顾界面与独立人工审校未验收），见[A4 原生验收报告](issue-567-a4-native-acceptance-2026-12-20.md)。core 版本声明冲突继续保留，以实际材料摘要固定窗口。 |
 | [#272 引擎研究与选型](https://github.com/hu-border-collie/renpy-translation-lab/issues/272) | 具体 MV 实施已归 #567；研究收口与线上选型回填仍待处理。其他引擎没有全量重查，不按旧评级自动立项。 |
 | [#147 Story Graph 试点](https://github.com/hu-border-collie/renpy-translation-lab/issues/147) | 保持低优先级。出现现有 glossary／原文索引难解决的关系、称呼或口吻问题后，再做最小确认图谱对照；不是 #567 的前置。 |
 
@@ -20,6 +20,7 @@
 
 - [#565 调查](issue-565-komorebi-survey-2026-10-23.md)及[脱敏元数据](issue-565-materials/README.md)：已合并的离线范围与独立清单。
 - [#567 A4 离线试点](issue-567-a4-offline-pilot-2026-10-25.md)：101＋7 真实结果、Agent 审阅和安全写回；原生部分后置。
+- [#567 A4 原生验收](issue-567-a4-native-acceptance-2026-12-20.md)：101＋7 原试点核对、S1 24 个重复热点补齐（120 个字符串位置）、字体、五分支与存读档通过；记录读档首框错位与回顾入口缺失两项原版限制，回顾界面、独立人工审校、完整章节与全游戏交付未验收。
 - [#567 B0 范围盘点](issue-567-b0-scope-audit-2026-10-25.md)及[材料说明](issue-567-b0-materials/README.md)：只读范围与脱敏汇总；C0 为候选范围，发行与完整章节分母尚未验收。
 
 ### #581 同步任务恢复验收

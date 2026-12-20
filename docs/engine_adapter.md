@@ -480,7 +480,7 @@ Sync apply 路径不能执行它。后续产品 workflow 仍须验证源 / 目�
 [#570](https://github.com/hu-border-collie/renpy-translation-lab/issues/570) 在上述 schema 2
 上增加 [RpgMakerMvAdapter](../engine_adapters/rpgmaker_mv.py) 和显式的
 `MvSupportWindow`。它提供共享库 API 和原创离线验收；[#572 的 A3](https://github.com/hu-border-collie/renpy-translation-lab/issues/572)
-已接通[耐久 Sync、CLI / GUI、配置和 doctor](rpgmaker_mv_sync.md)。真实试点与原生验收仍未完成，不能据工程接线声明 MV 正式支持已验收或 Komorebi 汉化完成。
+已接通[耐久 Sync、CLI / GUI、配置和 doctor](rpgmaker_mv_sync.md)。冻结窗口内的三场景试点原生验收见 [A4 原生验收报告](plans/issue-567-a4-native-acceptance-2026-12-20.md)（附两项原版限制，回顾界面与独立人工审校未验收）；完整章节、全游戏汉化和通用 MV 版本兼容性仍未验收，不能据工程接线或小样本试点外推。
 
 ### 材料窗口与源 / 目标
 
@@ -536,7 +536,7 @@ inventory 与 audit 分别遍历语义事件和原始 JSON 的 401 / 102 / 402 �
 [回归测试](../tests/engine_adapters/test_rpgmaker_mv.py)组合公共 reader、renderer 与既有
 原子事务，验证精确目标、非目标字节、现译 / 原文分离、漂移拒绝、晚到编辑、失败回滚
 和崩溃恢复。材料不含引擎或插件实现，不是可运行的 MV 工程；真实 101 + 7 试点、中文
-显示、原生存读档和语义质量仍按 A0 / A4 分别验收。
+显示、原生存读档和语义质量按 A0 / A4 分别验收（三场景实测见 [A4 原生验收报告](plans/issue-567-a4-native-acceptance-2026-12-20.md)）。
 
 语义核对参考 [MV 官方事件解释器](https://github.com/rpgtkoolmv/corescript/blob/master/js/rpg_objects/Game_Interpreter.js)、
 [MV 官方文字转义实现](https://github.com/rpgtkoolmv/corescript/blob/master/js/rpg_windows/Window_Base.js)及
