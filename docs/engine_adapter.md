@@ -25,7 +25,7 @@ JSON 的声明式语义写回和多 catalog / `lang_set` 完整性门禁。Tyran
 | `engine_adapters/contracts.py` | engine-neutral protocol、capability、candidate、occurrence、validation / writeback 的版本化信封 |
 | `engine_adapters/renpy.py` | Ren'Py 项目发现、`.rpy` inventory、分类、source marker、speaker、translate block / occurrence / ordinal、只读 occurrence 提取 |
 | `engine_adapters/tyrano.py` | TyranoScript V600+ `.ks` inventory、原生语言 JSON 对账、occurrence extraction、译文校验与 `json_catalog_set` plan |
-| `engine_adapters/rpgmaker_mv.py`、`project_config.py`、`execution/mv_sync.py` | [MV 首期支持矩阵](rpgmaker_mv_sync.md#首期支持矩阵)限定核心、插件与已审阅位置。耐久 Sync 和 Gemini 直连 Batch 共用独立源／目标、双快照检查与原子写回。 |
+| `engine_adapters/rpgmaker_mv.py`、`project_config.py`、`execution/mv_sync.py`、`execution/mv_batch.py` | [MV 首期支持矩阵](rpgmaker_mv_sync.md#首期支持矩阵)限定核心、插件与已审阅位置。耐久 Sync 和 Gemini 直连 Batch 共用独立源／目标、双快照检查与原子写回。 |
 | `engine_adapters/sugarcube.py`、`sugarcube_markup.py` | SugarCube 2.37.3 单文件 HTML 离线发现、覆盖、正文与静态选项提取、声明式写回计划和内存预览 |
 | `engine_adapters/coverage.py` | 独立校验 inventory invariant、生成稳定 digest、导出 coverage/review package、导入并校验人工或 Agent review |
 | `engine_adapters/writeback.py` | 公共 plan schema、source snapshot、相对路径、文件 hash、span / JSON path、冲突和 plan digest 校验；只在内存中渲染，不持有 writer |
@@ -479,8 +479,7 @@ Sync apply 路径不能执行它。后续产品 workflow 仍须验证源 / 目�
 
 [#570](https://github.com/hu-border-collie/renpy-translation-lab/issues/570) 在上述 schema 2
 上增加 [RpgMakerMvAdapter](../engine_adapters/rpgmaker_mv.py) 和显式的
-`MvSupportWindow`。它提供共享库 API 和原创离线验收；[#572 的 A3](https://github.com/hu-border-collie/renpy-translation-lab/issues/572)
-CLI 与 GUI 已接通[耐久 Sync 和 Gemini 直连 Batch](rpgmaker_mv_sync.md)，配置与 doctor 沿用同一支持范围。冻结窗口内的三场景试点原生验收见 [A4 原生验收报告](plans/issue-567-a4-native-acceptance-2026-12-20.md)（附两项原版限制，回顾界面与独立人工审校未验收）；完整章节、全游戏汉化和通用 MV 版本兼容性仍未验收，不能据工程接线或小样本试点外推。
+`MvSupportWindow`。它提供共享库 API 和原创离线验收；[#572 的 A3](https://github.com/hu-border-collie/renpy-translation-lab/issues/572) 先接通耐久 Sync，目前 CLI 与 GUI 均已接通[耐久 Sync 和 Gemini 直连 Batch](rpgmaker_mv_sync.md)，配置与 doctor 沿用同一支持范围。冻结窗口内的三场景试点原生验收见 [A4 原生验收报告](plans/issue-567-a4-native-acceptance-2026-12-20.md)（附两项原版限制，回顾界面与独立人工审校未验收）；完整章节、全游戏汉化和通用 MV 版本兼容性仍未验收，不能据工程接线或小样本试点外推。
 
 ### 材料窗口与源 / 目标
 
