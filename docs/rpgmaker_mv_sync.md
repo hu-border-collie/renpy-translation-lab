@@ -1,6 +1,17 @@
 # RPG Maker MV：Gemini Batch、耐久 Sync 与预处理
 
-这是 #567 / #572 建立的 MV 产品路线，翻译入口支持 Gemini Batch 与耐久 Sync，限定在[MV Adapter](engine_adapter.md#rpgmaker-mv-a2)声明的核心／插件窗口。默认支持地图和公共事件的 401 消息、102 选项及其 402 镜像；可显式启用下述系统术语与地图显示名。数据库、角色名修改、MapInfos 名称回退、插件 UI、动态脚本、滚动文本及图片仍留在后续范围；MZ 不在此路线。
+## 首期支持矩阵
+
+按 [Agent / CLI 快速开始](quickstart_agent.md#rpg-maker-mv)或 [GUI 快速开始](quickstart_gui.md#rpg-maker-mv)配置项目。两种入口共用以下范围。
+
+| 项目 | 支持范围与证据 |
+| --- | --- |
+| 材料 | 仅限已核对的 [MV 核心与插件组合](engine_adapter.md#rpgmaker-mv-a2)。版本声明冲突保留为未知。未经核对的组合及 MZ 不在支持范围。 |
+| 默认文本 | 地图和公共事件中 101 消息块的 401 正文、102 选项与对应 402 镜像。保护控制码、空消息与分支结构。 |
+| 可选文本 | 须显式启用系统术语白名单或地图显示名。其他数据库、角色名修改、MapInfos 名称回退、插件 UI、动态脚本、滚动文本和图片未覆盖。 |
+| 耐久 Sync | 支持。A4 用真实 DeepSeek 完成[小样本翻译与写回](plans/issue-567-a4-offline-pilot-2026-10-25.md)，随后在独立中文副本原生复测。 |
+| Gemini Batch | 仅支持具备 `gemini_batch` 能力的 Gemini 直连配置。已用原创固定响应回归，A4 未实测远端 Batch。 |
+| 其他入口 | 外部 Agent 工作包、修订、Ren'Py prepare、Story Memory 与 Project Analysis 注入未开放。 |
 
 工程回归使用原创固定响应材料。真实三场景试点的 101 + 7 逐项核对、独立 Agent 审阅、字体、五分支与存读档结果见 [A4 原生验收报告](plans/issue-567-a4-native-acceptance-2026-12-20.md)。已测版本存在读档首框错位和回顾入口缺失两项原版限制，回顾界面与独立人工审校未验收。完整章节、全游戏汉化与通用版本兼容性尚未验收，不能从本页产品接线或三场景试点外推。
 
@@ -273,7 +284,7 @@ StoryMemory 与 Project Analysis 注入仍未接入 MV，开启会阻断，不�
 
 ```powershell
 python gemini_translate_batch.py sync-start
-python gemini_translate_batch.py sync-status --latest
+python gemini_translate_batch.py sync-status --run-id <RUN>
 python gemini_translate_batch.py sync-resume <RUN>
 python gemini_translate_batch.py check <RUN>
 python gemini_translate_batch.py apply <RUN>
@@ -285,7 +296,11 @@ python gemini_translate_batch.py apply <RUN>
 
 运行前和每次派发前重新校验材料。check 绑定完整源／目标、支持窗口、配置、审阅、结果与质量策略，只有匹配最近一次 `writeback_gate.decision=allow` 才能生成可用预览。apply 消费 schema 2 双快照，复用原子事务、当前目标 preimage 校验及失败／崩溃恢复；紧邻提交再检查现场，变化会拒绝或回滚。重复 apply 只容许与该次预览完全一致的已应用字节。`--force` 不能绕过这些条件。
 
-源、事件位置、核心、插件、配置、审阅或目标发生合法更新后，重新审计／审阅并建立新计划；不要编辑旧 artifacts 来解除 stale。运行制品包含私有源与目标快照，应留在本地。
+## 更新与恢复
+
+- **升级游戏**时，先保留旧原版、中文副本、存档与任务记录。用新版原版另建目标副本，重新核对核心和插件、导出并独立审阅覆盖材料，再建新任务。事件位置、配置、审阅或目标另有变化时也要重新核对并建计划。旧预览不能用于新材料。
+- **任务中断**时，按原任务标识查询进度。Sync 按上节恢复，先核实结果未知的请求以免重复计费。Batch 用原 manifest 查询远端状态，已提交的作业继续下载、检查，缺项按 [Batch 补译流程](#gemini-batch)处理。
+- **写回中断**时，保留原任务目录、预览和凭据，按原任务恢复。若提示材料不匹配，停止写入并核对现场。需要回到写回前版本时，另存当前现场，从对应备份恢复完整副本和匹配的存档。运行制品含私有快照，仅保存在本地。
 
 ## GUI
 

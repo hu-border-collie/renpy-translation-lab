@@ -11,7 +11,7 @@
 - **GUI**（`python -m gui_qt`）：普通用户的推荐入口，覆盖项目准备、翻译、检查、问题处理和安全写回。
 - **Batch CLI**（`gemini_translate_batch.py`）：Agent 与自动化主路径，覆盖 `build / submit / status / probe / download / check / apply / split / repair` 等。
 - **统一翻译（GUI/CLI）**：先选主模型（ModelProfile），再选执行方式（同步 / Gemini Batch）；同一模型与凭据可切换策略而不复制配置。CLI 用 `gemini_translate_batch.py sync-start --profile <ID>` / `build --profile <ID>`，模型与阶段路由在 GUI「设置 → 模型与供应商」或 `profiles-*` 命令维护。
-- **RPG Maker MV**：已审阅文本范围可走 [Gemini Batch 或耐久 Sync](docs/rpgmaker_mv_sync.md)，使用独立源／目标、控制码与选项镜像保护及同一安全写回门禁；真实游戏验收另行完成。
+- **RPG Maker MV**：在已核对的核心与插件范围内，完成文本覆盖审阅后，可用 Gemini 直连 Batch 或耐久 Sync 写入独立副本。见 [MV 首期支持矩阵](docs/rpgmaker_mv_sync.md#首期支持矩阵)和[三场景原生验收报告](docs/plans/issue-567-a4-native-acceptance-2026-12-20.md)。
 - **同步 CLI**（`gemini_translate.py`，兼容入口）：保留可用，但不再持久化可恢复 run；新任务请使用耐久 `sync-start` → `check <RUN>` → `apply <RUN>`，详见 [同步翻译工作流](docs/sync_workflow.md)。
 - **上下文**：glossary / macro setting、RAG（`context_engine/rag_memory.py`）、可选 Story Memory（`context_engine/story_memory.py`）。
 - **共用 runtime**（`translator_runtime.py`）：配置、SDK、校验、响应解析与文件处理。

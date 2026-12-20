@@ -30,8 +30,7 @@ MV 使用[独立源／目标与支持窗口](rpgmaker_mv_sync.md)，先做覆盖
 `--retry-unknown-source-index`，历史库用 `--retry-unknown-rag`，并保留原策略和输入。
 返回的 `result.prepared` 与 `status` 才表示实际准备结果；关闭、缺失或失败不等于 ready。
 历史必须是显式独立审阅的双语输入；目标现译不会自动采用。关键词报告含 JSON 路径，不能
-`check/apply`；真实翻译仍走 `sync-start → check → apply`。MV Batch、外部工作包、
-StoryMemory / Project Analysis 注入与 Ren'Py prepare 保持未开放。
+`check/apply`。翻译任务可选[耐久 Sync 或 Gemini 直连 Batch](#rpg-maker-mv)。
 
 - 使用 Python 3.11 或更高版本，在仓库根目录运行命令。
 - 先检查当前项目、配置和 Git 状态；只在游戏副本或已有备份的目录中工作。
@@ -354,7 +353,17 @@ python gemini_translate_batch.py --help
 
 Linux / macOS 激活命令为 `source .venv/bin/activate`。CLI 不需要安装 `requirements-gui.txt`。
 
-## 2. 准备配置与项目
+## RPG Maker MV
+
+安装后先看[首期支持矩阵](rpgmaker_mv_sync.md#首期支持矩阵)。按[配置示例](rpgmaker_mv_sync.md#配置源目标和支持窗口)设置 `rpgmaker_mv`、只读原版、独立目标副本和核对过的核心／插件清单。默认处理事件正文与选项镜像。无需生成 Ren'Py TL 模板。
+
+1. 运行 `python gemini_translate_batch.py doctor`，再用 `coverage-status --export-dir <DIR>` 导出材料。以下子命令均沿用同一脚本前缀。
+2. 完成[独立覆盖审阅](rpgmaker_mv_sync.md#独立覆盖审阅)，用 `coverage-review-import --file <REVIEW>` 导入并重跑 `doctor`。确认范围、模型与预算后，选择一条路线。
+   - [耐久 Sync](rpgmaker_mv_sync.md#运行恢复和写回) 用 `translate-preflight --strategy sync` 预检，运行 `sync-start`，保存返回的任务标识。
+   - [Gemini 直连 Batch](rpgmaker_mv_sync.md#gemini-batch) 用 `translate-preflight --strategy gemini_batch --profile <PROFILE>` 预检，再用 `build --profile <PROFILE> --skip-prepare` 建包。拿同一 manifest 依次执行 `submit`、`status`，完成后 `download`。
+3. 对同一 Sync 任务或 Batch manifest 执行 `check`。确认最新 `writeback_gate.decision=allow` 并核对预览后，才对它执行 `apply`。在副本中复测字体、分支和读档。换版或中断时按[更新与恢复](rpgmaker_mv_sync.md#更新与恢复)处理。
+
+## 2. 准备配置与项目（Ren'Py）
 
 默认本地文件为：
 
