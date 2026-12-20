@@ -10,6 +10,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from gui_qt.appearance.font_helpers import FONT_SIZE_QSS_TOKENS
 from gui_qt.appearance.theme_helpers import ACCENT_SYSTEM
 from gui_qt.appearance.theme_tokens import DARK_TOKENS, LIGHT_TOKENS, derive_accent_tokens
 
@@ -168,8 +169,24 @@ class GuiThemeTokensContractTests(unittest.TestCase):
 
         template = _TEMPLATE_PATH.read_text(encoding="utf-8")
         placeholders = set(re.findall(r"\$\{([a-zA-Z0-9_]+)\}", template))
-        self.assertEqual({"indicator_dir"}, placeholders - set(LIGHT_TOKENS))
-        self.assertEqual({"indicator_dir"}, placeholders - set(DARK_TOKENS))
+        expected_non_color_placeholders = {"indicator_dir", *FONT_SIZE_QSS_TOKENS}
+        self.assertEqual(expected_non_color_placeholders, placeholders - set(LIGHT_TOKENS))
+        self.assertEqual(expected_non_color_placeholders, placeholders - set(DARK_TOKENS))
+        self.assertIsNone(
+            re.search(r"font-size:\s*\d+px", template),
+            "app_template.qss should use ${font_size_*} tokens instead of raw px values",
+        )
+        python_text = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in _GUI_QT_ROOT.rglob("*.py")
+            if path.name != "theme_tokens.py"
+        )
+        unused_tokens = sorted(
+            key
+            for key in LIGHT_TOKENS
+            if key not in placeholders and key not in python_text
+        )
+        self.assertEqual([], unused_tokens, "Unused tokens found in theme_tokens.py")
 
     def test_probe_and_direct_paint_tokens_are_opaque_hex(self) -> None:
         opaque_keys = (
@@ -232,6 +249,9 @@ class GuiThemeTokensContractTests(unittest.TestCase):
             "bg_progress",
             "progress_track_bg",
             "gradient_progress_start",
+            "progress_success_fill",
+            "progress_warning_fill",
+            "progress_danger_fill",
             "toast_surface_bg",
             "toast_border",
             "toast_fg",
@@ -267,6 +287,14 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                 ("fg_on_semantic/success", tokens["fg_on_semantic"], tokens["gradient_success_start"], None),
                 ("fg_progress/bg_progress", tokens["fg_progress"], tokens["bg_progress"], None),
                 ("fg_progress/gradient_progress_start", tokens["fg_progress"], tokens["gradient_progress_start"], None),
+                ("fg_progress/progress_success_fill", tokens["fg_progress"], tokens["progress_success_fill"], None),
+                ("fg_progress/progress_warning_fill", tokens["fg_progress"], tokens["progress_warning_fill"], None),
+                ("fg_progress/progress_danger_fill", tokens["fg_progress"], tokens["progress_danger_fill"], None),
+                ("log_error/bg_log", tokens["log_error"], tokens["bg_log"], None),
+                ("log_warning/bg_log", tokens["log_warning"], tokens["bg_log"], None),
+                ("log_success/bg_log", tokens["log_success"], tokens["bg_log"], None),
+                ("log_info/bg_log", tokens["log_info"], tokens["bg_log"], None),
+                ("log_json_key/bg_log", tokens["log_json_key"], tokens["bg_log"], None),
                 ("fg_table_selected_solid/bg_table_selected_solid", tokens["fg_table_selected_solid"], tokens["bg_table_selected_solid"], None),
                 ("badge_neutral", tokens["badge_neutral_fg"], tokens["badge_neutral_bg"], tokens["bg_surface"]),
                 ("badge_success", tokens["badge_success_fg"], tokens["badge_success_bg"], tokens["bg_surface"]),
@@ -299,6 +327,16 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                     _contrast_ratio(tokens["gradient_progress_start"], tokens["bg_progress"]),
                     3.0,
                 )
+            for fill_key in (
+                "progress_success_fill",
+                "progress_warning_fill",
+                "progress_danger_fill",
+            ):
+                with self.subTest(theme=theme_name, pair=f"{fill_key}/bg_progress"):
+                    self.assertGreaterEqual(
+                        _contrast_ratio(tokens[fill_key], tokens["bg_progress"]),
+                        3.0,
+                    )
             with self.subTest(theme=theme_name, pair="accent_primary/progress_track_bg"):
                 self.assertGreaterEqual(
                     _contrast_ratio(tokens["accent_primary"], tokens["progress_track_bg"]),
@@ -309,6 +347,16 @@ class GuiThemeTokensContractTests(unittest.TestCase):
                     _contrast_ratio(tokens["nav_indicator"], tokens["bg_subtle_pressed"]),
                     3.0,
                 )
+
+        for log_key in (
+            "log_error",
+            "log_warning",
+            "log_success",
+            "log_info",
+            "log_json_key",
+        ):
+            with self.subTest(log_key=log_key):
+                self.assertEqual(LIGHT_TOKENS[log_key], DARK_TOKENS[log_key])
 
     def test_derived_system_accents_preserve_contrast_and_fallback_across_hues(self) -> None:
         chromatic_accents = (
@@ -329,6 +377,9 @@ class GuiThemeTokensContractTests(unittest.TestCase):
             "badge_danger_bg",
             "badge_info_fg",
             "badge_info_bg",
+            "progress_success_fill",
+            "progress_warning_fill",
+            "progress_danger_fill",
             "toast_success_bg",
             "toast_warning_bg",
             "toast_error_bg",

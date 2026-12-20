@@ -163,7 +163,8 @@ def _render_template(
     *,
     accent_hex: str | None = None,
 ) -> str:
-    """Read the QSS template and substitute theme tokens."""
+    """Read the QSS template and substitute theme and typography tokens."""
+    from gui_qt.appearance.font_helpers import FONT_SIZE_QSS_TOKENS
     from gui_qt.appearance.theme_tokens import tokens_for_theme
 
     raw = template_path.read_text(encoding="utf-8")
@@ -171,7 +172,11 @@ def _render_template(
     # Qt resolves relative QSS URLs against the process working directory.
     variant = "dark" if effective_theme == THEME_DARK else "light"
     icons = template_path.resolve().parent / "icons" / "indicators" / variant
-    return Template(raw).safe_substitute(tokens, indicator_dir=icons.as_posix().replace('"', r'\"'))
+    return Template(raw).safe_substitute(
+        tokens,
+        **FONT_SIZE_QSS_TOKENS,
+        indicator_dir=icons.as_posix().replace('"', r'\"'),
+    )
 
 
 def _load_legacy_stylesheet(resources_dir: Path, effective_theme: str) -> str:

@@ -250,7 +250,8 @@ def apply_theme(
             accent_hex=accent_hex,
         )
         if font_stylesheet:
-            stylesheet = f"{font_stylesheet}\n{stylesheet}"
+            # Append so optional font families override fallback declarations in app_template.qss.
+            stylesheet = f"{stylesheet}\n{font_stylesheet}"
     _APPLYING_THEME = True
     try:
         if stylesheet:

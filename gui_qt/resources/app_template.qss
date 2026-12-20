@@ -12,7 +12,7 @@ QMainWindow {
 
 QWidget {
     font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 13px;
+    font-size: ${font_size_body};
     color: ${fg_primary};
 }
 
@@ -74,13 +74,13 @@ QPushButton#sidebar_collapse_btn:focus {
 
 QLabel#sidebar_brand_title {
     color: ${fg_primary};
-    font-size: 13px;
+    font-size: ${font_size_body};
     font-weight: 600;
 }
 
 QLabel#sidebar_brand_subtitle {
     color: ${fg_muted};
-    font-size: 10px;
+    font-size: ${font_size_micro};
     font-weight: 600;
 }
 
@@ -123,19 +123,19 @@ QFrame#page_header[micaActive="true"] {
 
 QLabel#shell_breadcrumb_label {
     color: ${fg_secondary};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
 }
 
 QLabel#shell_page_title {
     color: ${fg_primary};
-    font-size: 20px;
+    font-size: ${font_size_title};
     font-weight: 600;
 }
 
 QLabel#shell_page_subtitle {
     color: ${fg_muted};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 400;
 }
 
@@ -144,7 +144,7 @@ QLabel#header_task_status_label {
     border: 1px solid ${border_light};
     border-radius: 4px;
     color: ${fg_secondary};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
     padding: 5px 10px;
 }
@@ -166,7 +166,7 @@ QLabel#safety_status_badge {
     border: 1px solid ${badge_neutral_border};
     border-radius: 10px;
     color: ${badge_neutral_fg};
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
     padding: 4px 10px;
 }
@@ -254,14 +254,14 @@ QLabel#translation_target_hint,
 QLabel#translation_readiness_label,
 QLabel#translation_preprocessing_label {
     color: ${fg_muted};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 400;
     line-height: 1.5;
 }
 
 QLabel#summary_body_label {
     color: ${fg_body};
-    font-size: 13px;
+    font-size: ${font_size_body};
     font-weight: 400;
     line-height: 1.5;
 }
@@ -280,7 +280,7 @@ QToolButton#doctor_details_toggle {
     border: none;
     border-radius: 0;
     color: ${fg_hint};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 400;
     padding: 0;
     margin: 0;
@@ -325,7 +325,7 @@ QDialog#api_key_dialog QDialogButtonBox QPushButton {
     border: 1px solid ${border_api_status};
     border-radius: 4px;
     color: ${fg_api_status};
-    font-size: 13px;
+    font-size: ${font_size_body};
     padding: 12px 14px;
 }
 
@@ -350,8 +350,8 @@ QListWidget#api_key_list {
     border: 1px solid ${border_api_list};
     border-radius: 4px;
     color: ${fg_api_list};
-    font-family: "Consolas", "Courier New", monospace;
-    font-size: 12px;
+    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+    font-size: ${font_size_mono};
     padding: 6px;
 }
 
@@ -502,7 +502,7 @@ QLabel#task_control_section_title,
 QLabel#translation_target_title,
 QLabel#diagnostics_section_label {
     color: ${fg_primary};
-    font-size: 14px;
+    font-size: ${font_size_section};
     font-weight: 600;
     padding-right: 4px;
 }
@@ -513,7 +513,7 @@ QLabel#sync_mode_warning {
     border: 1px solid ${badge_warning_border};
     border-radius: 4px;
     padding: 8px 10px;
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 400;
 }
 
@@ -553,7 +553,7 @@ QFrame[infoBar="true"][tone="danger"] {
 
 QLabel#info_bar_icon {
     border-radius: 9px;
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
     color: ${fg_on_accent};
     border: none;
@@ -579,7 +579,7 @@ QLabel#info_bar_title {
     color: ${fg_primary};
     background: transparent;
     border: none;
-    font-size: 13px;
+    font-size: ${font_size_body};
     font-weight: 600;
 }
 
@@ -587,7 +587,7 @@ QLabel#info_bar_body {
     color: ${fg_primary};
     background: transparent;
     border: none;
-    font-size: 13px;
+    font-size: ${font_size_body};
     font-weight: 400;
 }
 
@@ -598,7 +598,7 @@ QPushButton#info_bar_action_btn {
     border-bottom: 1px solid ${border_control_bottom};
     border-radius: 4px;
     padding: 4px 10px;
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
     min-height: 24px;
 }
@@ -622,7 +622,7 @@ QPushButton#info_bar_close_btn {
     border: 1px solid transparent;
     border-radius: 4px;
     padding: 0;
-    font-size: 14px;
+    font-size: ${font_size_section};
     font-weight: 600;
     qproperty-icon: url("${indicator_dir}/close.svg");
     qproperty-iconSize: 12px 12px;
@@ -662,7 +662,7 @@ QFrame#task_status_action_row {
 
 QLabel#task_status_detail {
     color: ${fg_body};
-    font-size: 12px;
+    font-size: ${font_size_hint};
 }
 
 QFrame#batch_advanced_frame,
@@ -674,23 +674,23 @@ QFrame#task_control_section[sectionLevel="secondary"] {
 
 QLabel#settings_description_label {
     color: ${fg_muted};
-    font-size: 12px;
+    font-size: ${font_size_hint};
 }
 
 QLabel#settings_action_context_label {
     color: ${fg_muted};
-    font-size: 12px;
+    font-size: ${font_size_hint};
 }
 
 QLabel#settings_action_context_label[tone="warning"] {
     color: ${badge_warning_fg};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
 }
 
 QLabel#settings_inline_section_label {
     color: ${fg_secondary};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
     padding-top: 2px;
 }
@@ -699,35 +699,35 @@ QLabel#settings_error_label,
 QLabel#mv_setup_error,
 QLabel#export_writeback_notice_label[tone="danger"] {
     color: ${badge_danger_fg};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
 }
 
 QLabel#export_writeback_notice_label {
     color: ${fg_secondary};
-    font-size: 12px;
+    font-size: ${font_size_hint};
 }
 
 QLabel#dialog_heading {
     color: ${fg_primary};
-    font-size: 16px;
+    font-size: ${font_size_subtitle};
     font-weight: 600;
 }
 
 QLabel#revision_guidance_title {
     color: ${fg_primary};
-    font-size: 13px;
+    font-size: ${font_size_body};
     font-weight: 600;
 }
 
 QLabel#revision_guidance_message {
     color: ${fg_secondary};
-    font-size: 12px;
+    font-size: ${font_size_hint};
 }
 
 QLabel#sync_translation_run_status {
     color: ${fg_body};
-    font-size: 12px;
+    font-size: ${font_size_hint};
 }
 
 QWidget#diagnostics_tab,
@@ -803,7 +803,7 @@ QLabel#diagnostics_status_label,
 QLabel#doctor_status_label,
 QLabel#workflow_status_label,
 QLabel#writeback_status_label {
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
     padding: 4px 12px;
     border-radius: 12px;
@@ -875,8 +875,8 @@ QFrame#diagnostics_facts_frame {
 
 QLabel#diagnostics_facts_label {
     color: ${fg_diag_facts};
-    font-family: "Consolas", "Courier New", monospace;
-    font-size: 12px;
+    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+    font-size: ${font_size_mono};
 }
 
 QLineEdit#diagnostics_command_edit,
@@ -885,8 +885,8 @@ QLineEdit#diagnostics_path_edit {
     border: 1px solid ${border_diag_input};
     border-radius: 4px;
     color: ${fg_diag_input};
-    font-family: "Consolas", "Courier New", monospace;
-    font-size: 12px;
+    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+    font-size: ${font_size_mono};
     padding: 6px 10px;
 }
 
@@ -895,8 +895,8 @@ QTextEdit#diagnostics_manifest_preview {
     border: 1px solid ${border_diag_input};
     border-radius: 4px;
     color: ${fg_diag_input};
-    font-family: "Consolas", "Courier New", monospace;
-    font-size: 12px;
+    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+    font-size: ${font_size_mono};
     padding: 10px;
 }
 
@@ -1059,18 +1059,18 @@ QFrame#revision_proposal_result {
 QLabel#revision_corpus_result_summary,
 QLabel#revision_corpus_result_created_at {
     color: ${fg_body};
-    font-size: 12px;
+    font-size: ${font_size_hint};
 }
 
 QLabel#revision_corpus_result_paths {
     color: ${fg_mono};
-    font-family: "Consolas", "Courier New", monospace;
-    font-size: 11px;
+    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+    font-size: ${font_size_badge};
 }
 
 QLabel#global_project_bar_label {
     color: ${fg_muted};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
 }
 
@@ -1081,8 +1081,8 @@ QLabel#global_project_bar_label {
     border-radius: 4px;
     color: ${fg_mono};
     padding: 6px 8px;
-    font-family: "Consolas", "Courier New", monospace;
-    font-size: 12px;
+    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+    font-size: ${font_size_mono};
 }
 
 QLabel#writeback_issues_badge {
@@ -1090,7 +1090,7 @@ QLabel#writeback_issues_badge {
     background-color: ${badge_warning_bg};
     border: 1px solid ${badge_warning_border};
     border-radius: 10px;
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
     padding: 2px 10px;
 }
@@ -1102,13 +1102,13 @@ QFrame#task_mode_row {
 
 QLabel#task_mode_label {
     color: ${fg_body};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
 }
 
 QLabel#task_result_hint {
     color: ${fg_hint};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     padding: 0 2px;
 }
 
@@ -1137,7 +1137,7 @@ QGroupBox::title {
     background-color: ${bg_groupbox_title};
     padding: 0 6px;
     color: ${fg_groupbox_title};
-    font-size: 13px;
+    font-size: ${font_size_body};
     font-weight: 600;
 }
 
@@ -1279,7 +1279,7 @@ QToolTip {
     border: 1px solid ${toast_border};
     border-radius: 4px;
     padding: 4px 8px;
-    font-size: 12px;
+    font-size: ${font_size_hint};
 }
 
 /* Input Elements (ComboBox) styling */
@@ -1521,7 +1521,7 @@ QPushButton#split_select_btn {
     border: 1px solid transparent;
     border-radius: 4px;
     color: ${fg_split_select};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
     min-width: 60px;
     min-height: 20px;
@@ -1604,8 +1604,8 @@ QTextEdit#log_view {
     border: 1px solid ${border_log};
     border-radius: 4px;
     color: ${fg_log};
-    font-family: "Consolas", "Courier New", monospace;
-    font-size: 12px;
+    font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+    font-size: ${font_size_mono};
     padding: 14px;
 }
 
@@ -1627,14 +1627,14 @@ QLabel#doctor_facts_label,
 QLabel#workflow_facts_label,
 QLabel#writeback_facts_label {
     color: ${fg_mono};
-    font-size: 13px;
+    font-size: ${font_size_body};
 }
 
 /* Progress bar styling */
 QLabel#workflow_progress_label,
 QLabel#task_status_progress_label {
     color: ${fg_primary};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 600;
 }
 
@@ -1643,7 +1643,7 @@ QProgressBar {
     border-radius: 4px;
     background: ${bg_progress};
     color: ${fg_progress};
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
     min-height: 18px;
     max-height: 22px;
@@ -1660,7 +1660,7 @@ QProgressBar[unifiedProgress="true"] {
     border-radius: 4px;
     background: ${bg_progress};
     color: ${fg_progress};
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
     min-height: 18px;
     max-height: 22px;
@@ -1689,30 +1689,39 @@ QProgressBar#task_status_progress::chunk {
 }
 
 QProgressBar#workflow_progress_bar[progressState="completed"]::chunk,
-QProgressBar#task_status_progress[progressState="completed"]::chunk,
-QProgressBar[unifiedProgress="true"][progressState="completed"]::chunk {
+QProgressBar#task_status_progress[progressState="completed"]::chunk {
     background-color: ${badge_success_fg};
+}
+
+QProgressBar[unifiedProgress="true"][progressState="completed"]::chunk {
+    background-color: ${progress_success_fill};
 }
 
 QProgressBar#workflow_progress_bar[progressState="partial"]::chunk,
 QProgressBar#task_status_progress[progressState="partial"]::chunk,
-QProgressBar[unifiedProgress="true"][progressState="partial"]::chunk,
 QProgressBar#workflow_progress_bar[progressState="waiting"]::chunk,
 QProgressBar#task_status_progress[progressState="waiting"]::chunk,
-QProgressBar[unifiedProgress="true"][progressState="waiting"]::chunk,
 QProgressBar#workflow_progress_bar[progressState="stopping"]::chunk,
-QProgressBar#task_status_progress[progressState="stopping"]::chunk,
-QProgressBar[unifiedProgress="true"][progressState="stopping"]::chunk {
+QProgressBar#task_status_progress[progressState="stopping"]::chunk {
     background-color: ${badge_warning_fg};
+}
+
+QProgressBar[unifiedProgress="true"][progressState="partial"]::chunk,
+QProgressBar[unifiedProgress="true"][progressState="waiting"]::chunk,
+QProgressBar[unifiedProgress="true"][progressState="stopping"]::chunk {
+    background-color: ${progress_warning_fill};
 }
 
 QProgressBar#workflow_progress_bar[progressState="failed"]::chunk,
 QProgressBar#task_status_progress[progressState="failed"]::chunk,
-QProgressBar[unifiedProgress="true"][progressState="failed"]::chunk,
 QProgressBar#workflow_progress_bar[progressState="stale"]::chunk,
-QProgressBar#task_status_progress[progressState="stale"]::chunk,
-QProgressBar[unifiedProgress="true"][progressState="stale"]::chunk {
+QProgressBar#task_status_progress[progressState="stale"]::chunk {
     background-color: ${badge_danger_fg};
+}
+
+QProgressBar[unifiedProgress="true"][progressState="failed"]::chunk,
+QProgressBar[unifiedProgress="true"][progressState="stale"]::chunk {
+    background-color: ${progress_danger_fill};
 }
 
 /* Generic Fluent baselines for un-named lists, tables, and trees. */
@@ -1801,7 +1810,7 @@ QTableWidget QHeaderView::section {
     border-right: 1px solid ${border_table_header};
     border-bottom: 1px solid ${border_table_header};
     padding: 6px 8px;
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
 }
 
@@ -1850,7 +1859,7 @@ QTreeView QHeaderView::section {
     border-right: 1px solid ${border_table_header};
     border-bottom: 1px solid ${border_table_header};
     padding: 6px 8px;
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
 }
 
@@ -1888,7 +1897,7 @@ QTableWidget#split_status_table QHeaderView::section {
     border-right: 1px solid ${border_table_header};
     border-bottom: 1px solid ${border_table_header};
     padding: 6px 8px;
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
 }
 
@@ -2010,7 +2019,7 @@ QTableWidget#review_entries_table QHeaderView::section {
     border-right: 1px solid ${border_table_header};
     border-bottom: 1px solid ${border_table_header};
     padding: 6px 8px;
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
 }
 
@@ -2274,7 +2283,7 @@ QLabel#empty_state_desc {
 
 /* Fluent 2 flyout toast notification styling */
 QLabel#toast_icon {
-    font-size: 11px;
+    font-size: ${font_size_badge};
     font-weight: 600;
     color: ${fg_on_semantic};
     background-color: ${toast_success_bg};
@@ -2295,7 +2304,7 @@ QLabel#toast_icon[toastStyle="error"] {
 }
 
 QLabel#toast_message {
-    font-size: 13px;
+    font-size: ${font_size_body};
     font-weight: 400;
     color: ${toast_fg};
     background: transparent;
@@ -2305,7 +2314,7 @@ QLabel#toast_message {
 /* WinUI 3 / Fluent 2 SettingsCard & SettingsExpander */
 QLabel#settings_section_heading {
     color: ${fg_primary};
-    font-size: 14px;
+    font-size: ${font_size_section};
     font-weight: 600;
     padding: 4px 0 0 0;
 }
@@ -2318,14 +2327,14 @@ QFrame#settings_card {
 
 QLabel#settings_card_title {
     color: ${fg_primary};
-    font-size: 13px;
+    font-size: ${font_size_body};
     font-weight: 600;
     background: transparent;
 }
 
 QLabel#settings_card_desc {
     color: ${fg_secondary};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 400;
     background: transparent;
 }
@@ -2358,7 +2367,7 @@ QPushButton#settings_expander_header:focus {
 
 QLabel#settings_expander_chevron {
     color: ${fg_secondary};
-    font-size: 16px;
+    font-size: ${font_size_subtitle};
     background: transparent;
 }
 
@@ -2376,7 +2385,7 @@ QPushButton#breadcrumb_item_btn {
     border: none;
     border-radius: 4px;
     color: ${fg_secondary};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 400;
     padding: 2px 4px;
     min-height: 0;
@@ -2400,7 +2409,7 @@ QPushButton#breadcrumb_item_btn:focus {
 QLabel#breadcrumb_segment_label,
 QLabel#breadcrumb_chevron {
     color: ${fg_muted};
-    font-size: 12px;
+    font-size: ${font_size_hint};
     font-weight: 400;
     background: transparent;
 }

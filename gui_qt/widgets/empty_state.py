@@ -11,6 +11,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.appearance.font_helpers import (
+    UI_FONT_SIZE_HINT_PX,
+    UI_FONT_SIZE_ICON_PX,
+    UI_FONT_SIZE_SUBTITLE_PX,
+)
+
 _DESC_MAX_WIDTH = 360
 
 
@@ -77,7 +83,7 @@ class EmptyStateWidget(QWidget):
         self._icon_label = QLabel(icon)
         self._icon_label.setObjectName("empty_state_icon")
         icon_font = QFont(self.font())
-        icon_font.setPixelSize(32)
+        icon_font.setPixelSize(UI_FONT_SIZE_ICON_PX)
         self._icon_label.setFont(icon_font)
         self._icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._icon_label.setSizePolicy(
@@ -90,7 +96,7 @@ class EmptyStateWidget(QWidget):
         self._title_label = QLabel(title)
         self._title_label.setObjectName("empty_state_title")
         title_font = QFont(self.font())
-        title_font.setPixelSize(16)
+        title_font.setPixelSize(UI_FONT_SIZE_SUBTITLE_PX)
         title_font.setWeight(QFont.Weight.DemiBold)
         self._title_label.setFont(title_font)
         self._title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -105,7 +111,7 @@ class EmptyStateWidget(QWidget):
         self._desc_label = QLabel(description)
         self._desc_label.setObjectName("empty_state_desc")
         desc_font = QFont(self.font())
-        desc_font.setPixelSize(12)
+        desc_font.setPixelSize(UI_FONT_SIZE_HINT_PX)
         self._desc_label.setFont(desc_font)
         self._desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._desc_label.setWordWrap(True)
