@@ -101,6 +101,85 @@ class DownloadGuiFontsTests(unittest.TestCase):
         ):
             self.assertEqual(download_gui_fonts._archive_tool(), "/usr/bin/tar")
 
+    def test_extract_member_without_sha_validates_font_header(self):
+        def fake_run(cmd, stdout, stderr, check):
+            stdout.write(b"\x00\x01\x00\x00dummy-ttf-bytes")
+            return mock.Mock(returncode=0, stderr=b"")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = Path(temp_dir) / "HarmonyOS-Sans.rar"
+            archive.write_bytes(b"rar")
+            target = Path(temp_dir) / "HarmonyOS_Sans_SC_Medium.ttf"
+            with (
+                mock.patch("scripts.download_gui_fonts._archive_tool", return_value="bsdtar"),
+                mock.patch("scripts.download_gui_fonts.subprocess.run", side_effect=fake_run),
+            ):
+                download_gui_fonts._extract_member(
+                    archive,
+                    "member.ttf",
+                    target,
+                    expected_sha256=None,
+                    label="test weight",
+                )
+            self.assertTrue(target.is_file())
+            self.assertEqual(target.read_bytes(), b"\x00\x01\x00\x00dummy-ttf-bytes")
+
+    def test_extract_member_without_sha_rejects_empty_or_invalid_font(self):
+        for payload in (b"", b"not-a-font-header"):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as temp_dir:
+                archive = Path(temp_dir) / "HarmonyOS-Sans.rar"
+                archive.write_bytes(b"rar")
+                target = Path(temp_dir) / "HarmonyOS_Sans_SC_Bold.ttf"
+
+                def fake_run(cmd, stdout, stderr, check, _payload=payload):
+                    stdout.write(_payload)
+                    return mock.Mock(returncode=0, stderr=b"")
+
+                with (
+                    mock.patch("scripts.download_gui_fonts._archive_tool", return_value="bsdtar"),
+                    mock.patch("scripts.download_gui_fonts.subprocess.run", side_effect=fake_run),
+                    self.assertRaises(download_gui_fonts.FontInstallError),
+                ):
+                    download_gui_fonts._extract_member(
+                        archive,
+                        "member.ttf",
+                        target,
+                        expected_sha256=None,
+                        label="test weight",
+                    )
+                self.assertFalse(target.exists())
+
+    def test_install_fonts_extracts_regular_weights_and_mono(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            dest = Path(temp_dir)
+            extracted: list[tuple[str, Path, str | None]] = []
+
+            def fake_download(url, target):
+                target.write_bytes(b"payload")
+
+            def fake_extract(archive, member, destination, *, expected_sha256=download_gui_fonts.HARMONYOS_FONT_SHA256, label=""):
+                extracted.append((member, destination, expected_sha256))
+                destination.write_bytes(b"\x00\x01\x00\x00font")
+
+            with (
+                mock.patch("scripts.download_gui_fonts._download", side_effect=fake_download),
+                mock.patch("scripts.download_gui_fonts._verify"),
+                mock.patch("scripts.download_gui_fonts._extract_member", side_effect=fake_extract),
+            ):
+                installed = download_gui_fonts.install_fonts(dest)
+
+            self.assertEqual(
+                [p.name for p in installed],
+                [
+                    download_gui_fonts.UI_FONT_FILENAME,
+                    *download_gui_fonts.UI_FONT_WEIGHT_FILENAMES,
+                    download_gui_fonts.MONO_FONT_FILENAME,
+                ],
+            )
+            self.assertEqual(extracted[0][2], download_gui_fonts.HARMONYOS_FONT_SHA256)
+            self.assertIsNone(extracted[1][2])
+            self.assertIsNone(extracted[2][2])
+
 
 if __name__ == "__main__":
     unittest.main()

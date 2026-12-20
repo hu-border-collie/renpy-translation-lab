@@ -5,6 +5,7 @@ from PySide6.QtCore import QEasingCurve, QModelIndex, QRect, QRectF, QSize, Qt, 
 from PySide6.QtGui import QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem, QWidget
 
+from gui_qt.appearance.font_helpers import UI_FONT_SIZE_BODY_PX, UI_FONT_SIZE_HINT_PX
 from gui_qt.appearance.motion import system_animations_enabled
 from gui_qt.appearance.theme import (
     current_theme_tokens,
@@ -167,7 +168,7 @@ class ShellNavItemDelegate(QStyledItemDelegate):
             painter.setOpacity(opacity)
             painter.setClipRect(option.rect.adjusted(0, 0, -6, 0))
             font = QFont(option.font)
-            font.setPixelSize(12)
+            font.setPixelSize(UI_FONT_SIZE_HINT_PX)
             font.setWeight(QFont.Weight.DemiBold)
             painter.setFont(font)
             painter.setPen(qcolor_from_token(tokens["fg_secondary"]))
@@ -245,7 +246,7 @@ class ShellNavItemDelegate(QStyledItemDelegate):
             painter.setOpacity(opacity)
             painter.setClipRect(option.rect.adjusted(0, 0, -8, 0))
             font = QFont(option.font)
-            font.setPixelSize(13)
+            font.setPixelSize(UI_FONT_SIZE_BODY_PX)
             font.setWeight(QFont.Weight.Normal)
             painter.setFont(font)
             text_color = (

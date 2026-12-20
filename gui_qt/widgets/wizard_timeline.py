@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRect
 from PySide6.QtGui import QHideEvent, QPainter, QColor, QPen, QBrush, QFont, QShowEvent
 from PySide6.QtWidgets import QWidget
 
+from gui_qt.appearance.font_helpers import UI_FONT_SIZE_BODY_PX, UI_FONT_SIZE_HINT_PX
 from gui_qt.appearance.motion import system_animations_enabled
 from gui_qt.appearance.theme import current_effective_theme, current_theme_tokens
 from gui_qt.appearance.theme_helpers import THEME_DARK
@@ -196,11 +197,11 @@ class WizardTimeline(QWidget):
         # 2. Draw nodes and text
         # Preserve the configured Fluent UI font family while using explicit px sizes.
         font_index = QFont(self.font())
-        font_index.setPixelSize(12)
+        font_index.setPixelSize(UI_FONT_SIZE_HINT_PX)
         font_index.setWeight(QFont.Weight.DemiBold)
 
         font_label = QFont(self.font())
-        font_label.setPixelSize(13)
+        font_label.setPixelSize(UI_FONT_SIZE_BODY_PX)
         font_label_bold = QFont(font_label)
         font_label_bold.setWeight(QFont.Weight.DemiBold)
 

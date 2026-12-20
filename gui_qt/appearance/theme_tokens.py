@@ -43,7 +43,6 @@ LIGHT_TOKENS: dict[str, str] = {
     # -- Card surfaces (flat, solid border) -----------------------------------
     "bg_card": "#FFFFFF",
     "border_card": "#E5E5E5",
-    "border_card_top": "#E5E5E5",
 
     # -- Foreground / text -----------------------------------------------------
     "fg_primary": "#1A1A1A",
@@ -53,7 +52,6 @@ LIGHT_TOKENS: dict[str, str] = {
     "fg_body": "#1A1A1A",
     "fg_mono": "#1A1A1A",
     "fg_disabled": "#6B6B6B",
-    "fg_disabled_strong": "#5D5D5D",
     "fg_on_accent": "#FFFFFF",
     "fg_on_semantic": "#FFFFFF",
 
@@ -68,7 +66,6 @@ LIGHT_TOKENS: dict[str, str] = {
     # -- Accent (Windows default blue) -----------------------------------------
     "accent_primary": "#005FB8",
     "accent_primary_hover": "#196EBE",
-    "accent_header": "#003E92",
     "nav_indicator": "#005FB8",
 
     # -- Tab styling -----------------------------------------------------------
@@ -102,11 +99,8 @@ LIGHT_TOKENS: dict[str, str] = {
 
     # -- Primary action buttons (solid semantic fill) --------------------------
     "gradient_primary_start": "#005FB8",
-    "gradient_primary_end": "#005FB8",
     "gradient_primary_hover_start": "#196EBE",
-    "gradient_primary_hover_end": "#196EBE",
     "gradient_primary_pressed_start": "#286EB3",
-    "gradient_primary_pressed_end": "#286EB3",
 
     # -- Default buttons -------------------------------------------------------
     "bg_button": "#FBFBFB",
@@ -142,22 +136,16 @@ LIGHT_TOKENS: dict[str, str] = {
 
     # -- Danger button (kill) --------------------------------------------------
     "gradient_danger_start": "#C42B1C",
-    "gradient_danger_end": "#C42B1C",
     "gradient_danger_hover_start": "#B02518",
-    "gradient_danger_hover_end": "#B02518",
     "gradient_danger_pressed_start": "#991F14",
-    "gradient_danger_pressed_end": "#991F14",
     "bg_danger_disabled": "#F5F5F5",
     "border_danger_disabled": "#E5E5E5",
     "fg_danger_disabled": "#6B6B6B",
 
     # -- Success / apply button ------------------------------------------------
     "gradient_success_start": "#0F7B0F",
-    "gradient_success_end": "#0F7B0F",
     "gradient_success_hover_start": "#0D6B0D",
-    "gradient_success_hover_end": "#0D6B0D",
     "gradient_success_pressed_start": "#0A590A",
-    "gradient_success_pressed_end": "#0A590A",
     "bg_success_disabled": "#F5F5F5",
     "border_success_disabled": "#E5E5E5",
     "fg_success_disabled": "#6B6B6B",
@@ -209,7 +197,9 @@ LIGHT_TOKENS: dict[str, str] = {
     "fg_progress": "#1A1A1A",
     "progress_track_bg": "#E0E0E0",
     "gradient_progress_start": "#2B8AE8",
-    "gradient_progress_end": "#2B8AE8",
+    "progress_success_fill": "#299C29",
+    "progress_warning_fill": "#B87A0F",
+    "progress_danger_fill": "#E25B4E",
 
     # -- Table -----------------------------------------------------------------
     "border_table": "#E5E5E5",
@@ -226,29 +216,19 @@ LIGHT_TOKENS: dict[str, str] = {
     "fg_table_header": "#5D5D5D",
     "border_table_header": "#EBEBEB",
 
-    # -- Findings views --------------------------------------------------------
-    "bg_findings": "#FFFFFF",
-    "border_findings": "#E5E5E5",
-    "fg_findings": "#1A1A1A",
-
-    # -- Section labels --------------------------------------------------------
-    "fg_section": "#1A1A1A",
-    "fg_workflow_section": "#1A1A1A",
-
     # -- Separators ------------------------------------------------------------
-    "color_separator": "#EBEBEB",
     "color_action_separator": "#EBEBEB",
 
     # -- Scrollbar -------------------------------------------------------------
     "scrollbar_handle": "rgba(0, 0, 0, 0.22)",
     "scrollbar_handle_hover": "rgba(0, 0, 0, 0.42)",
 
-    # -- Log syntax highlighter (on dark #1C1C1C console) ----------------------
-    "log_error": "#F87171",
-    "log_warning": "#FBBF24",
-    "log_success": "#4ADE80",
+    # -- Log syntax highlighter (shared dark #1C1C1C console across themes) ----
+    "log_error": "#FF99A4",
+    "log_warning": "#FCE100",
+    "log_success": "#6CCB5F",
     "log_info": "#60CDFF",
-    "log_json_key": "#67E8F9",
+    "log_json_key": "#99EBFF",
 
     # -- Diff highlighter ------------------------------------------------------
     "diff_add_fg": "#0F7B0F",
@@ -303,7 +283,6 @@ DARK_TOKENS: dict[str, str] = {
     # -- Card surfaces (flat, solid border) -----------------------------------
     "bg_card": "#2B2B2B",
     "border_card": "#1D1D1D",
-    "border_card_top": "#1D1D1D",
 
     # -- Foreground / text -----------------------------------------------------
     "fg_primary": "#FFFFFF",
@@ -313,7 +292,6 @@ DARK_TOKENS: dict[str, str] = {
     "fg_body": "#E6E6E6",
     "fg_mono": "#E6E6E6",
     "fg_disabled": "#9A9A9A",
-    "fg_disabled_strong": "#B0B0B0",
     "fg_on_accent": "#000000",
     "fg_on_semantic": "#FFFFFF",
 
@@ -328,7 +306,6 @@ DARK_TOKENS: dict[str, str] = {
     # -- Accent (Windows default blue) -----------------------------------------
     "accent_primary": "#60CDFF",
     "accent_primary_hover": "#5ABCE9",
-    "accent_header": "#99EBFF",
     "nav_indicator": "#60CDFF",
 
     # -- Tab styling -----------------------------------------------------------
@@ -362,11 +339,8 @@ DARK_TOKENS: dict[str, str] = {
 
     # -- Primary action buttons (solid semantic fill) --------------------------
     "gradient_primary_start": "#60CDFF",
-    "gradient_primary_end": "#60CDFF",
     "gradient_primary_hover_start": "#5ABCE9",
-    "gradient_primary_hover_end": "#5ABCE9",
     "gradient_primary_pressed_start": "#55ACD4",
-    "gradient_primary_pressed_end": "#55ACD4",
 
     # -- Default buttons -------------------------------------------------------
     "bg_button": "#2D2D2D",
@@ -402,22 +376,16 @@ DARK_TOKENS: dict[str, str] = {
 
     # -- Danger button (kill) --------------------------------------------------
     "gradient_danger_start": "#C42B1C",
-    "gradient_danger_end": "#C42B1C",
     "gradient_danger_hover_start": "#B02518",
-    "gradient_danger_hover_end": "#B02518",
     "gradient_danger_pressed_start": "#991F14",
-    "gradient_danger_pressed_end": "#991F14",
     "bg_danger_disabled": "#2A2A2A",
     "border_danger_disabled": "#333333",
     "fg_danger_disabled": "#9A9A9A",
 
     # -- Success / apply button ------------------------------------------------
     "gradient_success_start": "#0F7B0F",
-    "gradient_success_end": "#0F7B0F",
     "gradient_success_hover_start": "#0D6B0D",
-    "gradient_success_hover_end": "#0D6B0D",
     "gradient_success_pressed_start": "#0A590A",
-    "gradient_success_pressed_end": "#0A590A",
     "bg_success_disabled": "#2A2A2A",
     "border_success_disabled": "#333333",
     "fg_success_disabled": "#9A9A9A",
@@ -469,7 +437,9 @@ DARK_TOKENS: dict[str, str] = {
     "fg_progress": "#FFFFFF",
     "progress_track_bg": "#3D3D3D",
     "gradient_progress_start": "#0F6CBD",
-    "gradient_progress_end": "#0F6CBD",
+    "progress_success_fill": "#158215",
+    "progress_warning_fill": "#9B6608",
+    "progress_danger_fill": "#D62F1F",
 
     # -- Table -----------------------------------------------------------------
     "border_table": "#333333",
@@ -486,17 +456,7 @@ DARK_TOKENS: dict[str, str] = {
     "fg_table_header": "#CFCFCF",
     "border_table_header": "#333333",
 
-    # -- Findings views --------------------------------------------------------
-    "bg_findings": "#272727",
-    "border_findings": "#333333",
-    "fg_findings": "#E6E6E6",
-
-    # -- Section labels --------------------------------------------------------
-    "fg_section": "#FFFFFF",
-    "fg_workflow_section": "#FFFFFF",
-
     # -- Separators ------------------------------------------------------------
-    "color_separator": "#333333",
     "color_action_separator": "#333333",
 
     # -- Scrollbar -------------------------------------------------------------
@@ -732,23 +692,18 @@ def derive_accent_tokens(
         {
             "accent_primary": primary_hex,
             "accent_primary_hover": hover_hex,
-            "accent_header": header_hex,
             "nav_indicator": primary_hex,
             "tab_fg_selected": primary_hex,
             "tab_border_selected": primary_hex,
             "border_api_input_focus": primary_hex,
             "bg_api_list_selected": tint_bg_hex,
             "gradient_primary_start": primary_hex,
-            "gradient_primary_end": primary_hex,
             "gradient_primary_hover_start": hover_hex,
-            "gradient_primary_hover_end": hover_hex,
             "gradient_primary_pressed_start": pressed_hex,
-            "gradient_primary_pressed_end": pressed_hex,
             "fg_split_select": primary_hex,
             "fg_split_select_hover": header_hex,
             "bg_combo_dropdown_selected": tint_bg_hex,
             "gradient_progress_start": progress_hex,
-            "gradient_progress_end": progress_hex,
             "bg_table_selected": tint_bg_hex,
             "bg_table_selected_solid": tint_bg_hex,
             "timeline_active": primary_hex,

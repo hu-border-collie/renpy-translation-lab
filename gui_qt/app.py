@@ -304,7 +304,11 @@ from .user_copy import (
     SPLIT_DIALOG_COPY,
     SYNC_ACTION_DIALOG_COPY,
 )
-from gui_qt.appearance.font_helpers import optional_fonts_installed, user_fonts_dir
+from gui_qt.appearance.font_helpers import (
+    core_optional_fonts_installed,
+    optional_fonts_installed,
+    user_fonts_dir,
+)
 from gui_qt.workers.font_worker import FontInstallResult, FontInstallWorker
 
 from gui_qt.workbench.games_registry_actions import handle_post_apply_registry_update
@@ -11712,10 +11716,16 @@ class MainWindow(QMainWindow):
         if label is None:
             return
         installed = optional_fonts_installed()
+        core_installed = installed or core_optional_fonts_installed()
         if installed:
             label.setText(
-                f"已安装到 {user_fonts_dir()}。GUI 将使用 HarmonyOS Sans SC 和 "
+                f"已安装到 {user_fonts_dir()}。GUI 将使用 HarmonyOS Sans SC（含多字重）和 "
                 "LXGW WenKai Mono GB。"
+            )
+        elif core_installed:
+            label.setText(
+                f"已安装基础推荐字体到 {user_fonts_dir()}，但缺少 Medium / Bold 字重；"
+                "重新下载可补齐粗体字重。"
             )
         else:
             label.setText(
@@ -11723,7 +11733,7 @@ class MainWindow(QMainWindow):
             )
         if button is not None and getattr(self, "_font_install_worker", None) is None:
             button.setEnabled(True)
-            button.setText("重新下载推荐字体" if installed else "下载推荐字体")
+            button.setText("重新下载推荐字体" if core_installed else "下载推荐字体")
 
     def _on_download_recommended_fonts(self) -> None:
         active_worker = getattr(self, "_font_install_worker", None)

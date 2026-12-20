@@ -19,6 +19,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from gui_qt.appearance.font_helpers import (  # noqa: E402
     MONO_FONT_FILENAME,
     UI_FONT_FILENAME,
+    UI_FONT_WEIGHT_FILENAMES,
     user_fonts_dir,
 )
 
@@ -30,6 +31,22 @@ HARMONYOS_URL = (
 HARMONYOS_ARCHIVE_SHA256 = "510274fbc12e80abe641d7b0d9bd4d2bb4fec111b7b710122364a7723fe12bd7"
 HARMONYOS_MEMBER = "HarmonyOS-Sans/HarmonyOS_SansSC/HarmonyOS_SansSC_Regular.ttf"
 HARMONYOS_FONT_SHA256 = "984cf609545acee8ef060780fb70fc3099b058c0553416331b6e863fdf7c26fa"
+HARMONYOS_WEIGHT_MEMBERS: tuple[tuple[str, str], ...] = (
+    (
+        "HarmonyOS-Sans/HarmonyOS_SansSC/HarmonyOS_SansSC_Medium.ttf",
+        UI_FONT_WEIGHT_FILENAMES[0],
+    ),
+    (
+        "HarmonyOS-Sans/HarmonyOS_SansSC/HarmonyOS_SansSC_Bold.ttf",
+        UI_FONT_WEIGHT_FILENAMES[1],
+    ),
+)
+_FONT_MAGIC_HEADERS: tuple[bytes, ...] = (
+    b"\x00\x01\x00\x00",
+    b"OTTO",
+    b"true",
+    b"ttcf",
+)
 
 LXGW_VERSION = "v1.522"
 LXGW_URL = (
@@ -146,7 +163,23 @@ def _archive_tool() -> str:
     )
 
 
-def _extract_member(archive: Path, member: str, destination: Path) -> None:
+def _validate_font_file(path: Path, label: str) -> None:
+    if not path.is_file() or path.stat().st_size == 0:
+        raise FontInstallError(f"{label} 解压结果为空。")
+    with path.open("rb") as handle:
+        header = handle.read(4)
+    if header not in _FONT_MAGIC_HEADERS:
+        raise FontInstallError(f"{label} 不是有效的 TrueType/OpenType 字体文件。")
+
+
+def _extract_member(
+    archive: Path,
+    member: str,
+    destination: Path,
+    *,
+    expected_sha256: str | None = HARMONYOS_FONT_SHA256,
+    label: str = "HarmonyOS Sans SC 字体",
+) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp_path = destination.with_suffix(destination.suffix + ".tmp")
     extractor = _archive_tool()
@@ -164,7 +197,10 @@ def _extract_member(archive: Path, member: str, destination: Path) -> None:
                 f"无法从华为字体包解压 {member}（工具: {extractor}）：{detail}\n"
                 f"{RAR_EXTRACTOR_INSTALL_HINT}"
             )
-        _verify(temp_path, HARMONYOS_FONT_SHA256, "HarmonyOS Sans SC 字体")
+        if expected_sha256 is not None:
+            _verify(temp_path, expected_sha256, label)
+        else:
+            _validate_font_file(temp_path, label)
         os.replace(temp_path, destination)
     finally:
         temp_path.unlink(missing_ok=True)
@@ -183,6 +219,16 @@ def install_fonts(destination: Path) -> list[Path]:
         harmony_target = destination / UI_FONT_FILENAME
         _extract_member(harmony_archive, HARMONYOS_MEMBER, harmony_target)
         installed.append(harmony_target)
+        for member, filename in HARMONYOS_WEIGHT_MEMBERS:
+            weight_target = destination / filename
+            _extract_member(
+                harmony_archive,
+                member,
+                weight_target,
+                expected_sha256=None,
+                label=f"HarmonyOS Sans SC 字重 {filename}",
+            )
+            installed.append(weight_target)
 
         lxgw_temp = temp_root / MONO_FONT_FILENAME
         print(f"正在从霞鹜文楷官方 Release 下载 {LXGW_VERSION}...")
