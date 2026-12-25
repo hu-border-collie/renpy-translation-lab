@@ -107,6 +107,22 @@ def get_process_create_time(pid: int) -> float | None:
     return None
 
 
+def _read_proc_stat_state(pid: int, *, proc_root: Path = Path("/proc")) -> str | None:
+    """Return the Linux /proc/<pid>/stat single-char process state, or None if unavailable."""
+    stat_path = proc_root / str(int(pid)) / "stat"
+    if not stat_path.is_file():
+        return None
+    try:
+        raw = stat_path.read_text(encoding="utf-8", errors="ignore")
+        rparen = raw.rfind(")")
+        if rparen == -1:
+            return None
+        fields = raw[rparen + 2 :].split()
+        return fields[0] if fields else None
+    except OSError:
+        return None
+
+
 def is_process_alive(
     pid: int | None,
     expected_create_time: float | None = None,
@@ -141,6 +157,9 @@ def is_process_alive(
         except PermissionError:
             pass
         except OSError:
+            return False
+        proc_state = _read_proc_stat_state(target_pid)
+        if proc_state in {"Z", "X", "x"}:
             return False
 
     if expected_create_time is not None:

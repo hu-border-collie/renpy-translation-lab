@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from execution import project_run_config as prc
 from execution.queue_contracts import (
@@ -25,6 +26,7 @@ from execution.queue_store import QueueStore
 from execution.queue_worker import (
     QueueWorker,
     StageExecutionResult,
+    _read_proc_stat_state,
     attempt_artifact_paths,
     get_process_create_time,
     is_process_alive,
@@ -303,6 +305,34 @@ class QueueWorkerTests(unittest.TestCase):
                 res_b["items"][0]["stages"][0]["attempts"][0]["status"],
                 AttemptStatus.OUTCOME_UNKNOWN.value,
             )
+
+    def test_is_process_alive_treats_linux_zombie_proc_stat_as_dead(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_root = Path(tmp)
+            stat_path = proc_root / "1234" / "stat"
+            stat_path.parent.mkdir(parents=True, exist_ok=True)
+
+            stat_path.write_text("1234 (python 3 (worker)) S 1 1234 1234 0 -1 0\n", encoding="utf-8")
+            self.assertEqual(_read_proc_stat_state(1234, proc_root=proc_root), "S")
+
+            stat_path.write_text("1234 (python3) Z 1 1234 1234 0 -1 0\n", encoding="utf-8")
+            self.assertEqual(_read_proc_stat_state(1234, proc_root=proc_root), "Z")
+
+            stat_path.write_text("1234 (python3) X 1 1234 1234 0 -1 0\n", encoding="utf-8")
+            self.assertEqual(_read_proc_stat_state(1234, proc_root=proc_root), "X")
+
+            self.assertIsNone(_read_proc_stat_state(9999, proc_root=proc_root))
+
+        with (
+            mock.patch("execution.queue_worker.os.name", "posix"),
+            mock.patch("execution.queue_worker.os.kill", return_value=None),
+        ):
+            for dead_state in ("Z", "X"):
+                with mock.patch("execution.queue_worker._read_proc_stat_state", return_value=dead_state):
+                    self.assertFalse(is_process_alive(1234))
+            for live_state in ("S", None):
+                with mock.patch("execution.queue_worker._read_proc_stat_state", return_value=live_state):
+                    self.assertTrue(is_process_alive(1234))
 
 
 if __name__ == "__main__":
