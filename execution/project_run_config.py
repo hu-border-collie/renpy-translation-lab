@@ -1385,6 +1385,8 @@ def run_isolated_renpy_command(
     child_env = dict(os.environ)
     child_env.pop("GAME_ROOT", None)
     child_env.pop("SA_GAME_ROOT", None)
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    child_env["PYTHONUTF8"] = "1"
     if env_overrides:
         for key, value in env_overrides.items():
             if value is None:

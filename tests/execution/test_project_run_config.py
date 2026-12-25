@@ -616,18 +616,23 @@ class ProjectRunConfigCoreTests(unittest.TestCase):
             self.assertNotEqual(rc_1.project["project_key"], rc_2.project["project_key"])
             self.assertNotEqual(rc_1.isolation_paths["log_dir"], rc_2.isolation_paths["log_dir"])
 
-            res_1 = prc.run_isolated_renpy_command(
-                rc_1,
-                "translate-preflight",
-                ("--strategy", "sync", "--output", "json"),
-                env_overrides={"GAME_ROOT": str(proj_2 / "work"), "SA_GAME_ROOT": str(proj_2 / "work")},
-            )
-            res_2 = prc.run_isolated_renpy_command(
-                rc_2,
-                "translate-preflight",
-                ("--strategy", "sync", "--output", "json"),
-                env_overrides={"GAME_ROOT": str(proj_1 / "work"), "SA_GAME_ROOT": str(proj_1 / "work")},
-            )
+            with mock.patch.dict(
+                os.environ,
+                {"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+                clear=False,
+            ):
+                res_1 = prc.run_isolated_renpy_command(
+                    rc_1,
+                    "translate-preflight",
+                    ("--strategy", "sync", "--output", "json"),
+                    env_overrides={"GAME_ROOT": str(proj_2 / "work"), "SA_GAME_ROOT": str(proj_2 / "work")},
+                )
+                res_2 = prc.run_isolated_renpy_command(
+                    rc_2,
+                    "translate-preflight",
+                    ("--strategy", "sync", "--output", "json"),
+                    env_overrides={"GAME_ROOT": str(proj_1 / "work"), "SA_GAME_ROOT": str(proj_1 / "work")},
+                )
             self.assertEqual(res_1.returncode, 0, res_1.stderr)
             self.assertEqual(res_2.returncode, 0, res_2.stderr)
             self.assertIsNotNone(res_1.envelope)
