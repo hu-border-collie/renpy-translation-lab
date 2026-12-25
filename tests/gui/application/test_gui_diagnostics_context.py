@@ -936,7 +936,7 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
         )
         for group in (idle.commands, sync.commands, built):
             joined = "\n".join(item.command for item in group)
-            for cmd in ("queue-create", "queue-prepare", "queue-start", "queue-status", "queue-pause", "queue-resume", "queue-stop", "queue-reorder", "queue-skip", "queue-retry"):
+            for cmd in ("queue-create", "queue-prepare", "queue-translate", "queue-check", "queue-start", "queue-status", "queue-pause", "queue-resume", "queue-stop", "queue-reorder", "queue-skip", "queue-retry"):
                 self.assertIn(cmd, joined)
             for item in group:
                 if "queue-" in item.command:
@@ -948,6 +948,8 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
             joined = "\n".join(item.command for item in ctx.commands)
             self.assertNotIn("queue-create", joined)
             self.assertNotIn("queue-prepare", joined)
+            self.assertNotIn("queue-translate", joined)
+            self.assertNotIn("queue-check", joined)
 
 
 if __name__ == "__main__":

@@ -346,6 +346,8 @@ def _queue_management_commands(
     entries = (
         ("create", ["queue-create", "--mode", "prepare_and_translate", "--project-id", "<PROJECT_ID>", "--workspace", "<WORKSPACE_ROOT>", "--local-only", "--template-protection", "isolate", "--output", "json"]),
         ("prepare", ["queue-prepare", "--project-root", "<PROJECT_ROOT>", "--local-only", "--output", "json"]),
+        ("translate", ["queue-translate", "--project-root", "<PROJECT_ROOT>", "--client-token", "<CLIENT_TOKEN>", "--output", "json"]),
+        ("check", ["queue-check", "--project-root", "<PROJECT_ROOT>", "--run-id", "<RUN_ID>", "--output", "json"]),
         ("start", ["queue-start", "<JOB_ID>", "--output", "json"]),
         ("status", ["queue-status", "<JOB_ID>", "--output", "json"]),
         ("pause", ["queue-pause", "<JOB_ID>", "--output", "json"]),

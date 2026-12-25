@@ -131,6 +131,8 @@ class QueueErrorCode(str, Enum):
     QUEUE_INVALID_ARGUMENT = "QUEUE_INVALID_ARGUMENT"
     QUEUE_REORDER_INVALID = "QUEUE_REORDER_INVALID"
     QUEUE_ATTEMPT_OUTCOME_UNKNOWN = "QUEUE_ATTEMPT_OUTCOME_UNKNOWN"
+    QUEUE_CHECK_RUN_ID_REQUIRED = "QUEUE_CHECK_RUN_ID_REQUIRED"
+    QUEUE_TRANSLATE_OUTCOME_UNKNOWN = "QUEUE_TRANSLATE_OUTCOME_UNKNOWN"
 
 
 _DEFAULT_EXIT_CODES: dict[QueueErrorCode, int] = {
@@ -144,6 +146,8 @@ _DEFAULT_EXIT_CODES: dict[QueueErrorCode, int] = {
     QueueErrorCode.QUEUE_INVALID_ARGUMENT: cli_contract.EXIT_USAGE,
     QueueErrorCode.QUEUE_REORDER_INVALID: cli_contract.EXIT_INVALID_STATE,
     QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN: cli_contract.EXIT_BLOCKED,
+    QueueErrorCode.QUEUE_CHECK_RUN_ID_REQUIRED: cli_contract.EXIT_USAGE,
+    QueueErrorCode.QUEUE_TRANSLATE_OUTCOME_UNKNOWN: cli_contract.EXIT_BLOCKED,
 }
 
 _DEFAULT_ACTIONS: dict[QueueErrorCode, str] = {
@@ -157,6 +161,8 @@ _DEFAULT_ACTIONS: dict[QueueErrorCode, str] = {
     QueueErrorCode.QUEUE_INVALID_ARGUMENT: "fix_queue_arguments",
     QueueErrorCode.QUEUE_REORDER_INVALID: "inspect_pending_items",
     QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN: "inspect_attempt_artifacts",
+    QueueErrorCode.QUEUE_CHECK_RUN_ID_REQUIRED: "pass_bound_run_id",
+    QueueErrorCode.QUEUE_TRANSLATE_OUTCOME_UNKNOWN: "inspect_durable_sync_run",
 }
 
 

@@ -195,6 +195,17 @@ def _outcome_from_envelope(
     run_id = str(result.get("run_id") or "").strip()
     if envelope.get("ok"):
         status_text = str(envelope.get("status") or "").strip().lower()
+        if status_text == "outcome_unknown":
+            return (
+                AttemptStatus.OUTCOME_UNKNOWN,
+                run_id,
+                str(result.get("error_code") or QueueErrorCode.QUEUE_TRANSLATE_OUTCOME_UNKNOWN.value),
+                str(
+                    result.get("error_message")
+                    or f"Stage reported outcome_unknown for run '{run_id}'."
+                ),
+                dict(result),
+            )
         if status_text in {"blocked", "block"}:
             return (
                 AttemptStatus.BLOCKED,
@@ -207,18 +218,23 @@ def _outcome_from_envelope(
                 ),
                 dict(result),
             )
-        if status_text in {"failed", "cancelled"}:
+        if status_text in {"failed", "partial_failure", "cancelled"}:
             return (
                 AttemptStatus.FAILED,
                 run_id,
-                "STAGE_REPORTED_FAILED",
-                f"Stage reported failed status ({status_text}).",
+                str(result.get("error_code") or "STAGE_REPORTED_FAILED"),
+                str(
+                    result.get("error_message")
+                    or f"Stage reported failed status ({status_text})."
+                ),
                 dict(result),
             )
         return AttemptStatus.SUCCEEDED, run_id, "", "", dict(result)
     error = envelope.get("error") if isinstance(envelope.get("error"), Mapping) else {}
     err_code = str(error.get("code") or "STAGE_COMMAND_FAILED")
     err_msg = str(error.get("message") or f"Stage command failed (exit_code={exit_code}).")
+    if err_code in {QueueErrorCode.QUEUE_TRANSLATE_OUTCOME_UNKNOWN.value, "SYNC_RUN_OUTCOME_UNKNOWN", QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN.value}:
+        return AttemptStatus.OUTCOME_UNKNOWN, run_id, err_code, err_msg, dict(result)
     if "BLOCK" in err_code or "MISMATCH" in err_code or "FORBIDDEN" in err_code or "SNAPSHOT" in err_code:
         return AttemptStatus.BLOCKED, run_id, err_code, err_msg, dict(result)
     return AttemptStatus.FAILED, run_id, err_code, err_msg, dict(result)
@@ -271,7 +287,12 @@ class SubprocessStageRunner:
         self.poll_interval = float(poll_interval)
         self.heartbeat_interval = float(heartbeat_interval)
 
-    def _build_command(self, claim: Mapping[str, Any], result_path: Path) -> tuple[str, list[str]]:
+    def _build_command(
+        self,
+        claim: Mapping[str, Any],
+        result_path: Path,
+        attempt_dir: Path | None = None,
+    ) -> tuple[str, list[str]]:
         stage_name = str(claim["stage_name"])
         run_config_path = str(claim.get("run_config_path") or "").strip()
         if not run_config_path:
@@ -312,16 +333,30 @@ class SubprocessStageRunner:
                     prep_args.append(flag)
             args = [*prep_args, *base_opts]
         elif stage_name == "translate":
-            command = "translate-preflight"
-            args = ["--strategy", "sync", *base_opts]
+            command = "queue-translate"
+            client_token = str(
+                claim.get("client_token")
+                or f"queue:{claim.get('job_id', '')}:{claim.get('item_id', '')}"
+            ).strip()
+            existing_run_id = str(
+                claim.get("active_run_id") or claim.get("bound_run_id") or ""
+            ).strip()
+            tx_args = ["--client-token", client_token]
+            if attempt_dir is not None:
+                tx_args.extend(["--run-id-file", str(attempt_dir / "run_id.json")])
+            if existing_run_id:
+                tx_args.extend(["--run-id", existing_run_id])
+            args = [*tx_args, *base_opts]
         elif stage_name == "check":
             target_run_id = str(claim.get("bound_run_id") or claim.get("active_run_id") or "").strip()
-            if target_run_id:
-                command = "check"
-                args = [target_run_id, *base_opts]
-            else:
-                command = "doctor"
-                args = base_opts
+            if not target_run_id or target_run_id.lower() in {"latest", "--latest"}:
+                raise QueueError(
+                    QueueErrorCode.QUEUE_CHECK_RUN_ID_REQUIRED,
+                    f"Queue 'check' stage for item '{claim['item_id']}' requires an explicit durable Sync run_id.",
+                    details={"item_id": claim["item_id"], "stage_name": stage_name},
+                )
+            command = "queue-check"
+            args = ["--run-id", target_run_id, *base_opts]
         else:
             raise QueueError(
                 QueueErrorCode.QUEUE_INVALID_ARGUMENT,
@@ -352,7 +387,7 @@ class SubprocessStageRunner:
         )
         attempt_dir.mkdir(parents=True, exist_ok=True)
         try:
-            command, args = self._build_command(claim, result_path)
+            command, args = self._build_command(claim, result_path, attempt_dir=attempt_dir)
         except QueueError as exc:
             return StageExecutionResult(
                 status=AttemptStatus.BLOCKED,
@@ -474,6 +509,119 @@ class QueueWorker:
             return
 
         if stage_name == "translate":
+            from execution import queue_execution
+
+            job_id = str(attempt["job_id"])
+            item_id = str(attempt["item_id"])
+            attempt_dir, _, _ = attempt_artifact_paths(self.store.db_path, attempt_id)
+            run_id_file_val = queue_execution._read_run_id_file(str(attempt_dir / "run_id.json"))
+            job_snap = self.store.get_job_snapshot(job_id)
+            item_row = next((it for it in job_snap.get("items") or () if it.get("item_id") == item_id), None)
+            run_config_path = str((item_row or {}).get("run_config_path") or "").strip()
+            client_token = str(
+                (item_row or {}).get("client_token") or queue_execution.build_queue_client_token(job_id, item_id)
+            ).strip()
+            active_run_id = str((item_row or {}).get("active_run_id") or "").strip()
+
+            loaded_cfg = None
+            if run_config_path and Path(run_config_path).is_file():
+                try:
+                    loaded_cfg = prc.load_project_run_config(run_config_path)
+                except prc.ProjectRunConfigError:
+                    loaded_cfg = None
+
+            if loaded_cfg is not None:
+                sync_runs_dir = Path(str(loaded_cfg.isolation_paths["sync_runs_dir"]))
+                found = queue_execution.inspect_durable_sync_run(
+                    sync_runs_dir,
+                    run_id=run_id_file_val or active_run_id,
+                    client_token=client_token,
+                )
+                if found is None:
+                    self.store.reconcile_interrupted_attempt(
+                        attempt_id,
+                        reset_to_pending=True,
+                        attempt_status=AttemptStatus.INTERRUPTED,
+                        error_code="WORKER_INTERRUPTED_BEFORE_RUN_PERSISTED",
+                        error_message=(
+                            f"Child process (pid={child_pid}) exited without result.json and no durable Sync run "
+                            "exists for this item; safe to reset to pending."
+                        ),
+                    )
+                    return
+
+                found_run_id = str(found["run_id"])
+                snap = dict(found["snapshot"] or {})
+                self.store.bind_item_active_run_id(item_id, found_run_id, stage_name="translate")
+                progress = snap.get("progress") if isinstance(snap.get("progress"), Mapping) else {}
+                reqs = progress.get("requests") if isinstance(progress.get("requests"), Mapping) else {}
+                outcome_unknown_reqs = int(reqs.get("outcome_unknown") or 0)
+                in_flight_reqs = int(reqs.get("in_flight") or 0)
+                run_status = str(snap.get("run_status") or "").strip().lower()
+                valid_tx = queue_execution.extract_valid_translations_summary(snap)
+                recovered_payload = {
+                    "schema_version": queue_execution.QUEUE_EXECUTION_SCHEMA_VERSION,
+                    "run_id": found_run_id,
+                    "run_status": run_status,
+                    "client_token": client_token,
+                    "action": "recovered_from_durable_store",
+                    "valid_translations": valid_tx,
+                    "writeback_executed": False,
+                }
+                if outcome_unknown_reqs > 0 or in_flight_reqs > 0:
+                    self.store.reconcile_interrupted_attempt(
+                        attempt_id,
+                        reset_to_pending=False,
+                        attempt_status=AttemptStatus.OUTCOME_UNKNOWN,
+                        error_code=QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN.value,
+                        error_message=(
+                            f"Recovered durable Sync run '{found_run_id}' with outcome_unknown={outcome_unknown_reqs}, "
+                            f"in_flight={in_flight_reqs}; blocking to prevent duplicate billing."
+                        ),
+                        result=recovered_payload,
+                    )
+                elif run_status == "completed":
+                    recovered_payload["status"] = "completed"
+                    self.store.complete_attempt(
+                        attempt_id,
+                        status=AttemptStatus.SUCCEEDED,
+                        run_id=found_run_id,
+                        result=recovered_payload,
+                    )
+                elif run_status == "completed_with_errors":
+                    recovered_payload["status"] = "partial_failure"
+                    self.store.complete_attempt(
+                        attempt_id,
+                        status=AttemptStatus.FAILED,
+                        run_id=found_run_id,
+                        error_code=queue_execution.QUEUE_TRANSLATE_PARTIAL_FAILURE,
+                        error_message=f"Recovered partially failed durable Sync run '{found_run_id}'.",
+                        result=recovered_payload,
+                    )
+                elif run_status in {"planned", "running"}:
+                    self.store.reconcile_interrupted_attempt(
+                        attempt_id,
+                        reset_to_pending=True,
+                        attempt_status=AttemptStatus.INTERRUPTED,
+                        error_code="WORKER_INTERRUPTED_RESUMABLE_RUN",
+                        error_message=(
+                            f"Recovered clean resumable durable Sync run '{found_run_id}'; "
+                            "reset to pending so next attempt resumes via sync-resume."
+                        ),
+                        result=recovered_payload,
+                    )
+                else:
+                    recovered_payload["status"] = "failed"
+                    self.store.complete_attempt(
+                        attempt_id,
+                        status=AttemptStatus.FAILED,
+                        run_id=found_run_id,
+                        error_code=queue_execution.QUEUE_TRANSLATE_RUN_FAILED,
+                        error_message=f"Recovered failed durable Sync run '{found_run_id}' (status={run_status}).",
+                        result=recovered_payload,
+                    )
+                return
+
             self.store.reconcile_interrupted_attempt(
                 attempt_id,
                 reset_to_pending=False,
@@ -667,6 +815,7 @@ class QueueService:
         project_roots: Sequence[str | Path] = (),
         run_config_paths: Sequence[str | Path] = (),
         bound_run_id: str = "",
+        bound_run_ids: Sequence[str] = (),
         isolation_root: Path | str | None = None,
         base_config_path: Path | str | None = None,
         api_keys_file: Path | str | None = None,
@@ -680,11 +829,36 @@ class QueueService:
                 QueueErrorCode.QUEUE_INVALID_ARGUMENT,
                 "Provide at least one target via --project-id, --project-root, or --run-config.",
             )
-        if bound_run_id and raw_count > 1:
+        explicit_bound_list = [str(r or "").strip() for r in bound_run_ids]
+        if not explicit_bound_list and str(bound_run_id or "").strip():
+            explicit_bound_list = [str(bound_run_id).strip()]
+        if explicit_bound_list and len(explicit_bound_list) not in {1, raw_count}:
             raise QueueError(
                 QueueErrorCode.QUEUE_INVALID_ARGUMENT,
-                "--bound-run-id can only be used with a single project target.",
+                f"--bound-run-id count ({len(explicit_bound_list)}) must be 1 or match target count ({raw_count}).",
             )
+        if len(explicit_bound_list) == 1 and raw_count > 1:
+            raise QueueError(
+                QueueErrorCode.QUEUE_INVALID_ARGUMENT,
+                "A single --bound-run-id cannot be shared across multiple projects.",
+            )
+        if resolved_mode is QueueMode.CHECK_ONLY:
+            if not explicit_bound_list or len(explicit_bound_list) != raw_count:
+                raise QueueError(
+                    QueueErrorCode.QUEUE_CHECK_RUN_ID_REQUIRED,
+                    "Queue mode 'check_only' requires one explicit --bound-run-id per project.",
+                )
+            for rid in explicit_bound_list:
+                if not rid or rid.lower() in {"latest", "--latest"}:
+                    raise QueueError(
+                        QueueErrorCode.QUEUE_CHECK_RUN_ID_REQUIRED,
+                        f"Queue mode 'check_only' forbids empty or implicit '{rid}' run selection.",
+                    )
+
+        def _item_bound_run_id(idx: int) -> str:
+            if not explicit_bound_list:
+                return ""
+            return explicit_bound_list[idx]
 
         run_cfg_dir = self.db_path.parent / "run_configs"
         items: list[dict[str, Any]] = []
@@ -700,7 +874,7 @@ class QueueService:
                         "project_name": cfg.project.get("name", ""),
                         "project_root": cfg.project["project_root"],
                         "run_config_path": saved,
-                        "bound_run_id": bound_run_id,
+                        "bound_run_id": _item_bound_run_id(len(items)),
                     }
                 )
             for pid in project_ids:
@@ -724,7 +898,7 @@ class QueueService:
                         "project_name": cfg.project.get("name", ""),
                         "project_root": cfg.project["project_root"],
                         "run_config_path": saved,
-                        "bound_run_id": bound_run_id,
+                        "bound_run_id": _item_bound_run_id(len(items)),
                     }
                 )
             for proot in project_roots:
@@ -747,7 +921,7 @@ class QueueService:
                         "project_name": cfg.project.get("name", ""),
                         "project_root": cfg.project["project_root"],
                         "run_config_path": saved,
-                        "bound_run_id": bound_run_id,
+                        "bound_run_id": _item_bound_run_id(len(items)),
                     }
                 )
         except prc.ProjectRunConfigError as exc:

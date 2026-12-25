@@ -54,6 +54,8 @@ ISOLATED_RENPY_ALLOWED_COMMANDS = frozenset(
         "bootstrap-work",
         "generate-template",
         "queue-prepare",
+        "queue-translate",
+        "queue-check",
         "bootstrap-rag",
         "bootstrap-source-index",
         "sync-keywords",
