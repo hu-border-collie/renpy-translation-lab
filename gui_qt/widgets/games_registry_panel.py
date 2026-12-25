@@ -231,20 +231,40 @@ class _RegistryTable(QTableWidget):
             return
         super().keyPressEvent(event)
 
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        self._schedule_reveal()
+
+    def _connect_page_watchers(self, page: QScrollArea) -> None:
+        if self._page is page:
+            return
+        self._disconnect_page_watchers()
+        self._page = page
+        page.viewport().installEventFilter(self)
+        page.verticalScrollBar().rangeChanged.connect(self._schedule_reveal)
+
+    def _disconnect_page_watchers(self) -> None:
+        page = self._page
+        if page is None:
+            return
+        page.viewport().removeEventFilter(self)
+        try:
+            page.verticalScrollBar().rangeChanged.disconnect(self._schedule_reveal)
+        except (RuntimeError, TypeError):
+            pass
+        self._page = None
+
     def focusInEvent(self, event: QFocusEvent) -> None:
         super().focusInEvent(event)
         page = self.parentWidget()
         while page is not None and not isinstance(page, QScrollArea):
             page = page.parentWidget()
         if page is not None:
-            self._page = page
-            page.viewport().installEventFilter(self)
+            self._connect_page_watchers(page)
             self._schedule_reveal()
 
     def focusOutEvent(self, event: QFocusEvent) -> None:
-        if self._page is not None:
-            self._page.viewport().removeEventFilter(self)
-            self._page = None
+        self._disconnect_page_watchers()
         super().focusOutEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
@@ -549,10 +569,6 @@ class GamesRegistryPanel(QWidget):
         self._open_task_center_btn.setToolTip("打开后台队列任务中心")
         self._open_task_center_btn.clicked.connect(self._open_task_center)
         self._queue_toolbar.add_widget(self._open_task_center_btn, min_width=76)
-
-        self._selection_summary_label = QLabel("未选择项目")
-        self._selection_summary_label.setObjectName("config_hint_label")
-        self._queue_toolbar.add_widget(self._selection_summary_label, min_width=None)
         self._queue_toolbar.finish_setup()
         if self._on_open_task_center is None:
             self._open_task_center_btn.hide()
@@ -599,10 +615,18 @@ class GamesRegistryPanel(QWidget):
         )
         body_layout.addLayout(filter_row)
 
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(12)
         self._status_label = QLabel()
         self._status_label.setWordWrap(True)
         self._status_label.setObjectName("config_hint_label")
-        body_layout.addWidget(self._status_label)
+        status_row.addWidget(self._status_label, 1)
+
+        self._selection_summary_label = QLabel("未选择项目")
+        self._selection_summary_label.setObjectName("config_hint_label")
+        status_row.addWidget(self._selection_summary_label, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        body_layout.addLayout(status_row)
 
         self._progress_bar = QProgressBar()
         self._progress_bar.setObjectName("games_registry_progress")
