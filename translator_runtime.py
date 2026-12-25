@@ -175,6 +175,7 @@ FAILED_LOG = os.path.join(LOG_DIR, "translation_failures_v2.jsonl")
 PROGRESS_LOG = os.path.join(LOG_DIR, "translation_progress_v2.json")
 CONSOLE_LOG = os.path.join(LOG_DIR, "translation_console_output.log")
 GENAI_MODULE = None
+_ISOLATED_PROJECT_RUN_ACTIVE = False
 
 class DualLogger(object):
     """Duplicates stdout to a file."""
@@ -2053,6 +2054,8 @@ def load_translator_settings(
 
     # Defaults first — then validated overrides from the current config file.
     _reset_project_settings_to_defaults()
+    if _ISOLATED_PROJECT_RUN_ACTIVE:
+        persist_corrected_game_root = False
 
     config = _read_json_object(TRANSLATOR_CONFIG, label="translator config")
     from engine_adapters.project_config import project_engine, resolve_project_configuration
@@ -2550,6 +2553,9 @@ def persist_game_root(work_dir):
     from foundation.project_asset_paths import sync_project_asset_paths_in_config
 
     normalized = _canonical_abs_path(work_dir)
+    if _ISOLATED_PROJECT_RUN_ACTIVE:
+        _apply_game_root(normalized)
+        return normalized
     config = {}
     if os.path.exists(TRANSLATOR_CONFIG):
         try:

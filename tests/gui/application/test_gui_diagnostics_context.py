@@ -890,6 +890,36 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
         )
         self.assertEqual(context.status, "ready")
 
+    def test_isolated_renpy_run_commands_shown_only_for_renpy_without_apply(self):
+        idle = idle_diagnostics_context(batch_script_path="gemini_translate_batch.py", engine="renpy")
+        sync = sync_diagnostics_context(
+            sync_script_path="gemini_translate.py",
+            batch_script_path="gemini_translate_batch.py",
+            engine="renpy",
+        )
+        built = build_cli_commands(
+            python_exe="python",
+            batch_script_path="gemini_translate_batch.py",
+            manifest_path="",
+            manifest={},
+            engine="renpy",
+        )
+        for group in (idle.commands, sync.commands, built):
+            joined = "\n".join(item.command for item in group)
+            self.assertIn("project-run-config", joined)
+            self.assertIn("--project-root", joined)
+            self.assertIn("--run-config", joined)
+            for item in group:
+                if any(flag in item.command for flag in ("--run-config", "--project-id", "--project-root")):
+                    self.assertNotIn(" apply ", item.command)
+
+        mv_idle = idle_diagnostics_context(batch_script_path="gemini_translate_batch.py", engine="rpgmaker_mv")
+        sc_idle = idle_diagnostics_context(batch_script_path="gemini_translate_batch.py", engine="sugarcube")
+        for ctx in (mv_idle, sc_idle):
+            joined = "\n".join(item.command for item in ctx.commands)
+            self.assertNotIn("project-run-config", joined)
+            self.assertNotIn("--run-config", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

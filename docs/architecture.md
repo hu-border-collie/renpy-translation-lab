@@ -67,6 +67,9 @@ PR #564 按职责组织 GUI；启动入口仍为 `python -m gui_qt`。
 - API Key 由 `api_keys.json`、环境变量或 keyring 提供；项目配置只保存适用的凭据引用。
 - 项目级 `project_context_settings.json` 保存 RAG / 索引 / 项目分析等覆盖值；全局默认
   仍在 `translator_config.json`，读取由 `foundation/project_context_settings.py` 统一处理。
+- `execution/project_run_config.py`（#717）提供单次显式 Ren'Py 目标的隔离运行配置
+  （`ProjectRunConfig`）、快照校验、凭据引用检查、冲突防撞 `project_key` 和独立子进程调用；
+  全局 `translator_config.json` 保持只读，且隔离执行禁止写回命令。
 
 迁移和兼容用法见[模型配置迁移](model_config_migration.md)；
 schema 的设计边界见[#348 合同](plans/issue-348-model-routing-config-contract.md)。

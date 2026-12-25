@@ -165,6 +165,7 @@ PROJECT_RECONCILIATIONS_DIR = os.path.join(LOG_DIR, 'project_reconciliations')
 PROJECT_TRANSLATION_RECORDS_DIR = os.path.join(LOG_DIR, 'translation_records')
 PROJECT_REUSE_DIR = os.path.join(LOG_DIR, 'translation_reuse')
 REVIEW_INDEX_DIR = os.path.join(LOG_DIR, 'review_index')
+_ACTIVE_ISOLATED_RUN_CONFIG = None
 SYNC_BACKEND = 'gemini'
 SYNC_MODEL = ''
 SYNC_TIMEOUT_SECONDS = DEFAULT_SYNC_TIMEOUT_SECONDS
@@ -262,6 +263,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         *SUGARCUBE_MACRO_COMMANDS,
         *SUGARCUBE_BATCH_RECOVERY_COMMANDS,
         *SUGARCUBE_REVISION_OPERATIONS,
+        'project-run-config',
     }
 )
 EXPLICIT_TARGET_COMMANDS = frozenset(
@@ -21850,6 +21852,8 @@ def collect_doctor_report():
     layout_context = collect_doctor_layout_context(report)
     report.update(layout_context)
     report['layout_status'] = assess_doctor_layout_status(report, layout_context)
+    if _ACTIVE_ISOLATED_RUN_CONFIG is not None:
+        report['isolated_project'] = _ACTIVE_ISOLATED_RUN_CONFIG.summary_metadata()
     finalize_doctor_actionable_signals(report)
     return report
 
@@ -22396,6 +22400,41 @@ def add_json_shaping_arguments(command_parser):
         help='Atomically write the final JSON document to PATH instead of stdout.',
     )
     return command_parser
+
+
+def add_project_target_arguments(command_parser):
+    """Attach explicit single-run Ren'Py isolation selectors to a subcommand."""
+    group = command_parser.add_argument_group('isolated project target')
+    group.add_argument(
+        '--run-config',
+        default='',
+        metavar='PATH',
+        help='Use a frozen ProjectRunConfig JSON (highest precedence; verified before running).',
+    )
+    group.add_argument(
+        '--project-id',
+        default='',
+        metavar='ID',
+        help='Select one Ren\'Py project from games_registry.json without modifying global config.',
+    )
+    group.add_argument(
+        '--workspace',
+        default='',
+        metavar='DIR',
+        help='Workspace directory containing games_registry.json (used with --project-id).',
+    )
+    group.add_argument(
+        '--project-root',
+        default='',
+        metavar='DIR',
+        help='Select one explicit Ren\'Py project directory (<project> or <project>/work).',
+    )
+    group.add_argument(
+        '--tl-subdir',
+        default='',
+        metavar='REL_PATH',
+        help='Override tl_subdir for this isolated run (requires --project-id or --project-root).',
+    )
 
 
 def add_machine_output_argument(command_parser):
@@ -24237,6 +24276,27 @@ def build_arg_parser():
     )
     add_json_shaping_arguments(schema_parser)
 
+    run_config_parser = subparsers.add_parser(
+        'project-run-config',
+        help='Resolve, write, or verify an isolated Ren\'Py ProjectRunConfig JSON without mutating global config.',
+    )
+    run_config_parser.add_argument('--project-id', default='', metavar='ID', help='Project ID in games_registry.json.')
+    run_config_parser.add_argument('--workspace', default='', metavar='DIR', help='Workspace root containing games_registry.json.')
+    run_config_parser.add_argument('--project-root', default='', metavar='DIR', help='Explicit Ren\'Py project path (<project> or <project>/work).')
+    run_config_parser.add_argument('--tl-subdir', default='', metavar='REL_PATH', help='Optional tl_subdir override under work_dir.')
+    run_config_parser.add_argument('--include-file', action='append', default=[], help='Limit snapshot/TL scope to specific relative file(s).')
+    run_config_parser.add_argument('--include-prefix', action='append', default=[], help='Limit snapshot/TL scope to specific relative prefix(es).')
+    run_config_parser.add_argument('--isolation-root', default='', metavar='DIR', help='Override root directory for isolated per-project logs and stores.')
+    run_config_parser.add_argument('--write', default='', metavar='PATH', help='Atomically persist the resolved ProjectRunConfig JSON to PATH.')
+    run_config_parser.add_argument('--verify', default='', metavar='PATH', help='Load and verify an existing ProjectRunConfig JSON against disk.')
+    add_machine_output_argument(run_config_parser)
+
+    from execution import project_run_config as _project_run_config
+
+    for _allowed_cmd in sorted(_project_run_config.ISOLATED_RENPY_ALLOWED_COMMANDS):
+        _subparser = subparsers.choices.get(_allowed_cmd)
+        if _subparser is not None:
+            add_project_target_arguments(_subparser)
 
     return parser
 
@@ -26170,6 +26230,8 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
         }
         if sugarcube_batch:
             payload['offline_batch'] = context.offline_batch.summary()
+    if _ACTIVE_ISOLATED_RUN_CONFIG is not None:
+        payload['isolated_project'] = _ACTIVE_ISOLATED_RUN_CONFIG.summary_metadata()
     if str(getattr(args, 'output', '') or '') != 'json':
         print(
             f"Preflight {status}: strategy={strategy} "
@@ -26239,6 +26301,317 @@ def dispatch_command(parser, args):
         raise cli_contract.MachineContractError(str(exc), code_name=code, **error) from exc
 
 
+def _has_isolated_project_target_args(args):
+    return any(
+        bool(str(getattr(args, attr, '') or '').strip())
+        for attr in ('run_config', 'project_id', 'project_root', 'workspace', 'tl_subdir')
+    )
+
+
+def _resolve_isolated_run_config_from_args(args):
+    from execution import project_run_config as prc
+
+    run_config_path = str(getattr(args, 'run_config', '') or '').strip()
+    project_id = str(getattr(args, 'project_id', '') or '').strip()
+    project_root = str(getattr(args, 'project_root', '') or '').strip()
+    workspace = str(getattr(args, 'workspace', '') or '').strip()
+    tl_subdir = str(getattr(args, 'tl_subdir', '') or '').strip()
+
+    if run_config_path:
+        if any((project_id, project_root, workspace, tl_subdir)):
+            raise prc.ProjectRunConfigError(
+                'Cannot combine --run-config with --project-id, --project-root, --workspace, or --tl-subdir.',
+                code=prc.ERROR_TARGET_CONFLICT,
+                suggested_action='choose_one_project_selector',
+                semantic_exit_code=cli_contract.EXIT_USAGE,
+            )
+        run_cfg = prc.load_project_run_config(run_config_path)
+        prc.verify_project_run_config(run_cfg)
+        return run_cfg
+
+    return prc.resolve_project_run_config(
+        project_id=project_id or None,
+        workspace=workspace or None,
+        project_root=project_root or None,
+        tl_subdir=tl_subdir or None,
+        base_config_path=legacy.TRANSLATOR_CONFIG,
+        api_keys_file=legacy.CONFIG_FILE,
+    )
+
+
+@contextlib.contextmanager
+def _isolated_project_execution_scope(run_config):
+    """Redirect runtime config, logs, durable runs, and context stores to one project."""
+    global LOG_DIR, FAILED_LOG, PROGRESS_LOG, CONSOLE_LOG
+    global BATCH_JOBS_DIR, LATEST_MANIFEST_FILE, REPAIR_RUNS_DIR, SYNC_RUNS_DIR
+    global PROJECT_SNAPSHOTS_DIR, PROJECT_RECONCILIATIONS_DIR
+    global PROJECT_TRANSLATION_RECORDS_DIR, PROJECT_REUSE_DIR, REVIEW_INDEX_DIR
+    global _RAG_STORE, _SOURCE_INDEX_STORE, _STORY_GRAPH, _STORY_GRAPH_PATH
+    global _PROJECT_BRIEF_CACHE, _PROJECT_BRIEF_CACHE_KEY
+    global _RAG_PRESERVED_TERMS_CACHE, _RAG_PRESERVED_TERMS_CACHE_KEY
+    global RAG_STORE_DIR, SOURCE_INDEX_STORE_DIR, PROJECT_ANALYSIS_STORE_DIR
+    global STORY_MEMORY_GRAPH_FILE, BATCH_MACRO_SETTING
+    global _ACTIVE_ISOLATED_RUN_CONFIG
+
+    from execution import project_run_config as prc
+
+    iso = run_config.isolation_paths
+    iso_log_dir = str(iso['log_dir'])
+    temp_dir = tempfile.TemporaryDirectory(prefix='rtl_isolated_cfg_')
+    isolated_cfg_path = os.path.join(temp_dir.name, 'translator_config.json')
+    atomic_io.atomic_write_json(
+        isolated_cfg_path,
+        prc.materialize_isolated_translator_config(run_config),
+        ensure_ascii=False,
+        indent=2,
+    )
+
+    _env_missing = object()
+    with legacy.locked_runtime_state():
+        previous_runtime = legacy.snapshot_runtime_config()
+        previous_translator_config = legacy.TRANSLATOR_CONFIG
+        previous_config_file = legacy.CONFIG_FILE
+        previous_isolated_flag = legacy._ISOLATED_PROJECT_RUN_ACTIVE
+        previous_legacy_logs = (
+            legacy.LOG_DIR,
+            legacy.FAILED_LOG,
+            legacy.PROGRESS_LOG,
+            legacy.CONSOLE_LOG,
+        )
+        previous_batch_logs = (
+            LOG_DIR,
+            FAILED_LOG,
+            PROGRESS_LOG,
+            CONSOLE_LOG,
+            BATCH_JOBS_DIR,
+            LATEST_MANIFEST_FILE,
+            REPAIR_RUNS_DIR,
+            SYNC_RUNS_DIR,
+            PROJECT_SNAPSHOTS_DIR,
+            PROJECT_RECONCILIATIONS_DIR,
+            PROJECT_TRANSLATION_RECORDS_DIR,
+            PROJECT_REUSE_DIR,
+            REVIEW_INDEX_DIR,
+        )
+        previous_caches = (
+            _RAG_STORE,
+            _SOURCE_INDEX_STORE,
+            _STORY_GRAPH,
+            _STORY_GRAPH_PATH,
+            _PROJECT_BRIEF_CACHE,
+            _PROJECT_BRIEF_CACHE_KEY,
+            _RAG_PRESERVED_TERMS_CACHE,
+            _RAG_PRESERVED_TERMS_CACHE_KEY,
+            RAG_STORE_DIR,
+            SOURCE_INDEX_STORE_DIR,
+            PROJECT_ANALYSIS_STORE_DIR,
+            STORY_MEMORY_GRAPH_FILE,
+            BATCH_MACRO_SETTING,
+        )
+        previous_glossary = (
+            list(legacy.PRESERVE_TERMS),
+            set(legacy.NON_TRANSLATABLE_EXACT),
+            dict(legacy.NORMALIZE_TRANSLATION_MAP),
+            dict(legacy.GLOSSARY_CASE_SENSITIVE),
+        )
+        previous_env_game_root = os.environ.get('GAME_ROOT', _env_missing)
+        previous_env_sa_game_root = os.environ.get('SA_GAME_ROOT', _env_missing)
+        previous_stdout = sys.stdout
+        previous_active_run_cfg = _ACTIVE_ISOLATED_RUN_CONFIG
+
+        try:
+            os.environ.pop('GAME_ROOT', None)
+            os.environ.pop('SA_GAME_ROOT', None)
+
+            legacy.TRANSLATOR_CONFIG = isolated_cfg_path
+            keys_file = str(run_config.credentials.get('api_keys_file') or '').strip()
+            if keys_file:
+                legacy.CONFIG_FILE = keys_file
+            legacy._ISOLATED_PROJECT_RUN_ACTIVE = True
+
+            legacy.LOG_DIR = iso_log_dir
+            legacy.FAILED_LOG = os.path.join(iso_log_dir, 'translation_failures_v2.jsonl')
+            legacy.PROGRESS_LOG = os.path.join(iso_log_dir, 'translation_progress_v2.json')
+            legacy.CONSOLE_LOG = os.path.join(iso_log_dir, 'translation_console_output.log')
+
+            LOG_DIR = iso_log_dir
+            FAILED_LOG = os.path.join(iso_log_dir, 'translation_failures_batch.jsonl')
+            PROGRESS_LOG = os.path.join(iso_log_dir, 'translation_progress_batch.json')
+            CONSOLE_LOG = os.path.join(iso_log_dir, 'translation_batch_console_output.log')
+            BATCH_JOBS_DIR = str(iso['batch_jobs_dir'])
+            LATEST_MANIFEST_FILE = os.path.join(BATCH_JOBS_DIR, 'latest_manifest.txt')
+            REPAIR_RUNS_DIR = str(iso['repair_runs_dir'])
+            SYNC_RUNS_DIR = str(iso['sync_runs_dir'])
+            PROJECT_SNAPSHOTS_DIR = str(iso['project_snapshots_dir'])
+            PROJECT_RECONCILIATIONS_DIR = str(iso['project_reconciliations_dir'])
+            PROJECT_TRANSLATION_RECORDS_DIR = str(iso['project_translation_records_dir'])
+            PROJECT_REUSE_DIR = str(iso['project_reuse_dir'])
+            REVIEW_INDEX_DIR = str(iso['review_index_dir'])
+
+            _RAG_STORE = None
+            _SOURCE_INDEX_STORE = None
+            _STORY_GRAPH = None
+            _STORY_GRAPH_PATH = ''
+            _PROJECT_BRIEF_CACHE = None
+            _PROJECT_BRIEF_CACHE_KEY = None
+            _RAG_PRESERVED_TERMS_CACHE = None
+            _RAG_PRESERVED_TERMS_CACHE_KEY = None
+            RAG_STORE_DIR = str(iso['rag_store_dir'])
+            SOURCE_INDEX_STORE_DIR = str(iso['source_index_store_dir'])
+            PROJECT_ANALYSIS_STORE_DIR = str(iso['project_analysis_store_dir'])
+            STORY_MEMORY_GRAPH_FILE = str(iso['story_memory_graph_file'])
+            BATCH_MACRO_SETTING = ''
+
+            legacy.PRESERVE_TERMS = ['???', '????', '?????', '[name]', '{sc=4}???{/sc}']
+            legacy.NON_TRANSLATABLE_EXACT = set(legacy.BUILTIN_NON_TRANSLATABLE_EXACT)
+            legacy.NORMALIZE_TRANSLATION_MAP = {}
+            legacy.GLOSSARY_CASE_SENSITIVE = {}
+            legacy.refresh_derived_terms()
+
+            _ACTIVE_ISOLATED_RUN_CONFIG = run_config
+            yield run_config
+        finally:
+            if sys.stdout is not previous_stdout:
+                log_handle = getattr(sys.stdout, 'log', None)
+                if log_handle is not None and hasattr(log_handle, 'close'):
+                    with contextlib.suppress(OSError):
+                        log_handle.close()
+                sys.stdout = previous_stdout
+
+            _ACTIVE_ISOLATED_RUN_CONFIG = previous_active_run_cfg
+            legacy.TRANSLATOR_CONFIG = previous_translator_config
+            legacy.CONFIG_FILE = previous_config_file
+            legacy._ISOLATED_PROJECT_RUN_ACTIVE = previous_isolated_flag
+            (
+                legacy.LOG_DIR,
+                legacy.FAILED_LOG,
+                legacy.PROGRESS_LOG,
+                legacy.CONSOLE_LOG,
+            ) = previous_legacy_logs
+            (
+                LOG_DIR,
+                FAILED_LOG,
+                PROGRESS_LOG,
+                CONSOLE_LOG,
+                BATCH_JOBS_DIR,
+                LATEST_MANIFEST_FILE,
+                REPAIR_RUNS_DIR,
+                SYNC_RUNS_DIR,
+                PROJECT_SNAPSHOTS_DIR,
+                PROJECT_RECONCILIATIONS_DIR,
+                PROJECT_TRANSLATION_RECORDS_DIR,
+                PROJECT_REUSE_DIR,
+                REVIEW_INDEX_DIR,
+            ) = previous_batch_logs
+            (
+                _RAG_STORE,
+                _SOURCE_INDEX_STORE,
+                _STORY_GRAPH,
+                _STORY_GRAPH_PATH,
+                _PROJECT_BRIEF_CACHE,
+                _PROJECT_BRIEF_CACHE_KEY,
+                _RAG_PRESERVED_TERMS_CACHE,
+                _RAG_PRESERVED_TERMS_CACHE_KEY,
+                RAG_STORE_DIR,
+                SOURCE_INDEX_STORE_DIR,
+                PROJECT_ANALYSIS_STORE_DIR,
+                STORY_MEMORY_GRAPH_FILE,
+                BATCH_MACRO_SETTING,
+            ) = previous_caches
+            (
+                legacy.PRESERVE_TERMS,
+                legacy.NON_TRANSLATABLE_EXACT,
+                legacy.NORMALIZE_TRANSLATION_MAP,
+                legacy.GLOSSARY_CASE_SENSITIVE,
+            ) = previous_glossary
+            legacy.refresh_derived_terms()
+            legacy.apply_runtime_config(previous_runtime)
+
+            if previous_env_game_root is _env_missing:
+                os.environ.pop('GAME_ROOT', None)
+            else:
+                os.environ['GAME_ROOT'] = previous_env_game_root
+            if previous_env_sa_game_root is _env_missing:
+                os.environ.pop('SA_GAME_ROOT', None)
+            else:
+                os.environ['SA_GAME_ROOT'] = previous_env_sa_game_root
+
+            temp_dir.cleanup()
+
+
+def _run_project_run_config_command(args):
+    from execution import project_run_config as prc
+
+    verify_path = str(getattr(args, 'verify', '') or '').strip()
+    write_path = str(getattr(args, 'write', '') or '').strip()
+    project_id = str(getattr(args, 'project_id', '') or '').strip()
+    project_root = str(getattr(args, 'project_root', '') or '').strip()
+    workspace = str(getattr(args, 'workspace', '') or '').strip()
+    tl_subdir = str(getattr(args, 'tl_subdir', '') or '').strip()
+    include_files = list(getattr(args, 'include_file', None) or ())
+    include_prefixes = list(getattr(args, 'include_prefix', None) or ())
+    isolation_root = str(getattr(args, 'isolation_root', '') or '').strip()
+
+    try:
+        if verify_path:
+            if any((project_id, project_root, workspace, tl_subdir, write_path, include_files, include_prefixes, isolation_root)):
+                raise prc.ProjectRunConfigError(
+                    '--verify cannot be combined with project selection, scope, --isolation-root, or --write.',
+                    code=prc.ERROR_TARGET_CONFLICT,
+                    suggested_action='run_verify_standalone',
+                    semantic_exit_code=cli_contract.EXIT_USAGE,
+                )
+            cfg = prc.load_project_run_config(verify_path)
+            live_snapshot = prc.verify_project_run_config(cfg)
+            payload = {
+                'status': 'verified',
+                'run_config_path': _canonical_abs_path(verify_path),
+                'config_fingerprint': cfg.config_fingerprint,
+                'snapshot': live_snapshot,
+                'run_config': cfg.to_dict(),
+            }
+        else:
+            cfg = prc.resolve_project_run_config(
+                project_id=project_id or None,
+                workspace=workspace or None,
+                project_root=project_root or None,
+                tl_subdir=tl_subdir or None,
+                include_files=include_files,
+                include_prefixes=include_prefixes,
+                isolation_root=isolation_root or None,
+                base_config_path=legacy.TRANSLATOR_CONFIG,
+                api_keys_file=legacy.CONFIG_FILE,
+            )
+            if write_path:
+                written = prc.write_project_run_config(cfg, write_path)
+                payload = {
+                    'status': 'written',
+                    'run_config_path': str(written),
+                    'config_fingerprint': cfg.config_fingerprint,
+                    'run_config': cfg.to_dict(),
+                }
+            else:
+                payload = {
+                    'status': 'resolved',
+                    'config_fingerprint': cfg.config_fingerprint,
+                    'run_config': cfg.to_dict(),
+                }
+    except prc.ProjectRunConfigError as exc:
+        raise exc.to_machine_error() from exc
+
+    if str(getattr(args, 'output', '') or '') != 'json':
+        print(f"ProjectRunConfig {payload['status']}: project_key={cfg.project['project_key']}")
+        print(f"  project_root={cfg.project['project_root']}")
+        print(f"  work_dir={cfg.project['work_dir']}")
+        print(f"  tl_dir={cfg.tl_scope['tl_dir']}")
+        print(f"  log_dir={cfg.isolation_paths['log_dir']}")
+        print(f"  snapshot_digest={cfg.snapshot['digest']}")
+        print(f"  config_fingerprint={cfg.config_fingerprint}")
+        if payload.get('run_config_path'):
+            print(f"  run_config_path={payload['run_config_path']}")
+    return payload
+
+
 def _dispatch_command(parser, args):
     command = args.command
     if command is None:
@@ -26272,6 +26645,31 @@ def _dispatch_command(parser, args):
     if command in MACHINE_OUTPUT_COMMANDS:
         validate_machine_invocation(args)
 
+    if command == 'project-run-config':
+        return _run_project_run_config_command(args)
+
+    with contextlib.ExitStack() as _isolation_stack:
+        if _has_isolated_project_target_args(args):
+            from execution import project_run_config as prc
+
+            if command == 'doctor' and getattr(args, 'config_file', None) is not None:
+                raise cli_contract.MachineContractError(
+                    'Cannot combine doctor --config-file with isolated project target options.',
+                    code_name=prc.ERROR_TARGET_CONFLICT,
+                    suggested_action='choose_one_project_selector',
+                    semantic_exit_code=cli_contract.EXIT_USAGE,
+                )
+            try:
+                prc.validate_isolated_command(command)
+                isolated_run_config = _resolve_isolated_run_config_from_args(args)
+            except prc.ProjectRunConfigError as exc:
+                raise exc.to_machine_error() from exc
+            _isolation_stack.enter_context(_isolated_project_execution_scope(isolated_run_config))
+
+        return _dispatch_command_scoped(parser, args, command)
+
+
+def _dispatch_command_scoped(parser, args, command):
     config_file = legacy.TRANSLATOR_CONFIG
     if command == 'doctor' and getattr(args, 'config_file', None) is not None:
         config_file = str(args.config_file.expanduser().resolve())
@@ -26375,7 +26773,9 @@ def _dispatch_command(parser, args):
         legacy.load_glossary()
         load_batch_settings()
         print_banner()
-        update_game_root = not args.no_update_game_root
+        update_game_root = (
+            not args.no_update_game_root and _ACTIVE_ISOLATED_RUN_CONFIG is None
+        )
         run_bootstrap_work(
             save_game_root=update_game_root,
             refresh_runtime_paths=update_game_root,
@@ -27301,6 +27701,17 @@ def _load_machine_manifest(command, value, args):
 
 def build_machine_success_envelope(command, value, args):
     """Translate existing command return values into the versioned CLI contract."""
+
+    if command == 'project-run-config':
+        payload = dict(value or {})
+        status = str(payload.pop('status', 'resolved'))
+        artifacts = _nonempty_artifacts(run_config=payload.get('run_config_path'))
+        return cli_contract.success_envelope(
+            command,
+            status=status,
+            result=payload,
+            artifacts=artifacts,
+        )
 
     if command == 'sugarcube-keywords':
         return cli_contract.success_envelope(command, status='screened' if value['candidate_count'] else 'no_work',
@@ -28392,6 +28803,12 @@ def _collect_output_file_protected_paths(args):
     if command == 'doctor':
         config_file = getattr(args, 'config_file', None)
         add_path(str(config_file.expanduser()) if config_file is not None else legacy.TRANSLATOR_CONFIG)
+    if command == 'project-run-config' or _has_isolated_project_target_args(args):
+        add_path(legacy.TRANSLATOR_CONFIG)
+    for attr in ('run_config', 'write', 'verify'):
+        val = getattr(args, attr, None)
+        if isinstance(val, str) and val.strip():
+            add_path(val.strip())
     for ref in getattr(args, 'reference_file', []) or []:
         add_path(ref)
     for ref in getattr(args, 'reference_work', []) or []:
