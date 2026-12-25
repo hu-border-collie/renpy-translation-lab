@@ -6,9 +6,9 @@
   "locks": {
     "requirements-lock/py311-cli.txt": "199f5eb8f6fa6f945f95178566ba65bd5777b203053c891f7b5d04ca78550d0a",
     "requirements-lock/py311-gui.txt": "8489e04907583d720451e3e2482463c2fcb44133188548c6ca521417013b6d14",
-    "requirements-lock/py311-linux-litellm.txt": "1005508ad3cfb653f33447f8e1c3881b80853e4958b6eb474f38084de5cb3fa9",
+    "requirements-lock/py311-linux-litellm.txt": "f69b861e008caba18915b9ca1ca132c7caedbb40e183c42524a588aad6673c4f",
     "requirements-lock/py311-relation-analyzer.txt": "9e8f1ab16820498bc133be68a215e567402d6f10b9091620beb7cf4492411703",
-    "requirements-lock/py311-windows-litellm.txt": "d3aae165629c36c511e531c07eb2f668b48c86623acf284a693c5fecd17b3af5"
+    "requirements-lock/py311-windows-litellm.txt": "4e017d918888039ed59300e87617533f8727637d6c39005a0212d1f4e154c7fe"
   },
   "python_version": "3.11",
   "schema_version": 1,
@@ -18,7 +18,7 @@
     "relation_analyzer/requirements.txt": "39f8bca4b350065b1358cb95331531b4552f912b6566e9bf1e07ec0fa4a9da3c",
     "requirements-genai.txt": "60b3f627531638f8956aed346f5d6331ec84756b83ba567fc9c9140eeb857721",
     "requirements-gui.txt": "6c6d2e38eaedecf6e1152115abef1305bca7430c1522768bdb2055e8e08c8305",
-    "requirements-litellm.txt": "c592c1aaa1f896f1e8c07c0c0da0c883a8d67040a0a2b2612051da0aaed79b5d",
+    "requirements-litellm.txt": "1389773ad546499b01c622024580be5246e98b7b0da9854d40ddfaebca829ad3",
     "requirements-relation-analyzer.txt": "34558160afed2c8f3e1b9cfc1e221daa75644e8d898a7736daf0c4e8407636a2",
     "requirements.txt": "d2e7f9fd2fb3b6a83b3a48b62e6b633f2576a0a869c7c9d9a25f5c910aeae2df",
     "scripts/compile_dependency_locks.py": "797cd32a342461704c9e596fb95d8f1ab32a67100bb6e6371d593cf81c2ac6b3"
