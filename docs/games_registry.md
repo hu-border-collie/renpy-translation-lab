@@ -254,6 +254,16 @@ python -m execution.games_registry --workspace path\to\workspace ingest --source
 
 导入后 `work/` 为空；需要翻译工作副本时再「准备工作目录」或 `bootstrap-work`。
 
+**不切换全局项目直接对单个 Ren'Py 项目执行隔离命令（#717）：**
+
+```powershell
+python gemini_translate_batch.py project-run-config --project-id <PROJECT_ID> --workspace path\to\workspace --output json
+python gemini_translate_batch.py translate-preflight --project-id <PROJECT_ID> --workspace path\to\workspace --strategy sync --output json
+python gemini_translate_batch.py doctor --project-id <PROJECT_ID> --workspace path\to\workspace --output json --non-interactive
+```
+
+显式目标会忽略全局 `game_root` 及 `GAME_ROOT` / `SA_GAME_ROOT`，不会改写 `translator_config.json`，也不支持写回命令。完整优先级与错误码见 [Agent / CLI 快速开始](quickstart_agent.md#renpy-单次隔离运行与显式目标717)。
+
 **编辑游玩 / 备注 / 人工翻译状态：**
 
 在 GUI「项目详情」面板保存，或直接改 `games_registry.json`，再「同步 GAMES.md」或 `render-md`。

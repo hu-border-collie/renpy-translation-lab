@@ -103,6 +103,9 @@
   P2 把 workspace payload、export payload 与 `apply_export_record.json` 放进同一个
   `atomic_io.atomic_write_many_bytes` journal，receipt 的 pending 状态计划由
   `gemini_translate_batch.py` 幂等补记 progress/RAG/latest/manifest。
+- `execution/project_run_config.py`：#717 隔离项目运行配置、Ren'Py 布局与快照校验、
+  凭据引用提取、内联密钥拒绝及独立子进程 runner；回归见
+  `tests/execution/test_project_run_config.py` 与 `tests/cli/test_project_run_config_cli.py`。
 - `foundation/atomic_io.py`：多文件 prepared/committed journal、strict target guard（事务外修改
   fail closed）、expected preimage 与 post-commit validator；P1/P2 之外的 apply/revision
   也继续复用同一恢复内核。

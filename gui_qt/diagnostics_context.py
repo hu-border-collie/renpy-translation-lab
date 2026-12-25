@@ -35,6 +35,7 @@ from .user_copy import (
     DURABLE_SYNC_RUN_COPY,
     REPAIR_RECOVERY_COPY,
     DOCTOR_RUN_COPY,
+    ISOLATED_PROJECT_RUN_COPY,
     PROJECT_ANALYSIS_COPY,
     SUGARCUBE_PROJECT_COPY,
     SYNC_REVISION_COPY,
@@ -280,6 +281,62 @@ def _doctor_commands(python_exe: str, batch_script_path: str) -> list[Diagnostic
     )]
 
 
+def _isolated_project_run_commands(
+    python_exe: str, batch_script_path: str
+) -> list[DiagnosticsCommand]:
+    if not batch_script_path:
+        return []
+    return [
+        DiagnosticsCommand(
+            label=ISOLATED_PROJECT_RUN_COPY["run_config"],
+            command=format_cli_command(
+                python_exe,
+                batch_script_path,
+                [
+                    "project-run-config",
+                    "--project-id",
+                    "<PROJECT_ID>",
+                    "--workspace",
+                    "<WORKSPACE_ROOT>",
+                    "--output",
+                    "json",
+                ],
+            ),
+        ),
+        DiagnosticsCommand(
+            label=ISOLATED_PROJECT_RUN_COPY["preflight"],
+            command=format_cli_command(
+                python_exe,
+                batch_script_path,
+                [
+                    "translate-preflight",
+                    "--project-root",
+                    "<PROJECT_ROOT>",
+                    "--strategy",
+                    "sync",
+                    "--output",
+                    "json",
+                ],
+            ),
+        ),
+        DiagnosticsCommand(
+            label=ISOLATED_PROJECT_RUN_COPY["doctor"],
+            command=format_cli_command(
+                python_exe,
+                batch_script_path,
+                [
+                    "doctor",
+                    "--run-config",
+                    "<RUN_CONFIG.json>",
+                    "--output",
+                    "json",
+                    "--non-interactive",
+                ],
+            ),
+        ),
+    ]
+
+
 def _translate_preflight_command(
     python_exe: str, batch_script_path: str
 ) -> DiagnosticsCommand | None:
@@ -352,6 +409,7 @@ def build_cli_commands(
     if not manifest_path:
         commands = model_catalog_commands(python_exe=python_exe, script_path=batch_script_path)
         commands.extend(_doctor_commands(python_exe, batch_script_path))
+        commands.extend(_isolated_project_run_commands(python_exe, batch_script_path))
         commands.extend(recovery_commands)
         commands.append(DiagnosticsCommand(
             label='导出覆盖材料（Ren\'Py / MV）',
@@ -381,6 +439,7 @@ def build_cli_commands(
         *model_config_migration_commands(python_exe=python_exe, script_path=batch_script_path),
         *model_catalog_commands(python_exe=python_exe, script_path=batch_script_path),
         *_doctor_commands(python_exe, batch_script_path),
+        *_isolated_project_run_commands(python_exe, batch_script_path),
         DiagnosticsCommand(
             label="项目检查（自动识别引擎并列出准备项）",
             command=format_cli_command(python_exe, batch_script_path, ["doctor"]),
@@ -1550,6 +1609,8 @@ def idle_diagnostics_context(
         commands = mv_cli_commands(python_exe, batch_script_path)
     elif engine == 'sugarcube':
         commands = sugarcube_cli_commands(python_exe, batch_script_path)
+    else:
+        commands.extend(_isolated_project_run_commands(python_exe, batch_script_path))
     return DiagnosticsContext(
         status="idle",
         heading="暂无任务上下文",
@@ -1609,6 +1670,8 @@ def sync_diagnostics_context(
     elif engine == 'sugarcube':
         commands = sugarcube_cli_commands(python_exe, batch_script_path)
         message = SUGARCUBE_PROJECT_COPY['sync_message']
+    else:
+        commands.extend(_isolated_project_run_commands(python_exe, batch_script_path))
     return DiagnosticsContext(
         status=status,
         heading="同步翻译上下文",

@@ -466,3 +466,40 @@ python gemini_translate_batch.py apply logs/batch_jobs/<package>/manifest.json
 - 不提交 `api_keys.json`、`translator_config.json`、私有游戏脚本、`logs/` 或 Batch 结果到公开仓库。
 
 完整子命令和恢复流程见 [Batch 工作流与安全检查](batch_workflows.md)；配置、SDK 与目录/生成语言见 [安装与本地配置](setup.md)。
+
+## Ren'Py 单次隔离运行与显式目标（#717）
+
+需要针对某个 Ren'Py 项目运行预检、环境检查、模板准备、上下文预建或耐久 Sync／`check`，而不修改全局 `translator_config.json` 或受 `GAME_ROOT` / `SA_GAME_ROOT` 影响时，使用单次目标参数或冻结的 `ProjectRunConfig`：
+
+```powershell
+# 解析并只读查看隔离运行配置（不写入全局 translator_config.json）
+python gemini_translate_batch.py project-run-config --project-id <PROJECT_ID> --workspace <WORKSPACE_ROOT> --output json --strict-exit-codes
+
+# 持久化并复核冻结配置
+python gemini_translate_batch.py project-run-config --project-root <PROJECT_ROOT> --write <RUN_CONFIG.json> --output json --strict-exit-codes
+python gemini_translate_batch.py project-run-config --verify <RUN_CONFIG.json> --output json --strict-exit-codes
+
+# 以隔离目标执行只读检查、预检或耐久 Sync（止于 check）
+python gemini_translate_batch.py doctor --run-config <RUN_CONFIG.json> --output json --non-interactive --strict-exit-codes
+python gemini_translate_batch.py translate-preflight --project-root <PROJECT_ROOT> --strategy sync --output json --strict-exit-codes
+python gemini_translate_batch.py sync-start --run-config <RUN_CONFIG.json> --output json --strict-exit-codes
+python gemini_translate_batch.py check <RUN_ID> --run-config <RUN_CONFIG.json> --output json --strict-exit-codes
+```
+
+目标选择优先级（高 → 低）：
+
+1. `--run-config <PATH>`（冻结配置，运行前重验指纹与磁盘快照）
+2. `--project-id <ID>`（配合 `--workspace <DIR>` 或全局 `workspace_root`）或 `--project-root <DIR>`（可选 `--tl-subdir`）
+3. 全局 `translator_config.json` 的 `game_root`（仅未提供显式目标的传统调用）
+4. 环境变量 `GAME_ROOT` / `SA_GAME_ROOT`（仅未提供显式目标且 `game_root` 为空时的兼容回退）
+
+安全约束：
+
+- 提供任何显式目标参数后，全局 `game_root` 和 `GAME_ROOT` / `SA_GAME_ROOT` 会被完全忽略；路径无效、项目 ID 不存在、非 Ren'Py 引擎、快照漂移或配置被篡改时直接阻断，**绝不回退**到当前全局项目。
+- 全局 `translator_config.json` 保持字节不变；`bootstrap-work` 在隔离模式下强制不回写 `game_root`。
+- 日志、`sync_runs`、`batch_jobs` 与工具侧上下文库按 `project_key`（规范化路径摘要）隔离，同名不同目录项目互不串用；`glossary_file`、`macro_setting_file`、`source_game_dir` 重新归属到目标项目。
+- `ProjectRunConfig` 仅保存凭据引用（`api_keys_file` 与 `provider_refs`），拒绝任何内联密钥值。
+- 隔离执行禁止写回命令（`apply`、`apply-revisions`、`work-apply`、`work-preview`、`sync-revisions`、`repair`）。
+- 常见稳定错误码：`PROJECT_TARGET_CONFLICT`（退出码 2）、`PROJECT_TARGET_INVALID`、`PROJECT_ENGINE_MISMATCH`、`PROJECT_SNAPSHOT_CHANGED`、`PROJECT_RUN_CONFIG_INVALID`、`QUEUE_WRITEBACK_FORBIDDEN`、`PROJECT_TARGET_NOT_SUPPORTED`（均退出码 4）。
+
+Python 队列／编排调用方可通过 `execution.project_run_config.run_isolated_renpy_command(...)` 在独立子进程中执行单个项目命令。

@@ -2868,3 +2868,9 @@ WRITEBACK_INFO_BAR_COPY = {
     "recheck_prompt": "请处理原因后点击「重新检查」。",
     "recheck_action": "重新检查",
 }
+
+ISOLATED_PROJECT_RUN_COPY = {
+    "run_config": "项目隔离运行配置（只读预览）",
+    "preflight": "单项目隔离预检（不改全局配置）",
+    "doctor": "按运行配置执行隔离检查（不写回）",
+}
