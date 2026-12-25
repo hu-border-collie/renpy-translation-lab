@@ -26,6 +26,7 @@ GENERATION_PARAM_KEYS = frozenset({
     "seed",
     "stop",
     "timeout",
+    "stream",
 })
 
 # Keys that map 1:1 into the Chat Completions JSON body.  ``max_output_tokens``

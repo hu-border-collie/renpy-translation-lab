@@ -1,3 +1,4 @@
+import http.client
 import unittest
 
 from providers.sync_model_backend import (
@@ -265,6 +266,19 @@ class SyncModelBackendTests(unittest.TestCase):
         self.assertEqual(decision.category, "invalid_response")
         self.assertTrue(decision.split_request)
         self.assertFalse(decision.retry_same_request)
+
+    def test_http_disconnect_errors_are_retryable_service_unavailable(self):
+        for exc in (
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+            http.client.IncompleteRead(b"partial", 10),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                self.assertEqual(sync_error_category(exc), "service_unavailable")
+                decision = sync_recovery_decision(exc)
+                self.assertEqual(decision.category, "service_unavailable")
+                self.assertTrue(decision.retry_same_request)
+                self.assertTrue(decision.backoff)
+                self.assertFalse(decision.split_request)
 
     def test_explicit_category_wins_and_safe_summary_hides_details(self):
         error = RuntimeError("provider echoed secret-value")

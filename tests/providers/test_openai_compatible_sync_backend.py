@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import os
+import socket
+import ssl
 import threading
 import unittest
+import urllib.error
 from unittest import mock
 
 from providers.openai_compatible_sync_backend import (
     HTTPResponse,
     OpenAICompatibleSyncBackend,
+    _default_transport,
 )
 from providers.sync_model_backend import SyncBackendError, SyncGenerationRequest
 
@@ -613,6 +618,157 @@ class ResponseAndErrorTests(unittest.TestCase):
         with self.assertRaises(SyncBackendError) as captured:
             backend.generate(SyncGenerationRequest(model="m", contents="x"))
         self.assertEqual(captured.exception.category, "timeout")
+
+    def test_transient_transport_errors_are_service_unavailable(self) -> None:
+        cases = (
+            ("remote_disconnected", http.client.RemoteDisconnected("closed")),
+            ("incomplete_read", http.client.IncompleteRead(b"partial", 10)),
+            ("connection_reset", ConnectionResetError("reset")),
+            ("url_connection_reset", urllib.error.URLError(ConnectionResetError("reset"))),
+        )
+        for label, err in cases:
+            with self.subTest(case=label):
+                backend = make_backend(RecordingTransport(error=err))
+                with self.assertRaises(SyncBackendError) as captured:
+                    backend.generate(SyncGenerationRequest(model="m", contents="x"))
+                self.assertEqual(captured.exception.category, "service_unavailable")
+                self.assertEqual(
+                    captured.exception.request_metadata["reason"],
+                    "transport_error",
+                )
+
+    def test_url_error_timeout_and_ssl_cert_error_categories(self) -> None:
+        timeout_backend = make_backend(
+            RecordingTransport(error=urllib.error.URLError(socket.timeout("timed out")))
+        )
+        with self.assertRaises(SyncBackendError) as timeout_err:
+            timeout_backend.generate(SyncGenerationRequest(model="m", contents="x"))
+        self.assertEqual(timeout_err.exception.category, "timeout")
+
+        ssl_err = ssl.SSLCertVerificationError("certificate verify failed")
+        ssl_backend = make_backend(
+            RecordingTransport(error=urllib.error.URLError(ssl_err))
+        )
+        with self.assertRaises(SyncBackendError) as captured_ssl:
+            ssl_backend.generate(SyncGenerationRequest(model="m", contents="x"))
+        self.assertEqual(captured_ssl.exception.category, "provider_error")
+
+        direct_ssl_backend = make_backend(RecordingTransport(error=ssl_err))
+        with self.assertRaises(SyncBackendError) as captured_direct_ssl:
+            direct_ssl_backend.generate(SyncGenerationRequest(model="m", contents="x"))
+        self.assertEqual(captured_direct_ssl.exception.category, "provider_error")
+
+    def test_stream_mode_assembles_sse_chunks_and_usage(self) -> None:
+        sse_body = "\n".join([
+            ": keep-alive",
+            'data: {"id":"req-sse-1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Think "},"finish_reason":null}]}',
+            'data: {"id":"req-sse-1","choices":[{"index":0,"delta":{"reasoning_content":"hard."},"finish_reason":null}]}',
+            'data: {"id":"req-sse-1","choices":[{"index":0,"delta":{"content":"{\\"translations\\": "},"finish_reason":null}]}',
+            'data: {"id":"req-sse-1","choices":[{"index":0,"delta":{"content":"[]}"},"finish_reason":null}]}',
+            'data: {"id":"req-sse-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+            'data: {"id":"req-sse-1","choices":[],"usage":{"prompt_tokens":15,"completion_tokens":12,"total_tokens":27,"completion_tokens_details":{"reasoning_tokens":7}}}',
+            "data: [DONE]",
+            "",
+        ]).encode("utf-8")
+        transport = RecordingTransport(
+            HTTPResponse(200, {"Content-Type": "text/event-stream; charset=utf-8"}, sse_body)
+        )
+        backend = make_backend(transport, params={"stream": True})
+        result = backend.generate(SyncGenerationRequest(model="m", contents="x"))
+
+        call = transport.calls[0]
+        self.assertTrue(call["body"]["stream"])
+        self.assertEqual(call["body"]["stream_options"], {"include_usage": True})
+        self.assertEqual(header_value(call["headers"], "Accept"), "text/event-stream")
+        self.assertEqual(result.response_text, '{"translations": []}')
+        self.assertEqual(result.parsed, {"translations": []})
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertEqual(result.request_metadata["response_id"], "req-sse-1")
+        self.assertTrue(result.output_diagnostics["reasoning_present"])
+        self.assertEqual(result.output_diagnostics["reasoning_chars"], len("Think hard."))
+        self.assertEqual(result.usage_metadata["total_tokens"], 27)
+        self.assertEqual(
+            result.usage_metadata["completion_tokens_details"]["reasoning_tokens"],
+            7,
+        )
+
+    def test_stream_mode_incomplete_stream_is_service_unavailable(self) -> None:
+        sse_body = "\n".join([
+            'data: {"id":"req-sse-2","choices":[{"index":0,"delta":{"content":"{\\"translations\\":"},"finish_reason":null}]}',
+            "",
+        ]).encode("utf-8")
+        transport = RecordingTransport(
+            HTTPResponse(200, {"Content-Type": "text/event-stream"}, sse_body)
+        )
+        backend = make_backend(transport, params={"stream": True})
+        with self.assertRaises(SyncBackendError) as captured:
+            backend.generate(SyncGenerationRequest(model="m", contents="x"))
+        self.assertEqual(captured.exception.category, "service_unavailable")
+        self.assertEqual(captured.exception.request_metadata["reason"], "incomplete_stream")
+
+    def test_stream_mode_mid_stream_error_is_classified(self) -> None:
+        sse_body = "\n".join([
+            'data: {"error":{"code":503,"message":"overloaded"}}',
+            "data: [DONE]",
+            "",
+        ]).encode("utf-8")
+        transport = RecordingTransport(
+            HTTPResponse(200, {"Content-Type": "text/event-stream"}, sse_body)
+        )
+        backend = make_backend(transport, params={"stream": True})
+        with self.assertRaises(SyncBackendError) as captured:
+            backend.generate(SyncGenerationRequest(model="m", contents="x"))
+        self.assertEqual(captured.exception.category, "service_unavailable")
+        self.assertEqual(captured.exception.request_metadata["reason"], "stream_error")
+
+    def test_invalid_stream_option_is_unsupported(self) -> None:
+        transport = RecordingTransport(json_response(chat_payload()))
+        backend = make_backend(transport, params={"stream": "yes"})
+        with self.assertRaises(SyncBackendError) as captured:
+            backend.generate(SyncGenerationRequest(model="m", contents="x"))
+        self.assertEqual(captured.exception.category, "unsupported_capability")
+        self.assertEqual(captured.exception.request_metadata["reason"], "invalid_stream_option")
+        self.assertEqual(transport.calls, [])
+
+    def test_default_transport_stops_reading_sse_at_done(self) -> None:
+        class FakeSSEResponse:
+            status = 200
+            headers = {"Content-Type": "text/event-stream"}
+
+            def __init__(self) -> None:
+                self._lines = [
+                    b'data: {"id":"1","choices":[{"delta":{"content":"ok"}}]}\n',
+                    b"data: [DONE]\n",
+                    b'data: {"should":"not-be-read"}\n',
+                ]
+                self.reads = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def readline(self) -> bytes:
+                if self.reads >= len(self._lines):
+                    return b""
+                line = self._lines[self.reads]
+                self.reads += 1
+                return line
+
+            def read(self) -> bytes:
+                raise AssertionError("read() must not be called for SSE responses")
+
+        fake = FakeSSEResponse()
+        with mock.patch("urllib.request.urlopen", return_value=fake):
+            resp = _default_transport(
+                mock.sentinel.request,
+                30,
+            )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(fake.reads, 2)
+        self.assertIn(b"data: [DONE]", resp.body)
+        self.assertNotIn(b"should", resp.body)
 
     def test_invalid_json_response_is_invalid_response(self) -> None:
         backend = make_backend(
