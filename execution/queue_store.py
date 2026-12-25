@@ -170,6 +170,13 @@ class QueueStore:
                     "supported_version": QUEUE_SCHEMA_VERSION,
                 },
             )
+        if version == 1:
+            QueueStore._create_cost_ledger_schema(conn)
+            conn.execute(
+                "INSERT INTO schema_meta(version, created_by, created_at) VALUES (?, ?, ?)",
+                (QUEUE_SCHEMA_VERSION, "queue_store.py:migrate_v1_to_v2", utcnow_iso()),
+            )
+            return
         if version != QUEUE_SCHEMA_VERSION:
             raise QueueError(
                 QueueErrorCode.QUEUE_STORAGE_ERROR,
@@ -179,6 +186,36 @@ class QueueStore:
                     "supported_version": QUEUE_SCHEMA_VERSION,
                 },
             )
+
+    @staticmethod
+    def _create_cost_ledger_schema(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS queue_cost_ledger ("
+            " ledger_key TEXT PRIMARY KEY,"
+            " job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,"
+            " item_id TEXT NOT NULL REFERENCES job_items(item_id) ON DELETE CASCADE,"
+            " stage_name TEXT NOT NULL,"
+            " attempt_id TEXT NOT NULL,"
+            " category TEXT NOT NULL,"
+            " status TEXT NOT NULL,"
+            " currency TEXT NOT NULL DEFAULT 'USD',"
+            " estimated_min_usd REAL,"
+            " estimated_max_usd REAL,"
+            " reserved_usd REAL NOT NULL DEFAULT 0.0,"
+            " actual_usd REAL,"
+            " input_tokens INTEGER,"
+            " output_tokens INTEGER,"
+            " total_tokens INTEGER,"
+            " pricing_status TEXT NOT NULL DEFAULT 'unknown',"
+            " evidence_json TEXT NOT NULL DEFAULT '{}',"
+            " acknowledged_at TEXT,"
+            " created_at TEXT NOT NULL,"
+            " updated_at TEXT NOT NULL"
+            ")"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_queue_cost_ledger_job ON queue_cost_ledger(job_id, item_id, attempt_id)"
+        )
 
     @staticmethod
     def _create_schema(conn: sqlite3.Connection) -> None:
@@ -307,6 +344,7 @@ class QueueStore:
         conn.execute(
             "CREATE INDEX idx_queue_events_job ON queue_events(job_id, event_seq)"
         )
+        QueueStore._create_cost_ledger_schema(conn)
 
     @staticmethod
     def _record_event(
@@ -654,6 +692,9 @@ class QueueStore:
             item["valid_translations"] = valid_translations
             item["check_conclusion"] = check_conclusion
             item["quality_warnings"] = quality_warnings
+            item["unacknowledged_outcome_unknown"] = self._item_unacknowledged_outcome_unknown(
+                conn, str(item["item_id"])
+            )
             items.append(item)
             counts["total"] += 1
             st_key = str(item["status"])
@@ -667,7 +708,422 @@ class QueueStore:
         job["items"] = items
         job["counts"] = counts
         job["worker_lease"] = _row_dict(lease_row)
+        job["budget"] = self._build_budget_summary(conn, job_id, job["options"])
+        job["pause_code"] = (
+            str(job.get("error_code") or "")
+            if str(job.get("status") or "") in {JobStatus.PAUSED.value, JobStatus.PAUSE_REQUESTED.value}
+            else ""
+        )
         return job
+
+    def _item_unacknowledged_outcome_unknown(
+        self, conn: sqlite3.Connection, item_id: str
+    ) -> list[dict[str, Any]]:
+        """Return unacknowledged outcome-unknown evidence records for *item_id*."""
+        ledger_rows = conn.execute(
+            "SELECT ledger_key, attempt_id, stage_name, category, status, evidence_json, acknowledged_at "
+            "FROM queue_cost_ledger WHERE item_id = ? AND status = 'outcome_unknown' "
+            "ORDER BY created_at ASC",
+            (item_id,),
+        ).fetchall()
+        evidence: list[dict[str, Any]] = []
+        seen_attempts: set[str] = set()
+        for row in ledger_rows:
+            seen_attempts.add(str(row["attempt_id"]))
+            if row["acknowledged_at"] is None:
+                ev = _json_load_obj(row["evidence_json"])
+                evidence.append(
+                    {
+                        "source": "ledger",
+                        "ledger_key": str(row["ledger_key"]),
+                        "attempt_id": str(row["attempt_id"]),
+                        "stage_name": str(row["stage_name"]),
+                        "category": str(row["category"]),
+                        **ev,
+                    }
+                )
+        # Backward compatibility for migrated v1 DBs or attempts without ledger rows.
+        att_rows = conn.execute(
+            "SELECT attempt_id, stage_name, run_id, error_code, error_message, log_path, child_pid "
+            "FROM stage_attempts WHERE item_id = ? AND status = ? ORDER BY created_at ASC",
+            (item_id, AttemptStatus.OUTCOME_UNKNOWN.value),
+        ).fetchall()
+        acked_event_attempts: set[str] = set()
+        ev_rows = conn.execute(
+            "SELECT payload_json FROM queue_events WHERE item_id = ? AND event_type = 'outcome_unknown_acknowledged'",
+            (item_id,),
+        ).fetchall()
+        for er in ev_rows:
+            payload = _json_load_obj(er["payload_json"])
+            for aid in payload.get("attempt_ids") or ():
+                acked_event_attempts.add(str(aid))
+        for row in att_rows:
+            aid = str(row["attempt_id"])
+            if aid in seen_attempts or aid in acked_event_attempts:
+                continue
+            evidence.append(
+                {
+                    "source": "attempt",
+                    "attempt_id": aid,
+                    "stage_name": str(row["stage_name"]),
+                    "run_id": str(row["run_id"] or ""),
+                    "error_code": str(row["error_code"] or ""),
+                    "error_message": str(row["error_message"] or ""),
+                    "log_path": str(row["log_path"] or ""),
+                    "child_pid": row["child_pid"],
+                }
+            )
+        return evidence
+
+    def _build_budget_summary(
+        self,
+        conn: sqlite3.Connection,
+        job_id: str,
+        options: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from execution.queue_policy import BILLING_CATEGORY_ORDER
+
+        opts = options if isinstance(options, Mapping) else {}
+        raw_budget = opts.get("budget_usd")
+        budget_usd: float | None = None
+        if raw_budget is not None and not isinstance(raw_budget, bool):
+            try:
+                parsed_b = float(raw_budget)
+                if parsed_b > 0:
+                    budget_usd = parsed_b
+            except (TypeError, ValueError):
+                budget_usd = None
+
+        rows = conn.execute(
+            "SELECT * FROM queue_cost_ledger WHERE job_id = ? ORDER BY created_at ASC, ledger_key ASC",
+            (job_id,),
+        ).fetchall()
+
+        by_category: dict[str, dict[str, Any]] = {
+            cat: {
+                "category": cat,
+                "actual_usd": None,
+                "actual_known_entries": 0,
+                "reserved_usd": 0.0,
+                "estimated_min_usd": None,
+                "estimated_max_usd": None,
+                "unknown_cost_entries": 0,
+                "unknown_outcome_entries": 0,
+                "total_tokens": None,
+                "currency": "USD",
+            }
+            for cat in BILLING_CATEGORY_ORDER
+        }
+        actual_total: float | None = None
+        actual_known = 0
+        reserved_total = 0.0
+        est_min_total: float | None = None
+        est_max_total: float | None = None
+        unknown_cost_entries = 0
+        unknown_outcome_entries = 0
+        currencies: set[str] = set()
+        entries: list[dict[str, Any]] = []
+
+        for row in rows:
+            cat = str(row["category"] or "translation")
+            status = str(row["status"] or "")
+            cur = str(row["currency"] or "USD").strip().upper() or "USD"
+            currencies.add(cur)
+            bucket = by_category.setdefault(
+                cat,
+                {
+                    "category": cat,
+                    "actual_usd": None,
+                    "actual_known_entries": 0,
+                    "reserved_usd": 0.0,
+                    "estimated_min_usd": None,
+                    "estimated_max_usd": None,
+                    "unknown_cost_entries": 0,
+                    "unknown_outcome_entries": 0,
+                    "total_tokens": None,
+                    "currency": cur,
+                },
+            )
+            bucket["currency"] = cur
+            act = row["actual_usd"]
+            resv = float(row["reserved_usd"] or 0.0)
+            emin = row["estimated_min_usd"]
+            emax = row["estimated_max_usd"]
+            tok = row["total_tokens"]
+
+            if status == "reserved":
+                reserved_total += resv
+                bucket["reserved_usd"] += resv
+            elif status == "settled" and act is not None:
+                actual_total = (actual_total or 0.0) + float(act)
+                actual_known += 1
+                bucket["actual_usd"] = (bucket["actual_usd"] or 0.0) + float(act)
+                bucket["actual_known_entries"] += 1
+            elif status == "unknown_cost":
+                if act is not None:
+                    actual_total = (actual_total or 0.0) + float(act)
+                    actual_known += 1
+                    bucket["actual_usd"] = (bucket["actual_usd"] or 0.0) + float(act)
+                    bucket["actual_known_entries"] += 1
+                unknown_cost_entries += 1
+                bucket["unknown_cost_entries"] += 1
+            elif status == "outcome_unknown":
+                if row["acknowledged_at"] is None:
+                    unknown_outcome_entries += 1
+                    bucket["unknown_outcome_entries"] += 1
+
+            if status != "released":
+                if emin is not None:
+                    est_min_total = (est_min_total or 0.0) + float(emin)
+                    bucket["estimated_min_usd"] = (bucket["estimated_min_usd"] or 0.0) + float(emin)
+                if emax is not None:
+                    est_max_total = (est_max_total or 0.0) + float(emax)
+                    bucket["estimated_max_usd"] = (bucket["estimated_max_usd"] or 0.0) + float(emax)
+                if tok is not None:
+                    bucket["total_tokens"] = (bucket["total_tokens"] or 0) + int(tok)
+
+            entry = dict(row)
+            entry["evidence"] = _json_load_obj(entry.pop("evidence_json", "{}"))
+            entries.append(entry)
+
+        currency = next(iter(currencies)) if len(currencies) == 1 else "USD"
+        remaining_budget_usd: float | None = None
+        if budget_usd is not None and unknown_cost_entries == 0 and unknown_outcome_entries == 0:
+            remaining_budget_usd = budget_usd - ((actual_total or 0.0) + reserved_total)
+
+        return {
+            "budget_usd": budget_usd,
+            "currency": currency,
+            "actual_usd": actual_total,
+            "actual_known_entries": actual_known,
+            "reserved_usd": reserved_total,
+            "estimated_min_usd": est_min_total,
+            "estimated_max_usd": est_max_total,
+            "unknown_cost_entries": unknown_cost_entries,
+            "unknown_outcome_entries": unknown_outcome_entries,
+            "remaining_budget_usd": remaining_budget_usd,
+            "by_category": by_category,
+            "entries": entries,
+        }
+
+    def get_job_budget_summary(self, job_id: str) -> dict[str, Any]:
+        """Return the persistent idempotent budget ledger summary for *job_id*."""
+        with self._conn() as conn:
+            job = self._require_job_row(conn, job_id)
+            return self._build_budget_summary(conn, job_id, _json_load_obj(job["options_json"]))
+
+    def reserve_attempt_budget(
+        self,
+        job_id: str,
+        item_id: str,
+        stage_name: str,
+        attempt_id: str,
+        *,
+        category: str,
+        estimated_min_usd: float | None = None,
+        estimated_max_usd: float | None = None,
+        reserved_usd: float = 0.0,
+        pricing_status: str = "unknown",
+        currency: str = "USD",
+    ) -> None:
+        """Idempotently reserve in-flight budget before dispatching a billable attempt."""
+        now = utcnow_iso()
+        key = f"{attempt_id}:{category}"
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT INTO queue_cost_ledger("
+                " ledger_key, job_id, item_id, stage_name, attempt_id, category, status, currency,"
+                " estimated_min_usd, estimated_max_usd, reserved_usd, pricing_status, created_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(ledger_key) DO UPDATE SET"
+                " estimated_min_usd = excluded.estimated_min_usd,"
+                " estimated_max_usd = excluded.estimated_max_usd,"
+                " reserved_usd = CASE WHEN queue_cost_ledger.status = 'reserved' THEN excluded.reserved_usd ELSE queue_cost_ledger.reserved_usd END,"
+                " pricing_status = excluded.pricing_status,"
+                " updated_at = excluded.updated_at",
+                (
+                    key,
+                    job_id,
+                    item_id,
+                    stage_name,
+                    attempt_id,
+                    str(category),
+                    str(currency or "USD").upper(),
+                    estimated_min_usd,
+                    estimated_max_usd,
+                    max(0.0, float(reserved_usd or 0.0)),
+                    str(pricing_status or "unknown"),
+                    now,
+                    now,
+                ),
+            )
+
+    def settle_attempt_budget(
+        self,
+        job_id: str,
+        item_id: str,
+        stage_name: str,
+        attempt_id: str,
+        records: Sequence[Mapping[str, Any]],
+        *,
+        release_unmentioned_reservations: bool = True,
+    ) -> None:
+        """Idempotently settle ledger entries for *attempt_id* without double-counting."""
+        now = utcnow_iso()
+        mentioned_keys: set[str] = set()
+        with self._tx() as conn:
+            for rec in records:
+                cat = str(rec.get("category") or "translation")
+                key = f"{attempt_id}:{cat}"
+                mentioned_keys.add(key)
+                status = str(rec.get("status") or "unknown_cost")
+                evidence_json = canonical_json(dict(rec.get("evidence") or {}))
+                conn.execute(
+                    "INSERT INTO queue_cost_ledger("
+                    " ledger_key, job_id, item_id, stage_name, attempt_id, category, status, currency,"
+                    " estimated_min_usd, estimated_max_usd, reserved_usd, actual_usd,"
+                    " input_tokens, output_tokens, total_tokens, pricing_status, evidence_json,"
+                    " created_at, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(ledger_key) DO UPDATE SET"
+                    " status = excluded.status,"
+                    " currency = excluded.currency,"
+                    " estimated_min_usd = COALESCE(excluded.estimated_min_usd, queue_cost_ledger.estimated_min_usd),"
+                    " estimated_max_usd = COALESCE(excluded.estimated_max_usd, queue_cost_ledger.estimated_max_usd),"
+                    " reserved_usd = 0.0,"
+                    " actual_usd = excluded.actual_usd,"
+                    " input_tokens = COALESCE(excluded.input_tokens, queue_cost_ledger.input_tokens),"
+                    " output_tokens = COALESCE(excluded.output_tokens, queue_cost_ledger.output_tokens),"
+                    " total_tokens = COALESCE(excluded.total_tokens, queue_cost_ledger.total_tokens),"
+                    " pricing_status = excluded.pricing_status,"
+                    " evidence_json = excluded.evidence_json,"
+                    " updated_at = excluded.updated_at",
+                    (
+                        key,
+                        job_id,
+                        item_id,
+                        stage_name,
+                        attempt_id,
+                        cat,
+                        status,
+                        str(rec.get("currency") or "USD").upper(),
+                        rec.get("estimated_min_usd"),
+                        rec.get("estimated_max_usd"),
+                        rec.get("actual_usd"),
+                        rec.get("input_tokens"),
+                        rec.get("output_tokens"),
+                        rec.get("total_tokens"),
+                        str(rec.get("pricing_status") or "unknown"),
+                        evidence_json,
+                        now,
+                        now,
+                    ),
+                )
+            if release_unmentioned_reservations:
+                existing_res = conn.execute(
+                    "SELECT ledger_key FROM queue_cost_ledger WHERE attempt_id = ? AND status = 'reserved'",
+                    (attempt_id,),
+                ).fetchall()
+                for row in existing_res:
+                    rkey = str(row["ledger_key"])
+                    if rkey not in mentioned_keys:
+                        conn.execute(
+                            "UPDATE queue_cost_ledger SET status = 'released', reserved_usd = 0.0, updated_at = ? "
+                            "WHERE ledger_key = ?",
+                            (now, rkey),
+                        )
+
+    def release_attempt_budget(self, attempt_id: str, *, reason: str = "") -> None:
+        """Release any in-flight reservation for a cleanly aborted/pre-dispatch attempt."""
+        now = utcnow_iso()
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE queue_cost_ledger SET status = 'released', reserved_usd = 0.0, "
+                "evidence_json = ?, updated_at = ? WHERE attempt_id = ? AND status = 'reserved'",
+                (canonical_json({"release_reason": str(reason or "")}), now, attempt_id),
+            )
+
+    def peek_next_stage(self, job_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Return ``(claim_preview, item_snapshot)`` for the next pending stage without claiming."""
+        with self._conn() as conn:
+            job = self._require_job_row(conn, job_id)
+            if str(job["status"]) != JobStatus.RUNNING.value:
+                return None
+            if self._inflight_count(conn, job_id) > 0:
+                return None
+            snap = self._build_job_snapshot(conn, job_id)
+            runnable = {s.value for s in RUNNABLE_ITEM_STATUSES}
+            for item in snap.get("items") or ():
+                if str(item.get("status") or "") not in runnable:
+                    continue
+                for st in item.get("stages") or ():
+                    if str(st.get("status") or "") == StageStatus.PENDING.value:
+                        preview = {
+                            "job_id": job_id,
+                            "item_id": str(item["item_id"]),
+                            "project_id": str(item.get("project_id") or ""),
+                            "project_key": str(item.get("project_key") or ""),
+                            "stage_name": str(st["stage_name"]),
+                            "mode": str(job["mode"]),
+                            "options": snap["options"],
+                        }
+                        return preview, item
+            return None
+
+    def reset_stage_for_safe_retry(
+        self,
+        attempt_id: str,
+        *,
+        error_code: str = "",
+        error_message: str = "",
+        backoff_seconds: float = 0.0,
+    ) -> dict[str, Any]:
+        """Mark attempt interrupted, release reservation, and reset stage to pending for safe retry."""
+        now = utcnow_iso()
+        with self._tx() as conn:
+            att = conn.execute(
+                "SELECT * FROM stage_attempts WHERE attempt_id = ?",
+                (attempt_id,),
+            ).fetchone()
+            if att is None:
+                raise QueueError(QueueErrorCode.QUEUE_STORAGE_ERROR, f"Attempt not found: {attempt_id}")
+            job_id = str(att["job_id"])
+            item_id = str(att["item_id"])
+            stage_name = str(att["stage_name"])
+            conn.execute(
+                "UPDATE stage_attempts SET status = ?, error_code = ?, error_message = ?, finished_at = ? "
+                "WHERE attempt_id = ?",
+                (AttemptStatus.INTERRUPTED.value, str(error_code or ""), str(error_message or ""), now, attempt_id),
+            )
+            conn.execute(
+                "UPDATE queue_cost_ledger SET status = 'released', reserved_usd = 0.0, updated_at = ? "
+                "WHERE attempt_id = ? AND status = 'reserved'",
+                (now, attempt_id),
+            )
+            conn.execute(
+                "UPDATE item_stages SET status = ?, error_code = ?, error_message = ?, updated_at = ? "
+                "WHERE item_id = ? AND stage_name = ?",
+                (StageStatus.PENDING.value, str(error_code or ""), str(error_message or ""), now, item_id, stage_name),
+            )
+            conn.execute(
+                "UPDATE job_items SET status = ?, error_code = ?, error_message = ?, updated_at = ? "
+                "WHERE item_id = ?",
+                (ItemStatus.PENDING.value, str(error_code or ""), str(error_message or ""), now, item_id),
+            )
+            self._record_event(
+                conn,
+                job_id=job_id,
+                item_id=item_id,
+                stage_name=stage_name,
+                event_type="safe_retry_backoff",
+                payload={
+                    "attempt_id": attempt_id,
+                    "error_code": str(error_code or ""),
+                    "backoff_seconds": float(backoff_seconds or 0.0),
+                },
+                now=now,
+            )
+            return self._build_job_snapshot(conn, job_id)
 
     def get_job_snapshot(self, job_id: str) -> dict[str, Any]:
         """Return the complete snapshot of *job_id* (items, stages, attempts, counts)."""
@@ -692,6 +1148,12 @@ class QueueStore:
                 counts = {r["status"]: int(r["cnt"]) for r in count_rows}
                 counts["total"] = sum(counts.values())
                 job["counts"] = counts
+                job["pause_code"] = (
+                    str(job.get("error_code") or "")
+                    if str(job.get("status") or "") in {JobStatus.PAUSED.value, JobStatus.PAUSE_REQUESTED.value}
+                    else ""
+                )
+                job["budget"] = self._build_budget_summary(conn, str(job["job_id"]), job["options"])
                 jobs.append(job)
             return jobs
 
@@ -1286,7 +1748,7 @@ class QueueStore:
     # ------------------------------------------------------------------
     # User & CLI control operations
     # ------------------------------------------------------------------
-    def request_pause(self, job_id: str, *, reason: str = "") -> dict[str, Any]:
+    def request_pause(self, job_id: str, *, reason: str = "", pause_code: str = "") -> dict[str, Any]:
         """Pause a job immediately if idle, or at the next stage boundary if active."""
         now = utcnow_iso()
         with self._tx() as conn:
@@ -1304,15 +1766,16 @@ class QueueStore:
                 new_status = JobStatus.PAUSE_REQUESTED.value
             else:
                 new_status = JobStatus.PAUSED.value
+            effective_code = str(pause_code or "").strip() or "QUEUE_PAUSED_MANUAL"
             conn.execute(
-                "UPDATE jobs SET status = ?, pause_reason = ?, updated_at = ? WHERE job_id = ?",
-                (new_status, str(reason or ""), now, job_id),
+                "UPDATE jobs SET status = ?, pause_reason = ?, error_code = ?, updated_at = ? WHERE job_id = ?",
+                (new_status, str(reason or ""), effective_code, now, job_id),
             )
             self._record_event(
                 conn,
                 job_id=job_id,
                 event_type="pause_requested" if new_status == JobStatus.PAUSE_REQUESTED.value else "job_paused",
-                payload={"reason": str(reason or "")},
+                payload={"reason": str(reason or ""), "pause_code": effective_code},
                 now=now,
             )
             return self._build_job_snapshot(conn, job_id)
@@ -1332,7 +1795,7 @@ class QueueStore:
             if status in {JobStatus.PAUSED.value, JobStatus.PAUSE_REQUESTED.value}:
                 target = JobStatus.RUNNING.value if self._inflight_count(conn, job_id) > 0 else JobStatus.PENDING.value
                 conn.execute(
-                    "UPDATE jobs SET status = ?, pause_reason = '', updated_at = ? WHERE job_id = ?",
+                    "UPDATE jobs SET status = ?, pause_reason = '', error_code = '', updated_at = ? WHERE job_id = ?",
                     (target, now, job_id),
                 )
                 self._record_event(conn, job_id=job_id, event_type="job_resumed", payload={"new_status": target}, now=now)
@@ -1495,8 +1958,37 @@ class QueueStore:
             ),
         )
 
-    def retry_item(self, job_id: str, item_id: str) -> dict[str, Any]:
-        """Reset unfinished stages of one failed/blocked item; never reset succeeded stages."""
+    def _acknowledge_outcome_unknown(
+        self,
+        conn: sqlite3.Connection,
+        job_id: str,
+        item_id: str,
+        evidence: Sequence[Mapping[str, Any]],
+        now: str,
+    ) -> None:
+        attempt_ids = sorted({str(e.get("attempt_id") or "") for e in evidence if e.get("attempt_id")})
+        conn.execute(
+            "UPDATE queue_cost_ledger SET acknowledged_at = ?, updated_at = ? "
+            "WHERE item_id = ? AND status = 'outcome_unknown' AND acknowledged_at IS NULL",
+            (now, now, item_id),
+        )
+        self._record_event(
+            conn,
+            job_id=job_id,
+            item_id=item_id,
+            event_type="outcome_unknown_acknowledged",
+            payload={"attempt_ids": attempt_ids, "evidence_count": len(evidence)},
+            now=now,
+        )
+
+    def retry_item(
+        self,
+        job_id: str,
+        item_id: str,
+        *,
+        ack_unknown_billing: bool = False,
+    ) -> dict[str, Any]:
+        """Reset unfinished stages of one failed/blocked item; guard outcome_unknown."""
         now = utcnow_iso()
         with self._tx() as conn:
             job = self._require_job_row(conn, job_id)
@@ -1513,6 +2005,15 @@ class QueueStore:
                     f"Cannot retry item '{item_id}' in status '{item['status']}'.",
                     details={"job_id": job_id, "item_id": item_id, "status": str(item["status"])},
                 )
+            unknown_evidence = self._item_unacknowledged_outcome_unknown(conn, item_id)
+            if unknown_evidence:
+                if not ack_unknown_billing:
+                    raise QueueError(
+                        QueueErrorCode.QUEUE_OUTCOME_UNKNOWN_ACK_REQUIRED,
+                        f"Item '{item_id}' has unacknowledged outcome_unknown evidence; pass ack_unknown_billing=True to confirm duplicate-billing risk.",
+                        details={"job_id": job_id, "item_ids": [item_id], "evidence": unknown_evidence},
+                    )
+                self._acknowledge_outcome_unknown(conn, job_id, item_id, unknown_evidence, now)
             self._reset_item_for_retry(conn, item, now)
             if str(job["status"]) in {JobStatus.COMPLETED_WITH_ERRORS.value, JobStatus.FAILED.value}:
                 conn.execute(
@@ -1524,12 +2025,18 @@ class QueueStore:
                 job_id=job_id,
                 item_id=item_id,
                 event_type="item_retried",
+                payload={"ack_unknown_billing": bool(ack_unknown_billing)},
                 now=now,
             )
             return self._build_job_snapshot(conn, job_id)
 
-    def retry_failed_items(self, job_id: str) -> dict[str, Any]:
-        """Reset unfinished stages of all failed/blocked items in *job_id*."""
+    def retry_failed_items(
+        self,
+        job_id: str,
+        *,
+        ack_unknown_billing: bool = False,
+    ) -> dict[str, Any]:
+        """Reset unfinished stages of all failed/blocked items in *job_id*; guard outcome_unknown."""
         now = utcnow_iso()
         with self._tx() as conn:
             job = self._require_job_row(conn, job_id)
@@ -1550,10 +2057,29 @@ class QueueStore:
                     f"No failed or blocked items to retry in job '{job_id}'.",
                     details={"job_id": job_id},
                 )
+            blocked_ids: list[str] = []
+            all_evidence: list[dict[str, Any]] = []
+            evidence_by_item: dict[str, list[dict[str, Any]]] = {}
+            for row in rows:
+                iid = str(row["item_id"])
+                ev = self._item_unacknowledged_outcome_unknown(conn, iid)
+                if ev:
+                    blocked_ids.append(iid)
+                    evidence_by_item[iid] = ev
+                    all_evidence.extend(ev)
+            if blocked_ids and not ack_unknown_billing:
+                raise QueueError(
+                    QueueErrorCode.QUEUE_OUTCOME_UNKNOWN_ACK_REQUIRED,
+                    f"Item(s) {blocked_ids} have unacknowledged outcome_unknown evidence; confirm duplicate-billing risk before retrying.",
+                    details={"job_id": job_id, "item_ids": blocked_ids, "evidence": all_evidence},
+                )
             retried_ids: list[str] = []
             for row in rows:
+                iid = str(row["item_id"])
+                if iid in evidence_by_item:
+                    self._acknowledge_outcome_unknown(conn, job_id, iid, evidence_by_item[iid], now)
                 self._reset_item_for_retry(conn, row, now)
-                retried_ids.append(str(row["item_id"]))
+                retried_ids.append(iid)
             if str(job["status"]) in {JobStatus.COMPLETED_WITH_ERRORS.value, JobStatus.FAILED.value}:
                 conn.execute(
                     "UPDATE jobs SET status = ?, finished_at = NULL, updated_at = ? WHERE job_id = ?",
@@ -1563,7 +2089,7 @@ class QueueStore:
                 conn,
                 job_id=job_id,
                 event_type="failed_items_retried",
-                payload={"item_ids": retried_ids},
+                payload={"item_ids": retried_ids, "ack_unknown_billing": bool(ack_unknown_billing)},
                 now=now,
             )
             return self._build_job_snapshot(conn, job_id)

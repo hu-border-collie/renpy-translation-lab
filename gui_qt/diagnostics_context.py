@@ -355,7 +355,7 @@ def _queue_management_commands(
         ("stop", ["queue-stop", "<JOB_ID>", "--output", "json"]),
         ("reorder", ["queue-reorder", "<JOB_ID>", "--item-id", "<ITEM_ID>", "--output", "json"]),
         ("skip", ["queue-skip", "<JOB_ID>", "<ITEM_ID>", "--output", "json"]),
-        ("retry", ["queue-retry", "<JOB_ID>", "--output", "json"]),
+        ("retry", ["queue-retry", "<JOB_ID>", "--ack-unknown-billing", "--output", "json"]),
     )
     return [
         DiagnosticsCommand(

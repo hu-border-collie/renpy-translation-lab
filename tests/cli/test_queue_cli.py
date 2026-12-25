@@ -343,6 +343,40 @@ class QueueCliTests(unittest.TestCase):
                 self.assertIn("--profile", args)
                 self.assertEqual(args[args.index("--profile") + 1], "gemini-fast")
 
+                # P6: queue-retry requires --ack-unknown-billing for outcome_unknown items.
+                from execution.queue_contracts import AttemptStatus
+                from execution.queue_store import QueueStore
+
+                store = QueueStore(db_path)
+                store.mark_job_running(job_id)
+                claim = store.claim_next_stage(job_id, "cli-test-worker")
+                assert claim is not None
+                store.settle_attempt_budget(
+                    job_id,
+                    item["item_id"],
+                    claim["stage_name"],
+                    claim["attempt_id"],
+                    [{"category": "translation", "status": "outcome_unknown", "evidence": {"error_code": "TIMEOUT"}}],
+                )
+                store.complete_attempt(
+                    claim["attempt_id"],
+                    status=AttemptStatus.OUTCOME_UNKNOWN,
+                    error_code="QUEUE_TRANSLATE_OUTCOME_UNKNOWN",
+                    error_message="timeout",
+                )
+
+                deny_code, deny_env = self._run_json(
+                    ["queue-retry", job_id, "--item-id", item["item_id"], "--queue-db", str(db_path), "--output", "json"]
+                )
+                self.assertNotEqual(deny_code, 0)
+                self.assertEqual(deny_env["error"]["code"], "QUEUE_OUTCOME_UNKNOWN_ACK_REQUIRED")
+
+                ok_code, ok_env = self._run_json(
+                    ["queue-retry", job_id, "--item-id", item["item_id"], "--ack-unknown-billing", "--queue-db", str(db_path), "--output", "json"]
+                )
+                self.assertEqual(ok_code, 0, ok_env)
+                self.assertEqual(ok_env["result"]["items"][0]["status"], "pending")
+
 
 if __name__ == "__main__":
     unittest.main()

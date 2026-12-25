@@ -174,7 +174,8 @@
 - `gui_qt/settings/api_keys_page.py`：Phase D 迁出的「密钥」`SettingsPage`；对话框与 keyring 写入仍由宿主执行，无 translator_config 字段。
 - `gui_qt/settings/extensions_page.py`：Phase D 迁出的「扩展」`SettingsPage`；关系分析器安装仍走宿主 `OptionalFeatureInstallController`，无 translator_config 字段。
 - `gui_qt/settings/workspace_page.py`：Phase D 迁出的「项目列表」`SettingsPage`；嵌入 `GamesRegistryPanel`，刷新/导入 worker 仍在面板内，切换项目由宿主回调执行，并转发任务中心跳转回调。
-- `execution/queue_view_model.py`：#721 纯 Python（无 Qt 依赖）队列视图模型，统一 CLI `queue-status --output json` 与 GUI 任务中心的状态标签、六项分离指标、未知费用格式化（绝不显示为零）及可用操作计算。
+- `execution/queue_policy.py`：#722 纯 Python 统一队列预算门禁、四类分项记账（正文 / 术语 / 分析 / Embedding）、暂停码、安全退避重试与 `outcome_unknown` 分类规则。
+- `execution/queue_view_model.py`：#721 纯 Python（无 Qt 依赖）队列视图模型，统一 CLI `queue-status --output json` 与 GUI 任务中心的状态标签、六项分离指标、未知费用格式化（绝不显示为零）、暂停原因与分项账本汇总及可用操作计算。
 - `gui_qt/dialogs/queue_create_dialog.py`：#721 创建后台队列任务对话框，支持四种模式、模型/Profile 覆盖、预处理选项、预算上限与 `check_only` 显式 `bound_run_id` 校验（无写回入口）。
 - `gui_qt/widgets/queue_task_center.py`：#721 后台队列任务中心面板（零冷启动 SQLite I/O、按可见性轮询、独立于当前游戏切换、无写回入口）。
 - Settings 页面/字段/异步任务现状与 Phase B 接入合同见

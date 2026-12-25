@@ -44,7 +44,11 @@ from execution.queue_view_model import (
 )
 from execution.queue_worker import QueueService
 from gui_qt.user_copy import QUEUE_TASK_CENTER_COPY
-from gui_qt.widgets.widget_helpers import NoWheelComboBox, message_box_warning
+from gui_qt.widgets.widget_helpers import (
+    NoWheelComboBox,
+    message_box_question,
+    message_box_warning,
+)
 
 _POLL_INTERVAL_MS = 2500
 _MAX_LOG_TAIL_BYTES = 65536
@@ -198,6 +202,13 @@ class QueueTaskCenterPanel(QWidget):
         action_row.addStretch(1)
         root.addLayout(action_row)
 
+        # Explicit pause-reason banner (budget/balance/pricing/unknown outcome).
+        self._pause_banner = QLabel("")
+        self._pause_banner.setObjectName("queue_task_pause_banner")
+        self._pause_banner.setWordWrap(True)
+        root.addWidget(self._pause_banner)
+        self._pause_banner.hide()
+
         # Empty state label.
         self._empty_label = QLabel(QUEUE_TASK_CENTER_COPY["empty_state"])
         self._empty_label.setObjectName("config_hint_label")
@@ -222,6 +233,10 @@ class QueueTaskCenterPanel(QWidget):
         self._actual_cost_label = QLabel("未知")
         self._estimated_cost_label = QLabel("未知")
         self._budget_label = QLabel("未设置")
+        self._reserved_cost_label = QLabel("$0.0000")
+        self._remaining_budget_label = QLabel("未设置")
+        self._category_breakdown_label = QLabel("—")
+        self._category_breakdown_label.setWordWrap(True)
 
         pairs_row0 = (
             ("状态", self._status_value_label),
@@ -258,6 +273,16 @@ class QueueTaskCenterPanel(QWidget):
         for col, (title, widget) in enumerate(pairs_row3):
             summary_grid.addWidget(QLabel(f"{title}："), 3, col * 2)
             summary_grid.addWidget(widget, 3, col * 2 + 1)
+
+        pairs_row4 = (
+            (QUEUE_TASK_CENTER_COPY["reserved_cost_label"], self._reserved_cost_label),
+            (QUEUE_TASK_CENTER_COPY["remaining_budget_label"], self._remaining_budget_label),
+        )
+        for col, (title, widget) in enumerate(pairs_row4):
+            summary_grid.addWidget(QLabel(f"{title}："), 4, col * 2)
+            summary_grid.addWidget(widget, 4, col * 2 + 1)
+        summary_grid.addWidget(QLabel(f"{QUEUE_TASK_CENTER_COPY['category_breakdown_label']}："), 5, 0)
+        summary_grid.addWidget(self._category_breakdown_label, 5, 1, 1, 5)
         root.addWidget(self._summary_group)
 
         # Vertical splitter: items table on top, stage detail + log viewer below.
@@ -514,6 +539,11 @@ class QueueTaskCenterPanel(QWidget):
         self._actual_cost_label.setText("未知")
         self._estimated_cost_label.setText("未知")
         self._budget_label.setText("未设置")
+        self._reserved_cost_label.setText("$0.0000")
+        self._remaining_budget_label.setText("未设置")
+        self._category_breakdown_label.setText("—")
+        self._pause_banner.clear()
+        self._pause_banner.hide()
         self._items_table.setRowCount(0)
         self._stages_table.setRowCount(0)
         self._log_path_label.setText("—")
@@ -539,6 +569,36 @@ class QueueTaskCenterPanel(QWidget):
         self._actual_cost_label.setText(str(totals.get("actual_cost_display") or "未知"))
         self._estimated_cost_label.setText(str(totals.get("estimated_cost_display") or "未知"))
         self._budget_label.setText(str(overview.get("budget_display") or "未设置"))
+        budget_summary = overview.get("budget_summary") if isinstance(overview.get("budget_summary"), Mapping) else {}
+        self._reserved_cost_label.setText(
+            str(budget_summary.get("reserved_cost_display") or totals.get("reserved_cost_display") or "$0.0000")
+        )
+        self._remaining_budget_label.setText(
+            str(budget_summary.get("remaining_budget_display") or totals.get("remaining_budget_display") or "未设置")
+        )
+        by_cat = budget_summary.get("by_category") if isinstance(budget_summary.get("by_category"), Mapping) else {}
+        cat_parts: list[str] = []
+        for cat_key in ("translation", "keywords", "project_analysis", "embedding"):
+            cat_info = by_cat.get(cat_key) if isinstance(by_cat.get(cat_key), Mapping) else {}
+            if not cat_info:
+                continue
+            label = str(cat_info.get("label") or cat_key)
+            act = str(cat_info.get("actual_display") or "未知")
+            est = str(cat_info.get("estimated_display") or "未知")
+            resv = str(cat_info.get("reserved_display") or "$0.0000")
+            cat_parts.append(f"{label}（实付 {act} / 预估 {est} / 预留 {resv}）")
+        self._category_breakdown_label.setText("；".join(cat_parts) if cat_parts else "—")
+
+        pause_code = str(overview.get("pause_code") or "").strip()
+        pause_label = str(overview.get("pause_label") or "").strip()
+        pause_reason = str(overview.get("pause_reason") or "").strip()
+        if pause_code or pause_reason:
+            parts = [p for p in (pause_label or pause_code, pause_reason) if p]
+            self._pause_banner.setText("暂停原因：" + " — ".join(parts))
+            self._pause_banner.show()
+        else:
+            self._pause_banner.clear()
+            self._pause_banner.hide()
 
         selected_item_id = self._selected_item_id()
         item_summaries = list(overview.get("items") or ())
@@ -675,6 +735,28 @@ class QueueTaskCenterPanel(QWidget):
     # ------------------------------------------------------------------
     # Actions (strictly reusing QueueService)
     # ------------------------------------------------------------------
+    def _confirm_unknown_billing_retry(self, items: list[Mapping[str, Any]]) -> bool | None:
+        evidence_lines: list[str] = []
+        for it in items:
+            ev_list = it.get("unacknowledged_outcome_unknown") or ()
+            if not ev_list:
+                continue
+            name = str(it.get("project_name") or it.get("project_key") or it.get("item_id") or "")
+            for ev in ev_list:
+                if not isinstance(ev, Mapping):
+                    continue
+                rid = str(ev.get("run_id") or "—")
+                code = str(ev.get("error_code") or "OUTCOME_UNKNOWN")
+                log_p = str(ev.get("log_path") or "—")
+                evidence_lines.append(f"- {name} | code={code} | run_id={rid} | log={log_p}")
+        if not evidence_lines:
+            return False
+        detail = "\n".join(evidence_lines[:10])
+        body = f"{QUEUE_TASK_CENTER_COPY['unknown_retry_body']}\n\n{detail}"
+        if message_box_question(self, QUEUE_TASK_CENTER_COPY["unknown_retry_title"], body):
+            return True
+        return None
+
     def _run_job_action(self, action: str) -> None:
         job_id = self.current_job_id()
         if not job_id:
@@ -692,7 +774,15 @@ class QueueTaskCenterPanel(QWidget):
             elif action == "stop":
                 service.stop_job(job_id)
             elif action == "retry_failed":
-                service.retry_item(job_id)
+                items = [
+                    it
+                    for it in (self._current_overview or {}).get("items") or ()
+                    if isinstance(it, Mapping) and str(it.get("status") or "") in {"failed", "blocked"}
+                ]
+                ack = self._confirm_unknown_billing_retry(items)
+                if ack is None:
+                    return
+                service.retry_item(job_id, ack_unknown_billing=ack)
             else:
                 return
         except (QueueError, OSError, ValueError) as exc:
@@ -726,7 +816,11 @@ class QueueTaskCenterPanel(QWidget):
             elif action == "skip":
                 service.skip_item(job_id, item_id)
             elif action == "retry":
-                service.retry_item(job_id, item_id)
+                summary = self._selected_item_summary()
+                ack = self._confirm_unknown_billing_retry([summary] if isinstance(summary, Mapping) else [])
+                if ack is None:
+                    return
+                service.retry_item(job_id, item_id, ack_unknown_billing=ack)
             else:
                 return
         except (QueueError, OSError, ValueError) as exc:

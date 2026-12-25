@@ -24463,6 +24463,7 @@ def build_arg_parser():
     )
     queue_retry_parser.add_argument('job_id', help='Queue job ID.')
     queue_retry_parser.add_argument('--item-id', default='', metavar='ITEM_ID', help='Specific failed/blocked item ID (omit to retry all failed/blocked items).')
+    queue_retry_parser.add_argument('--ack-unknown-billing', action='store_true', default=False, help='Explicitly acknowledge duplicate-billing risk before retrying items with outcome_unknown evidence.')
     _add_queue_db_arg(queue_retry_parser)
     add_machine_output_argument(queue_retry_parser)
 
@@ -27026,6 +27027,7 @@ def _run_queue_command(args):
             payload = service.retry_item(
                 args.job_id,
                 str(getattr(args, 'item_id', '') or '').strip(),
+                ack_unknown_billing=bool(getattr(args, 'ack_unknown_billing', False)),
             )
         else:
             raise SystemExit(f'Unknown queue command: {command}')
@@ -27045,6 +27047,18 @@ def _run_queue_command(args):
             if counts:
                 print(f"  items: total={counts.get('total', 0)} succeeded={counts.get('succeeded', 0)} pending={counts.get('pending', 0)} failed={counts.get('failed', 0)} blocked={counts.get('blocked', 0)} skipped={counts.get('skipped', 0)} stopped={counts.get('stopped', 0)}")
             if command == 'queue-status':
+                overview = payload.get('overview') if isinstance(payload.get('overview'), dict) else {}
+                if overview.get('pause_code') or overview.get('pause_reason'):
+                    print(f"  paused: code={overview.get('pause_code', '')} reason={overview.get('pause_reason', '')}")
+                bs = overview.get('budget_summary') if isinstance(overview.get('budget_summary'), dict) else {}
+                if bs:
+                    print(
+                        f"  budget: limit={bs.get('budget_display', '未设置')} "
+                        f"actual={bs.get('actual_cost_display', '未知')} "
+                        f"reserved={bs.get('reserved_cost_display', '$0.0000')} "
+                        f"remaining={bs.get('remaining_budget_display', '未设置')} "
+                        f"estimate={bs.get('estimated_cost_display', '未知')}"
+                    )
                 for item in payload.get('items') or ():
                     readiness = item.get('readiness') or ''
                     reason = item.get('readiness_reason') or item.get('error_message') or ''

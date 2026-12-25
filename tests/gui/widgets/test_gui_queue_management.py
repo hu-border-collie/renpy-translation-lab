@@ -346,6 +346,67 @@ class GuiQueueManagementTests(unittest.TestCase):
                 panel.request_shutdown()
                 panel.deleteLater()
 
+    def test_task_center_pause_banner_category_breakdown_and_unknown_retry_confirm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "queue" / "queue.sqlite3"
+            service, created = _create_temp_job(
+                root,
+                db_path,
+                names=("Game_P6_A", "Game_P6_B"),
+                options={"budget_usd": 2.0},
+            )
+            job_id = created["job_id"]
+            item_1 = created["items"][0]
+            service.store.mark_job_running(job_id)
+            claim = service.store.claim_next_stage(job_id, "w-p6")
+            assert claim is not None
+            service.store.settle_attempt_budget(
+                job_id,
+                item_1["item_id"],
+                claim["stage_name"],
+                claim["attempt_id"],
+                [{"category": "translation", "status": "outcome_unknown", "evidence": {"run_id": "run-x", "error_code": "TIMEOUT"}}],
+            )
+            service.store.complete_attempt(
+                claim["attempt_id"],
+                status=AttemptStatus.OUTCOME_UNKNOWN,
+                run_id="run-x",
+                error_code="QUEUE_TRANSLATE_OUTCOME_UNKNOWN",
+                error_message="timeout",
+            )
+            service.store.request_pause(
+                job_id,
+                reason="存在未确认的结果未知请求",
+                pause_code="QUEUE_PAUSED_OUTCOME_UNKNOWN",
+            )
+
+            panel = QueueTaskCenterPanel(None, queue_db_path=db_path)
+            try:
+                panel.select_job(job_id)
+                self._app.processEvents()
+                self.assertFalse(panel._pause_banner.isHidden())
+                self.assertIn("结果未知", panel._pause_banner.text())
+                self.assertEqual(panel._remaining_budget_label.text(), "未知（无法保证）")
+                self.assertIn("正文翻译", panel._category_breakdown_label.text())
+                self.assertIn("Embedding", panel._category_breakdown_label.text())
+
+                # User declines confirmation -> item stays blocked.
+                panel._items_table.selectRow(0)
+                with mock.patch("gui_qt.widgets.queue_task_center.message_box_question", return_value=False) as q:
+                    panel._run_item_action("retry")
+                    self.assertEqual(q.call_count, 1)
+                self.assertEqual(service.status(job_id)["items"][0]["status"], "blocked")
+
+                # User confirms -> retries with ack_unknown_billing=True.
+                with mock.patch("gui_qt.widgets.queue_task_center.message_box_question", return_value=True) as q:
+                    panel._run_item_action("retry")
+                    self.assertEqual(q.call_count, 1)
+                self.assertEqual(service.status(job_id)["items"][0]["status"], "pending")
+            finally:
+                panel.request_shutdown()
+                panel.deleteLater()
+
     def test_mainwindow_queue_route_independent_of_game_switch(self) -> None:
         import translator_runtime as runtime
 

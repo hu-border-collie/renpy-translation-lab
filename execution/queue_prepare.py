@@ -527,11 +527,26 @@ def _step_record(
     }
 
 
-def _compute_billing_summary(steps: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _compute_billing_summary(
+    steps: Sequence[Mapping[str, Any]],
+    *,
+    translation_estimate: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    from execution.queue_policy import BILLING_CATEGORY_ORDER, category_for_prepare_step
+
     offline_steps: list[str] = []
     billable_executed: list[str] = []
     billable_reused: list[str] = []
     billable_skipped: list[str] = []
+    cost_by_category: dict[str, dict[str, Any]] = {
+        cat: {
+            "actual_usd": None,
+            "estimated_min_usd": None,
+            "estimated_max_usd": None,
+            "unknown_cost_steps": 0,
+        }
+        for cat in BILLING_CATEGORY_ORDER
+    }
     for step in steps:
         name = str(step.get("name") or "")
         status = str(step.get("status") or "")
@@ -540,17 +555,37 @@ def _compute_billing_summary(steps: Sequence[Mapping[str, Any]]) -> dict[str, An
         else:
             if status == "executed":
                 billable_executed.append(name)
+                cat_enum = category_for_prepare_step(name)
+                if cat_enum is not None:
+                    bucket = cost_by_category[cat_enum.value]
+                    details = step.get("details") if isinstance(step.get("details"), Mapping) else {}
+                    cost = details.get("cost") if isinstance(details.get("cost"), Mapping) else {}
+                    raw_actual = cost.get("actual_usd") if cost.get("actual_usd") is not None else cost.get("actual_cost")
+                    if isinstance(raw_actual, (int, float)) and not isinstance(raw_actual, bool):
+                        bucket["actual_usd"] = (bucket["actual_usd"] or 0.0) + float(raw_actual)
+                    else:
+                        bucket["unknown_cost_steps"] += 1
+                    raw_min = cost.get("estimated_min_usd") if cost.get("estimated_min_usd") is not None else cost.get("estimated_cost_min")
+                    raw_max = cost.get("estimated_max_usd") if cost.get("estimated_max_usd") is not None else cost.get("estimated_cost_max")
+                    if isinstance(raw_min, (int, float)) and not isinstance(raw_min, bool):
+                        bucket["estimated_min_usd"] = (bucket["estimated_min_usd"] or 0.0) + float(raw_min)
+                    if isinstance(raw_max, (int, float)) and not isinstance(raw_max, bool):
+                        bucket["estimated_max_usd"] = (bucket["estimated_max_usd"] or 0.0) + float(raw_max)
             elif status == "reused":
                 billable_reused.append(name)
             elif status in {"skipped_local_only", "disabled"}:
                 billable_skipped.append(name)
-    return {
+    out: dict[str, Any] = {
         "offline_steps": offline_steps,
         "billable_executed": billable_executed,
         "billable_reused": billable_reused,
         "billable_skipped": billable_skipped,
         "zero_billable_calls": len(billable_executed) == 0,
+        "cost_by_category": cost_by_category,
     }
+    if isinstance(translation_estimate, Mapping) and translation_estimate:
+        out["translation_estimate"] = dict(translation_estimate)
+    return out
 
 
 def _resolve_feature_flags(
@@ -664,7 +699,14 @@ def _build_blocked_result(
         "counts": dict(counts or {}),
         "manual_translations": dict(manual_translations or {}),
         "steps": list(steps),
-        "billing_summary": _compute_billing_summary(steps),
+        "billing_summary": _compute_billing_summary(
+            steps,
+            translation_estimate=(
+                preflight.get("cost_estimate")
+                if isinstance(preflight, Mapping) and isinstance(preflight.get("cost_estimate"), Mapping)
+                else None
+            ),
+        ),
         "artifact_reuse": {
             "receipt_matched": False,
             "reused_steps": [s["name"] for s in steps if s.get("reused")],
@@ -1278,8 +1320,36 @@ def _execute_prepare_in_scope(
             runner = runners.get(step_name)
             res = runner(run_config) if runner is not None else _run_default_context_runner(step_name, run_config)
             artifact = default_artifact
-            if isinstance(res, Mapping) and str(res.get("artifact_path") or "").strip():
-                artifact = str(res["artifact_path"])
+            step_details: dict[str, Any] = {}
+            if isinstance(res, Mapping):
+                if str(res.get("artifact_path") or "").strip():
+                    artifact = str(res["artifact_path"])
+                raw_cost = res.get("cost")
+                if not isinstance(raw_cost, Mapping) and isinstance(res.get("result"), Mapping):
+                    inner = res["result"]
+                    if isinstance(inner.get("cost"), Mapping):
+                        raw_cost = inner["cost"]
+                    elif isinstance(inner.get("usage"), Mapping):
+                        raw_cost = inner["usage"]
+                if isinstance(raw_cost, Mapping):
+                    cost_entry: dict[str, Any] = {}
+                    for k in (
+                        "actual_usd",
+                        "actual_cost",
+                        "estimated_min_usd",
+                        "estimated_max_usd",
+                        "estimated_cost_min",
+                        "estimated_cost_max",
+                        "input_tokens",
+                        "output_tokens",
+                        "total_tokens",
+                        "pricing_status",
+                        "currency",
+                    ):
+                        if k in raw_cost and raw_cost[k] is not None:
+                            cost_entry[k] = raw_cost[k]
+                    if cost_entry:
+                        step_details["cost"] = cost_entry
             steps.append(
                 _step_record(
                     step_name,
@@ -1288,6 +1358,7 @@ def _execute_prepare_in_scope(
                     status="executed",
                     reason="billable_context_step_completed",
                     artifact_path=artifact,
+                    details=step_details,
                 )
             )
         except Exception as exc:
@@ -1485,7 +1556,14 @@ def _execute_prepare_in_scope(
         "counts": counts,
         "manual_translations": manual_info,
         "steps": steps,
-        "billing_summary": _compute_billing_summary(steps),
+        "billing_summary": _compute_billing_summary(
+            steps,
+            translation_estimate=(
+                preflight_payload.get("cost_estimate")
+                if isinstance(preflight_payload.get("cost_estimate"), Mapping)
+                else None
+            ),
+        ),
         "artifact_reuse": {
             "receipt_matched": receipt_matched,
             "reused_steps": [s["name"] for s in steps if s.get("reused")],
