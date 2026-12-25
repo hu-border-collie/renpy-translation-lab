@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QBrush, QColor, QDesktopServices, QFocusEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -261,6 +261,7 @@ class _RegistryTable(QTableWidget):
         index = self.currentIndex()
         if page is None or not self.hasFocus() or not self.isVisible() or not index.isValid():
             return
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         self.scrollTo(index)
         rect = self.visualRect(index)
         if rect.isValid():
