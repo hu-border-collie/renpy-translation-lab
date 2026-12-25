@@ -199,8 +199,12 @@ def _outcome_from_envelope(
             return (
                 AttemptStatus.BLOCKED,
                 run_id,
-                "STAGE_REPORTED_BLOCKED",
-                f"Stage reported blocked status ({status_text}).",
+                str(result.get("error_code") or "STAGE_REPORTED_BLOCKED"),
+                str(
+                    result.get("error_message")
+                    or result.get("readiness_reason")
+                    or f"Stage reported blocked status ({status_text})."
+                ),
                 dict(result),
             )
         if status_text in {"failed", "cancelled"}:
@@ -286,8 +290,27 @@ class SubprocessStageRunner:
             str(result_path),
         ]
         if stage_name == "prepare":
-            command = "doctor"
-            args = base_opts
+            command = "queue-prepare"
+            options = claim.get("options") if isinstance(claim.get("options"), Mapping) else {}
+            prep_opts = options.get("prepare") if isinstance(options.get("prepare"), Mapping) else {}
+            prep_args: list[str] = []
+            if prep_opts.get("local_only") is False:
+                prep_args.append("--allow-billable-context")
+            else:
+                prep_args.append("--local-only")
+            tp = str(prep_opts.get("template_protection") or "").strip().lower()
+            if tp in {"isolate", "block"}:
+                prep_args.extend(["--template-protection", tp])
+            for opt_key, flag in (
+                ("enable_keywords", "--enable-keywords"),
+                ("enable_project_analysis", "--enable-project-analysis"),
+                ("enable_source_index", "--enable-source-index"),
+                ("enable_rag", "--enable-rag"),
+                ("require_credentials", "--require-credentials"),
+            ):
+                if prep_opts.get(opt_key):
+                    prep_args.append(flag)
+            args = [*prep_args, *base_opts]
         elif stage_name == "translate":
             command = "translate-preflight"
             args = ["--strategy", "sync", *base_opts]

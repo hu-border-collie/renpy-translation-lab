@@ -535,3 +535,22 @@ python gemini_translate_batch.py queue-retry <JOB_ID> --item-id <ITEM_ID> --outp
 - 后台 Worker 独立于 GUI／启动进程生存。重启时先识别在途子进程 PID（存活则等待并采用原子写出的 `result.json`）；未产生结果的 `translate` 阶段标记为 `outcome_unknown` / `blocked`，绝不盲目重发。
 - `pause` 在阶段边界生效；`stop` 停止后续派发并拒绝恢复；`retry` 仅重置未完成阶段，已完成阶段不会重复执行。
 - 队列不含且禁止任何写回阶段或命令（`apply`、`apply-revisions`、`work-apply`、`work-preview`、`sync-revisions`、`repair`）。
+
+### 单项目隔离预处理与就绪判断（#719）
+
+队列 `prepare` 阶段与独立的 `queue-prepare` 子命令共用 `execution.queue_prepare.run_project_prepare(...)`：
+
+```powershell
+# 仅本地模式（默认）：零模型与 embedding 请求，输出 ready / no_translation_needed / blocked
+python gemini_translate_batch.py queue-prepare --project-root <PROJECT_ROOT> --local-only --template-protection isolate --output json
+
+# 队列创建时可指定预处理策略（--local-only 与 --allow-billable-context 互斥）
+python gemini_translate_batch.py queue-create --mode prepare_and_translate --project-root <PROJECT_ROOT> --local-only --template-protection block --output json
+```
+
+- **离线步骤**：拒绝未知自定义命令、版本与 `work/` 检查、按需 `bootstrap-work`、内置受信任 `.rpa` 解包、模板生成/隔离刷新、项目分析结构草稿、`translate-preflight`。
+- **可选计费步骤**：关键词提取（模型）、项目分析生成（模型）、Source Index（embedding）、RAG（embedding）。`--local-only`（默认）跳过全部计费步骤并记为 `skipped_local_only`；显式传 `--allow-billable-context` 才执行。
+- **模板与人工译文保护**：发现已有人工译文且需要刷新模板时，`--template-protection isolate`（默认）在隔离暂存目录生成模板且仅复制新增 `.rpy`，绝不覆盖已有人工译文；`block` 直接阻塞为 `PREPARE_TEMPLATE_OVERWRITE_RISK`。
+- **自定义命令拒绝**：任何 `prepare.unpack_command`、`prepare.template_command` 或 `prepare.allow_shell_commands=true` 均立即阻塞（`PREPARE_UNTRUSTED_CUSTOM_COMMAND`），不启动子进程。
+- **重复运行复用**：匹配 `prepare_receipt.json`（版本、源码与 TL 摘要及策略一致）时直接复用已完成产物，跳过 SDK 与计费步骤。
+- **就绪结果**：`ready`（可进入翻译）、`no_translation_needed`（零待译且覆盖已确认；队列后续阶段自动跳过）、`blocked`（附明确原因；单项阻塞不影响其余项目继续运行）。

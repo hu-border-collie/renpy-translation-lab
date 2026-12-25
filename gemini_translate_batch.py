@@ -272,6 +272,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         *COVERAGE_COMMANDS,
         *REVIEW_INDEX_COMMANDS,
         *QUEUE_COMMANDS,
+        'queue-prepare',
         TRANSLATE_PREFLIGHT_COMMAND,
         *SUGARCUBE_OFFLINE_BATCH_COMMANDS,
         *SUGARCUBE_MACRO_COMMANDS,
@@ -312,6 +313,7 @@ OFFLINE_BATCH_COMMANDS = frozenset(
         *COVERAGE_COMMANDS,
         *REVIEW_INDEX_COMMANDS,
         *QUEUE_COMMANDS,
+        'queue-prepare',
         TRANSLATE_PREFLIGHT_COMMAND,
         'estimate-cost',
         'preview-revisions',
@@ -24316,6 +24318,31 @@ def build_arg_parser():
             help='Override path to the persistent queue SQLite database (default: logs/queue/queue.sqlite3).',
         )
 
+    def _add_queue_prepare_args(cmd_parser):
+        cmd_parser.add_argument(
+            '--local-only',
+            action='store_true',
+            default=False,
+            help='Run offline steps only with zero model or embedding requests (default).',
+        )
+        cmd_parser.add_argument(
+            '--allow-billable-context',
+            action='store_true',
+            default=False,
+            help='Allow configured billable context steps (keywords, project analysis generation, source index, RAG).',
+        )
+        cmd_parser.add_argument(
+            '--template-protection',
+            choices=['isolate', 'block'],
+            default='isolate',
+            help='Policy when existing manual translations are present during template refresh.',
+        )
+        cmd_parser.add_argument('--enable-keywords', action='store_true', default=False, help='Enable glossary keyword sync step (billable unless --local-only).')
+        cmd_parser.add_argument('--enable-project-analysis', action='store_true', default=False, help='Enable project analysis structure (offline) and generation (billable unless --local-only).')
+        cmd_parser.add_argument('--enable-source-index', action='store_true', default=False, help='Enable source index bootstrap step (embedding, billable unless --local-only).')
+        cmd_parser.add_argument('--enable-rag', action='store_true', default=False, help='Enable RAG bootstrap step (embedding, billable unless --local-only).')
+        cmd_parser.add_argument('--require-credentials', action='store_true', default=False, help='Block readiness when credentials are missing even in --local-only mode.')
+
     queue_create_parser = subparsers.add_parser(
         'queue-create',
         help='Create a persistent multi-project Ren\'Py queue job (no writeback).',
@@ -24332,8 +24359,16 @@ def build_arg_parser():
     queue_create_parser.add_argument('--run-config', action='append', default=[], metavar='PATH', help='Frozen ProjectRunConfig JSON path (repeatable).')
     queue_create_parser.add_argument('--bound-run-id', default='', metavar='RUN_ID', help='Bind a durable Sync run ID for single-project check_only jobs.')
     queue_create_parser.add_argument('--isolation-root', default='', metavar='DIR', help='Override root directory for isolated per-project logs and stores.')
+    _add_queue_prepare_args(queue_create_parser)
     _add_queue_db_arg(queue_create_parser)
     add_machine_output_argument(queue_create_parser)
+
+    queue_prepare_parser = subparsers.add_parser(
+        'queue-prepare',
+        help='Run isolated P3 preprocessing, template protection, and readiness checks for one Ren\'Py project.',
+    )
+    _add_queue_prepare_args(queue_prepare_parser)
+    add_machine_output_argument(queue_prepare_parser)
 
     queue_start_parser = subparsers.add_parser(
         'queue-start',
@@ -26730,6 +26765,81 @@ def _run_project_run_config_command(args):
     return payload
 
 
+def _parse_prepare_options_from_args(args):
+    from execution.queue_contracts import QueueError, QueueErrorCode
+    from execution.queue_prepare import PrepareOptions
+
+    local_flag = bool(getattr(args, 'local_only', False))
+    allow_billable = bool(getattr(args, 'allow_billable_context', False))
+    if local_flag and allow_billable:
+        raise QueueError(
+            QueueErrorCode.QUEUE_INVALID_ARGUMENT,
+            'Cannot combine --local-only with --allow-billable-context.',
+        )
+    local_only = not allow_billable
+    return PrepareOptions(
+        local_only=local_only,
+        template_protection=str(getattr(args, 'template_protection', 'isolate') or 'isolate'),
+        enable_keywords=True if getattr(args, 'enable_keywords', False) else None,
+        enable_project_analysis=True if getattr(args, 'enable_project_analysis', False) else None,
+        enable_source_index=True if getattr(args, 'enable_source_index', False) else None,
+        enable_rag=True if getattr(args, 'enable_rag', False) else None,
+        require_credentials=bool(getattr(args, 'require_credentials', False)),
+        strategy='sync',
+    )
+
+
+def run_queue_prepare(args):
+    from execution import project_run_config as prc
+    from execution.queue_contracts import QueueError
+    from execution.queue_prepare import run_project_prepare
+
+    try:
+        options = _parse_prepare_options_from_args(args)
+    except QueueError as exc:
+        raise exc.to_machine_error() from exc
+
+    legacy.load_translator_settings(persist_corrected_game_root=False)
+    legacy.load_glossary()
+    load_batch_settings(tolerate_routing_errors=True)
+
+    run_cfg = _ACTIVE_ISOLATED_RUN_CONFIG
+    if run_cfg is None:
+        if not legacy.BASE_DIR:
+            raise cli_contract.MachineContractError(
+                'No Ren\'Py project target resolved; pass --run-config, --project-id, or --project-root.',
+                code_name=prc.ERROR_TARGET_INVALID,
+                suggested_action='pass_project_target',
+                semantic_exit_code=cli_contract.EXIT_USAGE,
+            )
+        try:
+            run_cfg = prc.resolve_project_run_config(
+                project_root=legacy.BASE_DIR,
+                base_config_path=legacy.TRANSLATOR_CONFIG,
+                api_keys_file=legacy.CONFIG_FILE,
+            )
+        except prc.ProjectRunConfigError as exc:
+            raise exc.to_machine_error() from exc
+
+    payload = run_project_prepare(run_cfg, options=options)
+    if str(getattr(args, 'output', '') or '') != 'json':
+        print(
+            f"Queue prepare: readiness={payload.get('readiness', '')} "
+            f"reason={payload.get('readiness_reason', '')}"
+        )
+        counts = payload.get('counts') or {}
+        if counts:
+            print(
+                f"  pending_items={counts.get('pending_items', 0)} "
+                f"files_with_pending={counts.get('files_with_pending', 0)}"
+            )
+        billing = payload.get('billing_summary') or {}
+        print(f"  zero_billable_calls={billing.get('zero_billable_calls', True)}")
+        if payload.get('isolated_template_dir'):
+            print(f"  isolated_template_dir={payload['isolated_template_dir']}")
+    return payload
+
+
 def _run_queue_command(args):
     from execution.queue_contracts import QueueError
     from execution.queue_worker import QueueService
@@ -26739,6 +26849,7 @@ def _run_queue_command(args):
     service = QueueService(db_path=queue_db)
     try:
         if command == 'queue-create':
+            prep_opts = _parse_prepare_options_from_args(args)
             payload = service.create_job(
                 mode=args.mode,
                 project_ids=list(getattr(args, 'project_id', None) or ()),
@@ -26749,6 +26860,7 @@ def _run_queue_command(args):
                 isolation_root=str(getattr(args, 'isolation_root', '') or '').strip() or None,
                 base_config_path=legacy.TRANSLATOR_CONFIG,
                 api_keys_file=legacy.CONFIG_FILE,
+                options={'prepare': prep_opts.to_dict()},
             )
         elif command == 'queue-start':
             payload = service.start_job(
@@ -26800,6 +26912,12 @@ def _run_queue_command(args):
             counts = payload.get('counts') or {}
             if counts:
                 print(f"  items: total={counts.get('total', 0)} succeeded={counts.get('succeeded', 0)} pending={counts.get('pending', 0)} failed={counts.get('failed', 0)} blocked={counts.get('blocked', 0)} skipped={counts.get('skipped', 0)} stopped={counts.get('stopped', 0)}")
+            if command == 'queue-status':
+                for item in payload.get('items') or ():
+                    readiness = item.get('readiness') or ''
+                    reason = item.get('readiness_reason') or item.get('error_message') or ''
+                    if readiness or reason:
+                        print(f"  - {item.get('project_id') or item.get('project_key')}: status={item.get('status')} readiness={readiness or '-'} reason={reason}")
     return payload
 
 
@@ -26983,6 +27101,9 @@ def _dispatch_command_scoped(parser, args, command):
         print_banner()
         run_generate_template()
         return
+
+    if command == 'queue-prepare':
+        return run_queue_prepare(args)
 
     if command in {
         'final-review-build',
@@ -27895,6 +28016,21 @@ def _load_machine_manifest(command, value, args):
 
 def build_machine_success_envelope(command, value, args):
     """Translate existing command return values into the versioned CLI contract."""
+
+    if command == 'queue-prepare':
+        payload = dict(value or {})
+        status = str(payload.get('readiness') or payload.get('status') or 'ready')
+        artifacts = _nonempty_artifacts(
+            prepare_receipt=payload.get('prepare_receipt_path'),
+            updated_run_config=payload.get('updated_run_config_path'),
+            isolated_template_dir=payload.get('isolated_template_dir'),
+        )
+        return cli_contract.success_envelope(
+            command,
+            status=status,
+            result=payload,
+            artifacts=artifacts,
+        )
 
     if command in QUEUE_COMMANDS:
         payload = dict(value or {})

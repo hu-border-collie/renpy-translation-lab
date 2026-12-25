@@ -53,6 +53,7 @@ ISOLATED_RENPY_ALLOWED_COMMANDS = frozenset(
         "coverage-status",
         "bootstrap-work",
         "generate-template",
+        "queue-prepare",
         "bootstrap-rag",
         "bootstrap-source-index",
         "sync-keywords",
@@ -1264,6 +1265,75 @@ def verify_project_run_config(run_config: ProjectRunConfig) -> dict[str, Any]:
             },
         )
     return live_snapshot
+
+
+def refresh_project_run_config_snapshot(
+    run_config: ProjectRunConfig,
+) -> tuple[ProjectRunConfig, bool]:
+    """Recompute the on-disk snapshot for *run_config* without reading global config.
+
+    Returns ``(updated_config, changed)``. If the snapshot digest is unchanged,
+    the original *run_config* instance is returned with ``changed=False``.
+    """
+    project_root = str(run_config.project.get("project_root") or "")
+    tl_subdir = str(run_config.tl_scope.get("tl_subdir") or DEFAULT_TL_SUBDIR)
+    layout = detect_and_validate_renpy_layout(project_root, tl_subdir=tl_subdir)
+    live_snapshot = compute_project_snapshot(
+        layout,
+        include_files=run_config.tl_scope.get("include_files") or (),
+        include_prefixes=run_config.tl_scope.get("include_prefixes") or (),
+        fallback_version=str(run_config.version.get("value") or "")
+        if run_config.version.get("source") == "registry"
+        else "",
+    )
+    if str(live_snapshot.get("digest") or "") == str(run_config.snapshot.get("digest") or ""):
+        return run_config, False
+
+    new_version = copy.deepcopy(run_config.version)
+    if live_snapshot.get("version_files_digest") != run_config.version.get("version_files_digest"):
+        new_version = {
+            "value": live_snapshot["version"],
+            "source": live_snapshot["version_source"],
+            "version_files_digest": live_snapshot["version_files_digest"],
+        }
+    new_project = copy.deepcopy(run_config.project)
+    new_project["work_dir"] = layout["work_dir"]
+    new_project["original_game_dir"] = layout["original_game_dir"]
+    new_tl_scope = copy.deepcopy(run_config.tl_scope)
+    new_tl_scope["tl_dir"] = layout["tl_dir"]
+    new_assets = copy.deepcopy(run_config.assets)
+    new_assets["source_game_dir"] = layout["original_game_dir"]
+
+    fingerprint = _compute_config_fingerprint(
+        schema_version=run_config.schema_version,
+        kind=run_config.kind,
+        engine=run_config.engine,
+        project=new_project,
+        version=new_version,
+        tl_scope=new_tl_scope,
+        assets=new_assets,
+        isolation_paths=run_config.isolation_paths,
+        credentials=run_config.credentials,
+        effective_settings=run_config.effective_settings,
+    )
+    updated = ProjectRunConfig(
+        schema_version=run_config.schema_version,
+        kind=run_config.kind,
+        created_at=_utc_now_iso(),
+        engine=run_config.engine,
+        project=new_project,
+        version=new_version,
+        tl_scope=new_tl_scope,
+        assets=new_assets,
+        isolation_paths=copy.deepcopy(run_config.isolation_paths),
+        credentials=copy.deepcopy(run_config.credentials),
+        snapshot=live_snapshot,
+        effective_settings=copy.deepcopy(run_config.effective_settings),
+        config_fingerprint=fingerprint,
+        base_translator_config_path=run_config.base_translator_config_path,
+    )
+    assert_no_inline_secrets(updated.to_dict())
+    return updated, True
 
 
 def materialize_isolated_translator_config(run_config: ProjectRunConfig) -> dict[str, Any]:

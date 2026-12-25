@@ -2877,6 +2877,7 @@ ISOLATED_PROJECT_RUN_COPY = {
 
 QUEUE_MANAGEMENT_COPY = {
     "create": "后台队列·创建任务（不写回）",
+    "prepare": "后台队列·单项目隔离预处理（不写回）",
     "start": "后台队列·启动后台 Worker",
     "status": "后台队列·查看任务状态",
     "pause": "后台队列·暂停任务",

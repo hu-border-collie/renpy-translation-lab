@@ -73,6 +73,10 @@ PR #564 按职责组织 GUI；启动入口仍为 `python -m gui_qt`。
 - `execution/queue_contracts.py`、`execution/queue_store.py`、`execution/queue_worker.py`（#718）
   提供 SQLite WAL 持久化队列、内核锁 + 租约双保险、独立后台 Worker、在途子进程恢复与共享 `QueueService`；
   CLI 与未来 GUI 共用同一套状态机与禁写回约束。
+- `execution/queue_prepare.py`（#719）统一队列 `prepare` 阶段与 `queue-prepare` 子命令：
+  拒绝未知自定义/shell 命令、内置受信任 `.rpa` 解包、人工译文模板保护（`isolate`/`block`）、
+  严格区分离线与可能计费步骤（`--local-only` 默认零模型/embedding 调用）、通过
+  `prepare_receipt.json` 复用匹配产物，并输出 `ready` / `no_translation_needed` / `blocked`。
 
 迁移和兼容用法见[模型配置迁移](model_config_migration.md)；
 schema 的设计边界见[#348 合同](plans/issue-348-model-routing-config-contract.md)。

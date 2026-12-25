@@ -110,6 +110,9 @@
   SQLite WAL 持久化队列、互斥租约、后台 Worker、崩溃/在途子进程恢复与 `QueueService`；
   回归见 `tests/execution/test_queue_store.py`、`tests/execution/test_queue_worker.py` 与
   `tests/cli/test_queue_cli.py`。
+- `execution/queue_prepare.py`：#719 批量预处理、内置受信任解包、手动译文模板保护（`isolate`/`block`）、
+  离线/计费上下文步骤区分、重复运行产物复用（`prepare_receipt.json`）与翻译就绪判断；
+  回归见 `tests/execution/test_queue_prepare.py`。
 - `foundation/atomic_io.py`：多文件 prepared/committed journal、strict target guard（事务外修改
   fail closed）、expected preimage 与 post-commit validator；P1/P2 之外的 apply/revision
   也继续复用同一恢复内核。

@@ -344,7 +344,8 @@ def _queue_management_commands(
     if not batch_script_path:
         return []
     entries = (
-        ("create", ["queue-create", "--mode", "prepare_and_translate", "--project-id", "<PROJECT_ID>", "--workspace", "<WORKSPACE_ROOT>", "--output", "json"]),
+        ("create", ["queue-create", "--mode", "prepare_and_translate", "--project-id", "<PROJECT_ID>", "--workspace", "<WORKSPACE_ROOT>", "--local-only", "--template-protection", "isolate", "--output", "json"]),
+        ("prepare", ["queue-prepare", "--project-root", "<PROJECT_ROOT>", "--local-only", "--output", "json"]),
         ("start", ["queue-start", "<JOB_ID>", "--output", "json"]),
         ("status", ["queue-status", "<JOB_ID>", "--output", "json"]),
         ("pause", ["queue-pause", "<JOB_ID>", "--output", "json"]),
