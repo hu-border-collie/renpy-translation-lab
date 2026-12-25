@@ -101,12 +101,14 @@ from gui_qt.widgets.games_registry_view import (
     REGISTRY_SORT_NAME_ASC,
     REGISTRY_SORT_OPTIONS,
     REGISTRY_STATUS_MESSAGE_MAX_CHARS,
+    REGISTRY_TRANSLATION_FILTER_UNFINISHED,
     RegistryRow,
     compact_registry_summary,
     count_undiscovered_projects,
     filter_and_sort_registry_rows,
     format_registry_status_message,
     format_registry_status_tooltip,
+    is_row_queue_eligible_renpy,
     load_registry_preferences,
     load_registry_rows,
     registry_engine_filter_options,
@@ -202,6 +204,33 @@ class _RegistryTable(QTableWidget):
         if self.hasFocus():
             self._reveal_timer.start()
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        # Preserve documented Ctrl+Home / Ctrl+End jump-and-select behavior
+        # while the table uses ExtendedSelection for multi-project queueing.
+        if (
+            event.modifiers() == Qt.KeyboardModifier.ControlModifier
+            and event.key() in {Qt.Key.Key_Home, Qt.Key.Key_End}
+            and self.rowCount() > 0
+        ):
+            from PySide6.QtCore import QItemSelectionModel
+
+            target_row = 0 if event.key() == Qt.Key.Key_Home else self.rowCount() - 1
+            col = max(self.currentColumn(), 0)
+            index = self.model().index(target_row, col)
+            sel_model = self.selectionModel()
+            if sel_model is not None and index.isValid():
+                sel_model.setCurrentIndex(
+                    index,
+                    QItemSelectionModel.SelectionFlag.ClearAndSelect
+                    | QItemSelectionModel.SelectionFlag.Rows,
+                )
+            else:
+                self.setCurrentCell(target_row, col)
+                self.selectRow(target_row)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def focusInEvent(self, event: QFocusEvent) -> None:
         super().focusInEvent(event)
         page = self.parentWidget()
@@ -251,6 +280,8 @@ class GamesRegistryPanel(QWidget):
         get_doctor_report: DoctorReportProvider | None = None,
         on_switch_project: SwitchProjectHandler | None = None,
         on_workspace_changed: WorkspaceChangedHandler | None = None,
+        on_open_task_center: Callable[[str], None] | None = None,
+        queue_db_path: Path | str | None = None,
         auto_discover_on_show: bool = True,
     ):
         super().__init__(parent)
@@ -278,6 +309,11 @@ class GamesRegistryPanel(QWidget):
         self._get_doctor_report = get_doctor_report
         self._on_switch_project = on_switch_project
         self._on_workspace_changed = on_workspace_changed
+        self._on_open_task_center = on_open_task_center
+        self._queue_db_path: Path | None = (
+            Path(queue_db_path) if queue_db_path is not None else None
+        )
+        self._syncing_unfinished_filter = False
         self._auto_discover_on_show = auto_discover_on_show
         self._section_visible = False
         self._registry_disk_signature: tuple[str, int] | None = None
@@ -480,6 +516,47 @@ class GamesRegistryPanel(QWidget):
         more_layout.addWidget(self._auto_discover_checkbox)
         body_layout.addWidget(self._more_host)
 
+        self._queue_toolbar = FlowButtonBar(spacing=8, row_spacing=6, align="left")
+        self._queue_toolbar.setObjectName("games_registry_queue_toolbar")
+        self._select_all_renpy_btn = QPushButton("全选 Ren'Py")
+        self._select_all_renpy_btn.setObjectName("secondary_btn")
+        self._select_all_renpy_btn.setToolTip("选中当前列表中所有可入队的 Ren'Py 项目")
+        self._select_all_renpy_btn.clicked.connect(self._select_all_renpy_rows)
+        self._queue_toolbar.add_widget(self._select_all_renpy_btn, min_width=96)
+
+        self._unfinished_only_btn = QPushButton("仅未完成")
+        self._unfinished_only_btn.setObjectName("secondary_btn")
+        self._unfinished_only_btn.setCheckable(True)
+        self._unfinished_only_btn.setToolTip("快速筛选翻译状态未完成的项目")
+        self._unfinished_only_btn.toggled.connect(self._on_unfinished_only_toggled)
+        self._queue_toolbar.add_widget(self._unfinished_only_btn, min_width=76)
+
+        self._clear_selection_btn = QPushButton("清空选择")
+        self._clear_selection_btn.setObjectName("secondary_btn")
+        self._clear_selection_btn.clicked.connect(self._clear_table_selection)
+        self._queue_toolbar.add_widget(self._clear_selection_btn, min_width=76)
+
+        self._enqueue_btn = QPushButton("加入后台队列…")
+        self._enqueue_btn.setObjectName("secondary_btn")
+        self._enqueue_btn.setEnabled(False)
+        self._enqueue_btn.setToolTip("为所选 Ren'Py 项目创建后台队列任务（不自动写回游戏脚本）")
+        self._enqueue_btn.clicked.connect(self._open_queue_create_dialog)
+        self._queue_toolbar.add_widget(self._enqueue_btn, min_width=108)
+
+        self._open_task_center_btn = QPushButton("任务中心")
+        self._open_task_center_btn.setObjectName("secondary_btn")
+        self._open_task_center_btn.setToolTip("打开后台队列任务中心")
+        self._open_task_center_btn.clicked.connect(self._open_task_center)
+        self._open_task_center_btn.setVisible(self._on_open_task_center is not None)
+        self._queue_toolbar.add_widget(self._open_task_center_btn, min_width=76)
+
+        self._selection_summary_label = QLabel("未选择项目")
+        self._selection_summary_label.setObjectName("config_hint_label")
+        self._queue_toolbar.add_widget(self._selection_summary_label, min_width=None)
+        self._queue_toolbar.finish_setup()
+        self._toolbars = (self._toolbar, self._secondary_toolbar, self._queue_toolbar)
+        body_layout.addWidget(self._queue_toolbar)
+
         filter_row = QHBoxLayout()
         self._search_edit = QLineEdit()
         self._search_edit.setPlaceholderText("搜索项目、来源、路径、备注、状态…")
@@ -537,7 +614,7 @@ class GamesRegistryPanel(QWidget):
         self._table.setHorizontalHeaderLabels(column_headers())
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._table.setAlternatingRowColors(True)
         self._table.setWordWrap(False)
         # Long cells elide; full text stays on item tooltips (EUI truncation default).
@@ -1181,6 +1258,15 @@ class GamesRegistryPanel(QWidget):
     def _apply_filters(self) -> None:
         engine_filter = str(self._engine_filter_combo.currentData() or "all")
         translation_filter = str(self._translation_filter_combo.currentData() or "全部")
+        unfinished_btn = getattr(self, "_unfinished_only_btn", None)
+        if unfinished_btn is not None and not self._syncing_unfinished_filter:
+            self._syncing_unfinished_filter = True
+            try:
+                unfinished_btn.setChecked(
+                    translation_filter == REGISTRY_TRANSLATION_FILTER_UNFINISHED
+                )
+            finally:
+                self._syncing_unfinished_filter = False
         self._filtered_rows = filter_and_sort_registry_rows(
             self._all_rows,
             search_text=self._search_edit.text(),
@@ -1189,6 +1275,86 @@ class GamesRegistryPanel(QWidget):
             sort_key=self._selected_sort_key(),
         )
         self._render_table_rows()
+
+    def _on_unfinished_only_toggled(self, checked: bool) -> None:
+        if self._syncing_unfinished_filter:
+            return
+        self._syncing_unfinished_filter = True
+        try:
+            target = REGISTRY_TRANSLATION_FILTER_UNFINISHED if checked else "全部"
+            idx = self._translation_filter_combo.findData(target)
+            if idx >= 0:
+                self._translation_filter_combo.setCurrentIndex(idx)
+        finally:
+            self._syncing_unfinished_filter = False
+        self._apply_filters()
+
+    def selected_rows(self) -> list[RegistryRow]:
+        """Return all selected registry rows in table row order."""
+        selection_model = self._table.selectionModel()
+        if selection_model is None:
+            return []
+        indexes = sorted(
+            {idx.row() for idx in selection_model.selectedRows()}
+        )
+        return [
+            self._filtered_rows[r]
+            for r in indexes
+            if 0 <= r < len(self._filtered_rows)
+        ]
+
+    def _select_all_renpy_rows(self) -> None:
+        """Select every currently visible row eligible for the Ren'Py queue."""
+        selection_model = self._table.selectionModel()
+        if selection_model is None:
+            return
+        self._table.clearSelection()
+        from PySide6.QtCore import QItemSelection, QItemSelectionModel
+
+        model = self._table.model()
+        col_count = max(self._table.columnCount(), 1)
+        selection = QItemSelection()
+        for row_idx, row in enumerate(self._filtered_rows):
+            if is_row_queue_eligible_renpy(row):
+                selection.select(
+                    model.index(row_idx, 0),
+                    model.index(row_idx, col_count - 1),
+                )
+        selection_model.select(
+            selection,
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        self._on_selection_changed()
+
+    def _clear_table_selection(self) -> None:
+        self._table.clearSelection()
+        self._on_selection_changed()
+
+    def _open_task_center(self, job_id: str = "") -> None:
+        if self._on_open_task_center is not None:
+            self._on_open_task_center(str(job_id or ""))
+
+    def _open_queue_create_dialog(self) -> None:
+        eligible = [r for r in self.selected_rows() if is_row_queue_eligible_renpy(r)]
+        if not eligible:
+            message_box_information(
+                self,
+                "加入后台队列",
+                "请先选中至少一个可入队的 Ren'Py 项目。",
+            )
+            return
+        from gui_qt.dialogs.queue_create_dialog import QueueCreateDialog
+
+        dialog = QueueCreateDialog(
+            eligible,
+            workspace_root=self._workspace_root,
+            queue_db_path=self._queue_db_path,
+            parent=self,
+        )
+        if dialog.exec() and dialog.created_job_id:
+            if self._on_open_task_center is not None:
+                self._on_open_task_center(dialog.created_job_id)
 
     def _render_table_rows(self) -> None:
         rows = self._filtered_rows
@@ -1285,13 +1451,10 @@ class GamesRegistryPanel(QWidget):
         self._set_status_text(status_message, tooltip=tooltip)
 
     def _selected_row(self) -> RegistryRow | None:
-        selected = self._table.selectionModel().selectedRows()
-        if not selected:
+        rows = self.selected_rows()
+        if len(rows) != 1:
             return None
-        row_index = selected[0].row()
-        if row_index < 0 or row_index >= len(self._filtered_rows):
-            return None
-        return self._filtered_rows[row_index]
+        return rows[0]
 
     def _is_refresh_running(self) -> bool:
         return self._refresh_worker is not None and self._refresh_worker.isRunning()
@@ -1467,8 +1630,24 @@ class GamesRegistryPanel(QWidget):
         splitter.setSizes([table, detail])
 
     def _on_selection_changed(self) -> None:
-        row = self._selected_row()
+        rows = self.selected_rows()
+        eligible = [r for r in rows if is_row_queue_eligible_renpy(r)]
+        row = rows[0] if len(rows) == 1 else None
         can_use_row = row is not None and bool(row.project_id)
+        if hasattr(self, "_selection_summary_label"):
+            if not rows:
+                self._selection_summary_label.setText("未选择项目")
+            elif len(rows) == 1:
+                tag = "可入队 Ren'Py" if eligible else "不可入队"
+                self._selection_summary_label.setText(f"已选 1 项（{tag}）")
+            else:
+                self._selection_summary_label.setText(
+                    f"已选 {len(rows)} 项（Ren'Py 可入队 {len(eligible)} 项）"
+                )
+        if hasattr(self, "_enqueue_btn"):
+            self._enqueue_btn.setEnabled(bool(eligible))
+        if hasattr(self, "_clear_selection_btn"):
+            self._clear_selection_btn.setEnabled(bool(rows))
         self._set_detail_visible(row is not None)
         self._populate_edit_panel(row)
         refresh_busy = bool(self._refresh_ui_busy) or self._is_registry_task_running()

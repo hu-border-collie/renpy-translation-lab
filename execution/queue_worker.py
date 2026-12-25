@@ -334,6 +334,8 @@ class SubprocessStageRunner:
             args = [*prep_args, *base_opts]
         elif stage_name == "translate":
             command = "queue-translate"
+            options = claim.get("options") if isinstance(claim.get("options"), Mapping) else {}
+            model_override = str(options.get("model_override") or "").strip()
             client_token = str(
                 claim.get("client_token")
                 or f"queue:{claim.get('job_id', '')}:{claim.get('item_id', '')}"
@@ -342,6 +344,8 @@ class SubprocessStageRunner:
                 claim.get("active_run_id") or claim.get("bound_run_id") or ""
             ).strip()
             tx_args = ["--client-token", client_token]
+            if model_override:
+                tx_args.extend(["--profile", model_override])
             if attempt_dir is not None:
                 tx_args.extend(["--run-id-file", str(attempt_dir / "run_id.json")])
             if existing_run_id:
@@ -973,12 +977,24 @@ class QueueService:
 
     def status(self, job_id: str | None = None, *, limit: int = 20) -> dict[str, Any]:
         """Return one job snapshot, or the list of recent jobs when *job_id* is omitted."""
+        from execution.queue_view_model import allowed_job_actions, summarize_job_overview
+
         if job_id:
-            return self.store.get_job_snapshot(job_id)
+            snapshot = self.store.get_job_snapshot(job_id)
+            overview = summarize_job_overview(snapshot)
+            snapshot["allowed_actions"] = overview["allowed_actions"]
+            snapshot["overview"] = overview
+            snapshot["has_writeback_action"] = False
+            return snapshot
+        jobs = self.store.list_jobs(limit=limit)
+        for job in jobs:
+            job["allowed_actions"] = allowed_job_actions(job)
+            job["has_writeback_action"] = False
         return {
             "queue_db": str(self.db_path),
             "worker_lease": self.store.get_worker_lease(),
-            "jobs": self.store.list_jobs(limit=limit),
+            "jobs": jobs,
+            "has_writeback_action": False,
         }
 
     def pause_job(self, job_id: str, *, reason: str = "") -> dict[str, Any]:

@@ -39,6 +39,7 @@ REGISTRY_SORT_NAME_DESC = "name_desc"
 REGISTRY_SORT_PATH_ASC = "path_asc"
 REGISTRY_SORT_TRANSLATION = "translation"
 REGISTRY_SORT_LAST_REFRESH = "last_refresh"
+REGISTRY_TRANSLATION_FILTER_UNFINISHED = "仅未完成"
 
 REGISTRY_SORT_OPTIONS: tuple[tuple[str, str], ...] = (
     (REGISTRY_SORT_NAME_ASC, "名称 A→Z"),
@@ -322,6 +323,20 @@ def _row_search_blob(row: RegistryRow) -> str:
     ).lower()
 
 
+def is_row_unfinished(row: RegistryRow) -> bool:
+    """Return True when a registry row's translation status is not marked completed."""
+    status = str(row.translation_status or "").strip()
+    return not status.startswith("已完成")
+
+
+def is_row_queue_eligible_renpy(row: RegistryRow) -> bool:
+    """Return True when a registry row is eligible for the Ren'Py background queue."""
+    engine = str(row.engine or "renpy").strip().lower()
+    return bool(row.in_renpy_pipeline) and engine == "renpy" and bool(
+        row.project_id or row.work_dir
+    )
+
+
 def filter_and_sort_registry_rows(
     rows: list[RegistryRow],
     *,
@@ -340,7 +355,9 @@ def filter_and_sort_registry_rows(
         filtered = [row for row in filtered if row.engine.lower() == engine_value]
 
     translation_value = translation_filter.strip()
-    if translation_value and translation_value != "全部":
+    if translation_value == REGISTRY_TRANSLATION_FILTER_UNFINISHED:
+        filtered = [row for row in filtered if is_row_unfinished(row)]
+    elif translation_value and translation_value != "全部":
         filtered = [
             row for row in filtered if row.translation_status == translation_value
         ]
@@ -363,7 +380,11 @@ def registry_engine_filter_options() -> list[tuple[str, str]]:
 
 
 def registry_translation_filter_options() -> list[str]:
-    return ["全部", *sorted(TRANSLATION_STATUSES)]
+    return [
+        "全部",
+        REGISTRY_TRANSLATION_FILTER_UNFINISHED,
+        *sorted(TRANSLATION_STATUSES),
+    ]
 
 
 def compact_registry_summary(

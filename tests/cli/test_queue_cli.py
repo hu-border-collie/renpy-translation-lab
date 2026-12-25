@@ -255,6 +255,94 @@ class QueueCliTests(unittest.TestCase):
                 self.assertNotEqual(bad_code, 0)
                 self.assertEqual(bad_env["error"]["code"], "QUEUE_INVALID_ARGUMENT")
 
+    def test_queue_create_model_budget_status_overview_and_profile_forwarding(self):
+        from execution.queue_worker import SubprocessStageRunner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "queue.sqlite3"
+            proj = _seed_renpy_project(root / "Game_Opts", text="Hello Opts.")
+            cfg_path = root / "translator_config.json"
+            cfg_path.write_text(json.dumps({"engine": "renpy", "game_root": str(root / "other")}), encoding="utf-8")
+            keys_path = root / "api_keys.json"
+            keys_path.write_text(json.dumps({"api_keys": []}), encoding="utf-8")
+
+            with (
+                mock.patch.object(runtime, "TRANSLATOR_CONFIG", str(cfg_path)),
+                mock.patch.object(runtime, "CONFIG_FILE", str(keys_path)),
+            ):
+                for bad_budget in ("0", "-1.5"):
+                    code, env = self._run_json(
+                        [
+                            "queue-create",
+                            "--mode",
+                            "prepare_and_translate",
+                            "--project-root",
+                            str(proj),
+                            "--max-cost",
+                            bad_budget,
+                            "--queue-db",
+                            str(db_path),
+                            "--output",
+                            "json",
+                        ]
+                    )
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(env["error"]["code"], "QUEUE_INVALID_ARGUMENT")
+
+                code, created = self._run_json(
+                    [
+                        "queue-create",
+                        "--mode",
+                        "prepare_and_translate",
+                        "--project-root",
+                        str(proj),
+                        "--model",
+                        "gemini-fast",
+                        "--max-cost",
+                        "4.25",
+                        "--queue-db",
+                        str(db_path),
+                        "--output",
+                        "json",
+                    ]
+                )
+                self.assertEqual(code, 0, created)
+                opts = created["result"]["options"]
+                self.assertEqual(opts["model_override"], "gemini-fast")
+                self.assertAlmostEqual(opts["budget_usd"], 4.25)
+
+                job_id = created["result"]["job_id"]
+                item = created["result"]["items"][0]
+                code, status_env = self._run_json(
+                    ["queue-status", job_id, "--queue-db", str(db_path), "--output", "json"]
+                )
+                self.assertEqual(code, 0, status_env)
+                res = status_env["result"]
+                self.assertFalse(res["has_writeback_action"])
+                self.assertIn("allowed_actions", res)
+                self.assertTrue(res["allowed_actions"]["start"])
+                self.assertIn("overview", res)
+                self.assertFalse(res["overview"]["has_writeback_action"])
+                self.assertEqual(res["overview"]["model_override"], "gemini-fast")
+                self.assertIsNone(res["overview"]["totals"]["actual_cost_usd"])
+                self.assertEqual(res["overview"]["totals"]["actual_cost_display"], "未知")
+
+                runner = SubprocessStageRunner(db_path)
+                cmd, args = runner._build_command(
+                    {
+                        "job_id": job_id,
+                        "item_id": item["item_id"],
+                        "stage_name": "translate",
+                        "run_config_path": item["run_config_path"],
+                        "options": opts,
+                    },
+                    root / "result.json",
+                )
+                self.assertEqual(cmd, "queue-translate")
+                self.assertIn("--profile", args)
+                self.assertEqual(args[args.index("--profile") + 1], "gemini-fast")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -337,6 +337,7 @@ def _execute_translate_in_scope(
     client_token: str,
     existing_run_id: str,
     run_id_file: str,
+    profile: str = "",
     preflight_fn: Callable[[], Mapping[str, Any]] | None,
     status_fn: Callable[[str], Mapping[str, Any]] | None,
     start_fn: Callable[[str, str], Mapping[str, Any]] | None,
@@ -497,7 +498,7 @@ def _execute_translate_in_scope(
                 import gemini_translate_batch as batch
 
                 preflight = dict(
-                    batch.run_translate_preflight(SimpleNamespace(strategy="sync", profile="")) or {}
+                    batch.run_translate_preflight(SimpleNamespace(strategy="sync", profile=str(profile or ""))) or {}
                 )
         except Exception as exc:
             return {
@@ -579,7 +580,7 @@ def _execute_translate_in_scope(
                             command="sync-start",
                             client_token=token,
                             run_id_file=run_id_file,
-                            profile="",
+                            profile=str(profile or ""),
                             retry_unknown_embedding="",
                         )
                     )
@@ -647,6 +648,7 @@ def run_project_translate(
     client_token: str = "",
     existing_run_id: str = "",
     run_id_file: str = "",
+    profile: str = "",
     preflight_fn: Callable[[], Mapping[str, Any]] | None = None,
     status_fn: Callable[[str], Mapping[str, Any]] | None = None,
     start_fn: Callable[[str, str], Mapping[str, Any]] | None = None,
@@ -661,6 +663,7 @@ def run_project_translate(
             client_token=client_token,
             existing_run_id=existing_run_id,
             run_id_file=run_id_file,
+            profile=profile,
             preflight_fn=preflight_fn,
             status_fn=status_fn,
             start_fn=start_fn,
@@ -678,6 +681,7 @@ def run_project_translate(
             client_token=client_token,
             existing_run_id=existing_run_id,
             run_id_file=run_id_file,
+            profile=profile,
             preflight_fn=preflight_fn,
             status_fn=status_fn,
             start_fn=start_fn,

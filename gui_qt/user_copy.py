@@ -2889,3 +2889,37 @@ QUEUE_MANAGEMENT_COPY = {
     "skip": "后台队列·跳过项目",
     "retry": "后台队列·重试未完成阶段",
 }
+
+QUEUE_CREATE_COPY = {
+    "title": "创建后台队列任务",
+    "no_writeback_banner": (
+        "后台队列不会自动写回游戏脚本，也不会提供 apply / work-apply 入口。"
+    ),
+    "mode_label": "执行模式",
+    "model_label": "模型 / Profile（可选）",
+    "budget_label": "预算上限（USD，可选）",
+    "budget_placeholder": "留空表示不限制，例如 5.0",
+    "start_immediately": "创建后立即启动后台 Worker",
+    "submit": "创建任务",
+    "invalid_budget": "预算上限必须是大于 0 的有限数值（或留空）。",
+    "missing_bound_run_id": "仅检查模式要求每个项目填写明确的 durable Sync run_id（不能留空，也不能为 latest）。",
+    "no_projects": "没有可加入队列的 Ren'Py 项目。",
+}
+
+QUEUE_TASK_CENTER_COPY = {
+    "title": "任务中心",
+    "no_writeback_banner": (
+        "后台队列仅执行预处理、隔离翻译与离线检查，不包含任何写回（apply / work-apply）入口。"
+        "切换当前游戏不会影响后台队列运行。"
+    ),
+    "empty_state": "暂无后台队列任务。可在「设置 → 项目列表」选择 Ren'Py 项目后点击「加入后台队列…」。",
+    "refresh": "刷新",
+    "new_from_projects": "去项目列表新建…",
+    "summary_group": "任务汇总",
+    "items_group": "队列项目",
+    "stages_group": "阶段明细",
+    "logs_group": "最近日志",
+    "actual_cost_label": "已发生费用",
+    "estimated_cost_label": "预估费用",
+    "budget_label": "预算上限",
+}
