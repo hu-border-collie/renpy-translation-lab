@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import pickle
 import tempfile
@@ -102,7 +103,29 @@ def _write_cfg(path: Path, payload: dict) -> Path:
     return path
 
 
+def _write_keys(path: Path, keys: list[str] | None = None) -> Path:
+    path.write_text(json.dumps({"api_keys": list(keys or [])}), encoding="utf-8")
+    return path
+
+
 class QueuePrepareTests(unittest.TestCase):
+    def _resolve_rc(
+        self,
+        root: Path,
+        proj: Path,
+        cfg_path: Path,
+        *,
+        keys: list[str] | None = None,
+    ) -> prc.ProjectRunConfig:
+        keys_name = "api_keys_with_key.json" if keys else "api_keys.json"
+        keys_path = _write_keys(root / keys_name, keys)
+        return prc.resolve_project_run_config(
+            project_root=proj,
+            isolation_root=root / "iso",
+            base_config_path=cfg_path,
+            api_keys_file=keys_path,
+        )
+
     def _make_base_cfg(self, root: Path, *, sdk_dir: Path | None = None, extra_prepare: dict | None = None, extra: dict | None = None) -> Path:
         prepare = {
             "enabled": True,
@@ -134,11 +157,7 @@ class QueuePrepareTests(unittest.TestCase):
             orig_cfg_bytes = cfg_path.read_bytes()
             orig_hashes = hash_directory_files(proj / "original" / "game")
 
-            rc = prc.resolve_project_run_config(
-                project_root=proj,
-                isolation_root=root / "iso",
-                base_config_path=cfg_path,
-            )
+            rc = self._resolve_rc(root, proj, cfg_path, keys=[])
             res = run_project_prepare(rc, options=PrepareOptions(local_only=True))
 
             self.assertEqual(res["readiness"], ReadinessStatus.READY.value, res)
@@ -155,11 +174,7 @@ class QueuePrepareTests(unittest.TestCase):
             # Only create work/game/tl empty? Construct run_config pointing to missing original & work.
             proj = _seed_original_only(root / "Game_Ghost")
             cfg_path = self._make_base_cfg(root)
-            rc = prc.resolve_project_run_config(
-                project_root=proj,
-                isolation_root=root / "iso",
-                base_config_path=cfg_path,
-            )
+            rc = self._resolve_rc(root, proj, cfg_path, keys=[])
             # Remove original after resolving to simulate missing original/work during prepare.
             import shutil
 
@@ -176,11 +191,7 @@ class QueuePrepareTests(unittest.TestCase):
                 tl_content='translate schinese start_0001:\n    # "Hello world."\n    ""\n',
             )
             cfg_path = self._make_base_cfg(root, sdk_dir=None)
-            rc = prc.resolve_project_run_config(
-                project_root=proj,
-                isolation_root=root / "iso",
-                base_config_path=cfg_path,
-            )
+            rc = self._resolve_rc(root, proj, cfg_path, keys=[])
             res = run_project_prepare(rc, options=PrepareOptions(local_only=True))
             self.assertEqual(res["readiness"], ReadinessStatus.READY.value, res)
             tpl_step = next(s for s in res["steps"] if s["name"] == "generate_template")
@@ -191,11 +202,7 @@ class QueuePrepareTests(unittest.TestCase):
             root = Path(tmp)
             proj = _seed_original_only(root / "Game_NoSDK")
             cfg_path = self._make_base_cfg(root, sdk_dir=None)
-            rc = prc.resolve_project_run_config(
-                project_root=proj,
-                isolation_root=root / "iso",
-                base_config_path=cfg_path,
-            )
+            rc = self._resolve_rc(root, proj, cfg_path, keys=[])
             res = run_project_prepare(rc, options=PrepareOptions(local_only=True))
             self.assertEqual(res["readiness"], ReadinessStatus.BLOCKED.value)
             self.assertEqual(res["error_code"], PREPARE_SDK_MISSING)
@@ -219,11 +226,7 @@ class QueuePrepareTests(unittest.TestCase):
             proj_iso = _seed_work_with_tl(root / "Game_ManualIso", tl_content=manual_tl)
             sdk_iso = _write_fake_renpy_sdk(root / "sdk_iso", tl_script_body=sdk_overwrite_tl)
             cfg_iso = self._make_base_cfg(root, sdk_dir=sdk_iso)
-            rc_iso = prc.resolve_project_run_config(
-                project_root=proj_iso,
-                isolation_root=root / "iso",
-                base_config_path=cfg_iso,
-            )
+            rc_iso = self._resolve_rc(root, proj_iso, cfg_iso, keys=[])
             tl_file = proj_iso / "work" / "game" / "tl" / "schinese" / "script.rpy"
             before_bytes = tl_file.read_bytes()
 
@@ -241,11 +244,7 @@ class QueuePrepareTests(unittest.TestCase):
             marker = root / "sdk_should_not_run.marker"
             sdk_blk = _write_fake_renpy_sdk(root / "sdk_blk", tl_script_body=sdk_overwrite_tl, marker_file=marker)
             cfg_blk = self._make_base_cfg(root, sdk_dir=sdk_blk)
-            rc_blk = prc.resolve_project_run_config(
-                project_root=proj_blk,
-                isolation_root=root / "iso",
-                base_config_path=cfg_blk,
-            )
+            rc_blk = self._resolve_rc(root, proj_blk, cfg_blk, keys=[])
             tl_blk_file = proj_blk / "work" / "game" / "tl" / "schinese" / "script.rpy"
             before_blk = tl_blk_file.read_bytes()
 
@@ -272,11 +271,7 @@ class QueuePrepareTests(unittest.TestCase):
                 sdk_dir=None,
                 extra_prepare={"refresh_existing_template": False},
             )
-            rc = prc.resolve_project_run_config(
-                project_root=proj,
-                isolation_root=root / "iso",
-                base_config_path=cfg_path,
-            )
+            rc = self._resolve_rc(root, proj, cfg_path, keys=[])
             rc_path = prc.write_project_run_config(rc, root / "rc_done.json")
 
             res = run_project_prepare(rc, options=PrepareOptions(local_only=True))
@@ -333,11 +328,7 @@ class QueuePrepareTests(unittest.TestCase):
                     tl_content='translate schinese start_0001:\n    # "Hello."\n    ""\n',
                 )
                 cfg_path = self._make_base_cfg(root, extra_prepare=extra_prep)
-                rc = prc.resolve_project_run_config(
-                    project_root=proj,
-                    isolation_root=root / "iso",
-                    base_config_path=cfg_path,
-                )
+                rc = self._resolve_rc(root, proj, cfg_path, keys=[])
                 with mock.patch("subprocess.run") as mock_run:
                     res = run_project_prepare(rc, options=PrepareOptions(local_only=True))
                 mock_run.assert_not_called()
@@ -358,11 +349,7 @@ class QueuePrepareTests(unittest.TestCase):
                 tl_script_body='translate schinese start_0001:\n    # "From archive."\n    ""\n',
             )
             cfg_path = self._make_base_cfg(root, sdk_dir=sdk)
-            rc = prc.resolve_project_run_config(
-                project_root=proj,
-                isolation_root=root / "iso",
-                base_config_path=cfg_path,
-            )
+            rc = self._resolve_rc(root, proj, cfg_path, keys=[])
             res = run_project_prepare(rc, options=PrepareOptions(local_only=True))
             self.assertEqual(res["readiness"], ReadinessStatus.READY.value, res)
             self.assertTrue((proj / "work" / "game" / "script.rpy").is_file())
@@ -395,11 +382,7 @@ class QueuePrepareTests(unittest.TestCase):
                     },
                 },
             )
-            rc = prc.resolve_project_run_config(
-                project_root=proj,
-                isolation_root=root / "iso",
-                base_config_path=cfg_path,
-            )
+            rc = self._resolve_rc(root, proj, cfg_path, keys=["synthetic-test-key"])
             calls: list[str] = []
 
             def _make_runner(name: str, artifact_dir: str):
@@ -417,31 +400,43 @@ class QueuePrepareTests(unittest.TestCase):
                 "rag": _make_runner("rag", rc.isolation_paths["rag_store_dir"]),
             }
 
-            # Run 1: local_only=True -> ONLY offline structure runs; ZERO billable calls.
-            res_local = run_project_prepare(rc, options=PrepareOptions(local_only=True), context_runners=runners)
-            self.assertEqual(res_local["readiness"], ReadinessStatus.READY.value, res_local)
-            self.assertEqual(calls, ["project_analysis_structure"])
-            self.assertTrue(res_local["billing_summary"]["zero_billable_calls"])
-            for step_name in ("glossary_keywords", "project_analysis_generate", "source_index", "rag"):
-                step = next(s for s in res_local["steps"] if s["name"] == step_name)
-                self.assertEqual(step["status"], "skipped_local_only")
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in {"GEMINI_API_KEY", "GOOGLE_API_KEY", "SA_GEMINI_API_KEY"}
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                # Run 1: local_only=True -> ONLY offline structure runs; ZERO billable calls.
+                res_local = run_project_prepare(rc, options=PrepareOptions(local_only=True), context_runners=runners)
+                self.assertEqual(res_local["readiness"], ReadinessStatus.READY.value, res_local)
+                self.assertEqual(calls, ["project_analysis_structure"])
+                self.assertTrue(res_local["billing_summary"]["zero_billable_calls"])
+                for step_name in ("glossary_keywords", "project_analysis_generate", "source_index", "rag"):
+                    step = next(s for s in res_local["steps"] if s["name"] == step_name)
+                    self.assertEqual(step["status"], "skipped_local_only")
 
-            # Run 2: allow billable context -> executes 4 billable steps once; structure reused!
-            calls.clear()
-            res_bill = run_project_prepare(rc, options=PrepareOptions(local_only=False), context_runners=runners)
-            self.assertEqual(res_bill["readiness"], ReadinessStatus.READY.value, res_bill)
-            self.assertEqual(
-                set(calls),
-                {"glossary_keywords", "project_analysis_generate", "source_index", "rag"},
-            )
+                # Run 2: allow billable context -> executes 4 billable steps once; structure reused!
+                calls.clear()
+                res_bill = run_project_prepare(rc, options=PrepareOptions(local_only=False), context_runners=runners)
+                self.assertEqual(res_bill["readiness"], ReadinessStatus.READY.value, res_bill)
+                self.assertEqual(
+                    set(calls),
+                    {"glossary_keywords", "project_analysis_generate", "source_index", "rag"},
+                )
 
-            # Run 3: repeat run -> matching receipt reuses ALL steps with ZERO billable calls!
-            calls.clear()
-            res_repeat = run_project_prepare(rc, options=PrepareOptions(local_only=False), context_runners=runners)
-            self.assertEqual(res_repeat["readiness"], ReadinessStatus.READY.value, res_repeat)
-            self.assertTrue(res_repeat["artifact_reuse"]["receipt_matched"])
-            self.assertEqual(calls, [])
-            self.assertTrue(res_repeat["billing_summary"]["zero_billable_calls"])
+                # Run 3: repeat run -> matching receipt reuses ALL steps with ZERO billable calls!
+                calls.clear()
+                res_repeat = run_project_prepare(rc, options=PrepareOptions(local_only=False), context_runners=runners)
+                self.assertEqual(res_repeat["readiness"], ReadinessStatus.READY.value, res_repeat)
+                self.assertTrue(res_repeat["artifact_reuse"]["receipt_matched"])
+                self.assertEqual(calls, [])
+                self.assertTrue(res_repeat["billing_summary"]["zero_billable_calls"])
+
+                # Verify local_only=False with empty api_keys.json and no Gemini env vars blocks readiness.
+                rc_nokey = self._resolve_rc(root, proj, cfg_path, keys=[])
+                res_nokey = run_project_prepare(rc_nokey, options=PrepareOptions(local_only=False), context_runners=runners)
+                self.assertEqual(res_nokey["readiness"], ReadinessStatus.BLOCKED.value)
+                self.assertEqual(res_nokey["error_code"], "CREDENTIAL_UNAVAILABLE")
 
     def test_mixed_multi_project_queue_continues_past_blocked_item(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -461,11 +456,7 @@ class QueuePrepareTests(unittest.TestCase):
             store = QueueStore(db_path)
             items = []
             for pid, proj in (("ready", p_ready), ("done", p_done), ("blocked", p_blocked)):
-                rc = prc.resolve_project_run_config(
-                    project_root=proj,
-                    isolation_root=root / "iso",
-                    base_config_path=cfg_path,
-                )
+                rc = self._resolve_rc(root, proj, cfg_path, keys=[])
                 rc_path = prc.write_project_run_config(rc, root / f"rc_{pid}.json")
                 items.append(
                     {
