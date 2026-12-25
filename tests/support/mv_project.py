@@ -75,3 +75,38 @@ def review_mv_project(config, config_file):
                   reviewer={'type': 'agent', 'id': 'original-fixture-test-review', 'tool': 'unittest'})
     Path(default_coverage_review_path(config['game_root'])).write_text(json.dumps(review), encoding='utf-8')
     return snapshot
+
+
+def duplicate_hotspots(config, config_file, positions):
+    """Two original click regions with two pages, empty message and choice mirrors."""
+    import copy
+    relative = 'data/Map001.json'
+    config['rpgmaker_mv']['reuse_duplicate_events'] = True
+    config_file.write_text(json.dumps(config), encoding='utf-8')
+    for root in (config['rpgmaker_mv']['source_root'], config['game_root']):
+        path = Path(root) / relative
+        data = json.loads(path.read_text(encoding='utf-8'))
+        first = data['events'][1]
+        first.update(name='EV001', note='')
+        first['pages'][0]['list'][1]['parameters'][0] = r'\c[2]Hello.\C[0]'
+        first['pages'][0]['list'][2]['parameters'][0] = 'Second line.'
+        first['pages'][1]['list'][2] = dict(code=108, indent=0, parameters=['annotation'])
+        for page in first['pages']:
+            page['trigger'] = 0
+            page['list'].insert(0, dict(code=108, indent=0, parameters=['click_activate!']))
+        data['events'].append(dict(copy.deepcopy(first), id=2, name='EV002', x=4))
+        path.write_text(json.dumps(data), encoding='utf-8')
+    for row in list(positions):
+        if row['file'] != relative:
+            continue
+        if row['path'][3] == 0 and row['path'][5] in (1, 2):
+            row['source'], row['translation'] = [
+                (r'\c[2]Hello.\C[0]', r'\c[2]你好。\C[0]'), ('Second line.', '下一行。')
+            ][row['path'][5] - 1]
+        for address in [row['path'], *row['mirrors']]:
+            address[5] += 1
+        other = copy.deepcopy(row)
+        for address in [other['path'], *other['mirrors']]:
+            address[1] = 2
+        positions.append(other)
+    review_mv_project(config, config_file)

@@ -3736,6 +3736,8 @@ def collect_coverage_status(*, unresolved_limit=20, snapshot=None):
     limit = max(0, int(unresolved_limit or 0))
     report = adapter_snapshot.report
     return {
+        **({'mv_event_reuse': adapter_snapshot.reuse_summary}
+           if getattr(adapter_snapshot, 'reuse_summary', None) else {}),
         'status': gate.status,
         'confirmed': gate.confirmed,
         'engine': report.engine,
@@ -3759,10 +3761,17 @@ def export_live_coverage_package(output_dir, *, snapshot=None):
     protected_input = (snapshot.settings.confirmed_wiki_literals_file
                        if snapshot.project.engine == 'sugarcube' else None)
     return export_coverage_package(output_dir, snapshot.project, snapshot.inventory,
-                                   snapshot.report, review_policy='agent_or_human', protected_input=protected_input)
+                                   snapshot.report, review_policy='agent_or_human', protected_input=protected_input,
+                                   mv_event_reuse=getattr(snapshot, 'reuse_summary', None))
+
+
+def _print_mv_reuse(payload):
+    if payload.get('mv_event_reuse'):
+        print('MV event reuse: ' + json.dumps(payload['mv_event_reuse'], sort_keys=True))
 
 
 def print_coverage_status(payload):
+    _print_mv_reuse(payload)
     print(f"Coverage status: {payload.get('coverage_status') or 'unknown'}")
     print(f"- engine: {payload.get('engine')} / {payload.get('adapter_version')}")
     print(f"- candidates: {int(payload.get('candidate_count') or 0)}")
@@ -4865,7 +4874,8 @@ def create_batch_package(display_name_override='', skip_prepare=False):
                 coverage_snapshot.project,
                 coverage_snapshot.inventory,
                 coverage_snapshot.report,
-                review_policy=getattr(coverage_snapshot, 'review_policy', None),
+                review_policy=getattr(coverage_snapshot, 'review_policy', 'agent_or_human'),
+                mv_event_reuse=getattr(coverage_snapshot, 'reuse_summary', None),
             )
         except (OSError, ValueError) as exc:
             # Coverage is read-only P1 evidence; do not abort package creation.
@@ -12935,6 +12945,16 @@ def collect_result_actions(manifest, validate_sources=False):
         summary['failure_items'] = len(failure_entries)
     else:
         summarize_pending_replacements(replacements_by_file, translated_lines_by_file, summary)
+    if validate_sources and _is_mv_sync_manifest(manifest) and manifest['_mv_snapshot'].reuse:
+        groups = manifest['_mv_snapshot'].reuse.members
+        expected = {item['id'] for chunk in chunk_map.values() for item in chunk['items']}
+        valid = {action[6] for lines in replacements_by_file.values()
+                 for actions in lines.values() for action in actions}
+        total = sum(1 + len(groups.get(item, ())) for item in expected)
+        covered = sum(1 + len(groups.get(item, ())) for item in valid)
+        summary['mv_event_reuse'] = dict(dispatch_items=len(expected), valid_items=len(valid),
+            expected_positions=total, valid_positions=covered, missing_positions=total - covered,
+            reused_positions=covered - len(valid))
     return replacements_by_file, translated_lines_by_file, failure_entries, summary
 
 
@@ -14271,6 +14291,7 @@ def check_translation_results(manifest):
     check_report_path = write_check_failure_report(manifest, failure_entries)
     manifest['last_check_at'] = datetime.now().isoformat(timespec='seconds')
     manifest['last_check_summary'] = summary
+    _print_mv_reuse(summary)
     manifest['last_check_report_path'] = check_report_path
     manifest['last_quality_findings_path'] = quality_report_path
     # Keep the persisted policy snapshot in sync with the policy that produced
@@ -21869,6 +21890,9 @@ def collect_mv_doctor_report():
         strategy = context_execution(config)
         snapshot = legacy.current_mv_sync_snapshot(require_review=False)
         coverage = summarize_coverage_for_doctor(snapshot, review_path=resolve_coverage_review_path())
+        if snapshot.reuse_summary.get('conflict_groups'):
+            issues.append(_engine_status_issue('engine.mv.reuse_conflict', 'error',
+                '重复点击事件的目标内容不一致，请核对目标或关闭复用。', suggested_action='configure_mv_project'))
         if snapshot.review_error:
             review_status = coverage.get('review_status', 'invalid')
             messages = {
@@ -21928,9 +21952,11 @@ def collect_mv_doctor_report():
         report['mv_preparation'] = context_status(read_project_configuration(legacy.TRANSLATOR_CONFIG),
                                                  legacy.TRANSLATOR_CONFIG, snapshot=snapshot)
         total = len(snapshot.selected_occurrences)
-        pending = snapshot.pending_task_count
+        if snapshot.reuse_summary:
+            report['mv_event_reuse'] = snapshot.reuse_summary
+        pending = sum(map(len, snapshot.physical_tasks_by_file.values()))
         report.update(pending_task_count=pending,
-                      pending_file_count=len(snapshot.pending_tasks_by_file),
+                      pending_file_count=len(snapshot.physical_tasks_by_file),
                       translated_task_count=total - pending, total_task_count=total)
         if not blocked:
             report['workflow_state'] = ((doctor_rec.START_PENDING_BATCH if strategy == 'gemini_batch'
@@ -22003,6 +22029,7 @@ def print_doctor_report(report):
         return
     if mode == 'mv_narrative':
         print('Doctor report:')
+        _print_mv_reuse(report)
         print(f"- Base dir: {report['base_dir']}")
         print(f"- TL dir: {report['tl_dir']} (exists: {report['tl_exists']})")
         print(f"- Mode: {report['mode']}")
@@ -22432,7 +22459,8 @@ def build_arg_parser():
 
     coverage_status_parser = subparsers.add_parser(
         'coverage-status',
-        help='Read-only live coverage classification and coverage/review gate status.',
+        help='Read-only coverage and review gate status, including MV reuse when configured.',
+        description='For MV enable rpgmaker_mv.reuse_duplicate_events to report physical and dispatch counts.',
     )
     coverage_status_parser.add_argument(
         '--export-dir',
@@ -26123,6 +26151,8 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
     if mv_mode and context is not None:
         from execution.mv_preprocessing import context_status
         from engine_adapters.project_config import read_project_configuration
+        if context.adapter_snapshot.reuse_summary:
+            payload['mv_event_reuse'] = context.adapter_snapshot.reuse_summary
         payload['context_preparation'] = context_status(read_project_configuration(legacy.TRANSLATOR_CONFIG),
             legacy.TRANSLATOR_CONFIG, snapshot=context.adapter_snapshot, execution=strategy)
         for name in ('source_index', 'history'):
@@ -26151,6 +26181,7 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
             f"pending_items={payload['counts']['pending_items']} "
             f"chunks={payload['counts']['chunks']}"
         )
+        _print_mv_reuse(payload)
         if sugarcube_mode and context.run_budget:
             budget = context.run_budget
             print(f"  Run budget: {budget['initial_requests']} initial requests, "

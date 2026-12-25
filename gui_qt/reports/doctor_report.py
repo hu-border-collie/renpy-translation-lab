@@ -537,6 +537,7 @@ def doctor_report_to_parsed(report: dict[str, Any]) -> dict[str, object]:
     parsed: dict[str, object] = {
         'mv_setup': report.get('mv_setup') or {},
         'mv_preparation': report.get('mv_preparation') or {},
+        'mv_event_reuse': report.get('mv_event_reuse') or {},
         'engine_status': report.get('engine_status') or {},
         "base_dir": str(report.get("base_dir") or ""),
         "tl_dir": str(report.get("tl_dir") or ""),
@@ -675,7 +676,7 @@ def _summarize_doctor_parsed(
             findings=[], mode=mode,
         )
     if mode == 'mv_narrative':
-        from gui_qt.user_copy import MV_PROJECT_COPY, mv_context_status_label
+        from gui_qt.user_copy import MV_PROJECT_COPY, mv_context_status_label, mv_reuse_label
 
         issues = engine.get('issues') or []
         blocked = exit_code != 0 or engine.get('status') != 'ready'
@@ -692,6 +693,7 @@ def _summarize_doctor_parsed(
             message=(str(issues[0].get('message')) if issues else '请检查 MV 源、目标与支持窗口配置。')
                     if blocked else MV_PROJECT_COPY['scope_empty' if (pending or {}).get('task_count') == 0 else 'scope_ready'],
             facts=[f"引擎：RPG Maker MV；数据 JSON：{counts.get('json_files', '未知')}",
+                   *([mv_reuse_label(parsed['mv_event_reuse'])] if parsed.get('mv_event_reuse') else []),
                    *([MV_PROJECT_COPY['review_required_steps']] if review_only else []),
                    *([MV_PROJECT_COPY['unsupported_count'].format(count=coverage['unsupported_count'])]
                      if coverage.get('unsupported_count') else []),

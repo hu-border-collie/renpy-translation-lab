@@ -282,6 +282,24 @@ class MvDurableSyncTests(unittest.TestCase):
         self.assertNotIn('pending_task_count', report)
         self.assertFalse(report['coverage_evidence_available'])
 
+    def test_duplicate_events_resume_check_and_expand(self):
+        from tests.support.mv_project import duplicate_hotspots
+        duplicate_hotspots(self.config, self.config_file, self.positions)
+        runtime.load_translator_settings()
+        self.context = runtime.prepare_sync_translation_execution_context(require_provider=False)
+        self.service = build_production_sync_run_service(self.runs, self.context)
+        self.assertEqual(len(self.context.items_by_id), 14)
+        store = self.completed()
+        with mock.patch('execution.sync_request.run_sync_request') as provider:
+            self.service.resume(store.run_id)
+        provider.assert_not_called()
+        checked = batch.check_durable_sync_results(store)
+        self.assertEqual(checked['last_check_summary']['mv_event_reuse']['valid_positions'], 22)
+        batch.apply_durable_sync_results(store)
+        events = json.loads((self.target / 'data/Map001.json').read_text(encoding='utf-8'))['events']
+        self.assertEqual(events[1]['pages'], events[2]['pages'])
+        self.assertIn('你好', str(events[2]))
+
     def test_completed_resume_and_derive_reuse_without_another_provider_call(self):
         store = self.completed()
         with mock.patch('execution.sync_request.run_sync_request') as provider:

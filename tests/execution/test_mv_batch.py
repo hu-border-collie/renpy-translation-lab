@@ -151,16 +151,29 @@ class MvBatchTests(unittest.TestCase):
         self.assertEqual(self.target_bytes(), before)
 
     def test_invalid_structure_can_only_be_repaired_by_retry_and_recheck(self):
+        self.check_retry()
+
+    def check_retry(self):
         manifest = self.build()
         rows = self.result_rows(manifest)
-        content = rows[0]['response']['candidates'][0]['content']['parts'][0]
+        members = manifest['translation_plan']['source_identity']['material_identity'].get(
+            'event_reuse', {}).get('members', {})
+        # Select a protected representative explicitly. The first request may
+        # belong to CommonEvents and therefore have no duplicate partners.
+        row_index, item_index = next(
+            (i, j) for i, chunk in enumerate(manifest['chunks']) for j, item in enumerate(chunk['items'])
+            if (not members or item['id'] in members)
+            and chunk['transport_metadata'][structure_protection.KEY]['items'][item['id']]['entries'])
+        content = rows[row_index]['response']['candidates'][0]['content']['parts'][0]
         payload = json.loads(content['text'])
-        payload['translations'][0]['translation'] = '丢失结构标记'
+        payload['translations'][item_index]['translation'] = '丢失结构标记'
         content['text'] = json.dumps(payload, ensure_ascii=False)
         self.results(manifest, rows)
         before = self.target_bytes()
         checked = batch.check_results(manifest['_manifest_path'])
         self.assertGreater(checked['last_check_summary']['failure_items'], 0)
+        if self.config['rpgmaker_mv'].get('reuse_duplicate_events'):
+            self.assertEqual(checked['last_check_summary']['mv_event_reuse']['missing_positions'], 2)
         self.assertEqual(self.target_bytes(), before)
         retry = batch.load_manifest(batch.build_retry_package(manifest['_manifest_path']))
         self.assertEqual(retry['summary']['item_count'], 1)
@@ -271,7 +284,63 @@ class MvBatchTests(unittest.TestCase):
         changed = {path for path in before if path.read_bytes() != before[path]}
         self.assertEqual(changed, {self.target / row['file'] for row in selected})
 
+    def enable_reuse(self):
+        from tests.support.mv_project import duplicate_hotspots
+        duplicate_hotspots(self.config, self.config_file, self.positions)
+        runtime.load_translator_settings()
+        batch.load_batch_settings()
+
+    def test_reuse_conflict_blocks_doctor_and_build(self):
+        self.enable_reuse()
+        path = self.target / 'data/Map001.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['events'][2]['pages'][0]['list'][3]['parameters'][0] = '保留现译'
+        path.write_text(json.dumps(data), encoding='utf-8')
+        review_mv_project(self.config, self.config_file)
+        report = batch.collect_doctor_report()
+        self.assertIsNone(report['mv_event_reuse']['dispatch_items'])
+        self.assertEqual(report['layout_status'], 'failed')
+        with self.assertRaisesRegex(ValueError, 'conflicting'):
+            self.build()
+
+    def test_reuse_split(self):
+        self.enable_reuse()
+        self.check_split()
+        events = json.loads((self.target / 'data/Map001.json').read_text(encoding='utf-8'))['events']
+        self.assertEqual(events[1]['pages'], events[2]['pages'])
+
+    def test_reuse_retry(self):
+        self.enable_reuse()
+        self.check_retry()
+
+    def test_reuse_report_and_expansion(self):
+        self.enable_reuse()
+        report = batch.collect_doctor_report()
+        self.assertEqual(report['pending_task_count'], 22)
+        self.assertEqual(report['translated_task_count'], 0)
+        self.assertEqual(report['mv_event_reuse']['dispatch_items'], 14)
+        with mock.patch('providers.model_capability_probe.default_credential_loader', return_value='test-only'):
+            for strategy in ('gemini_batch', 'sync'):
+                payload = batch.run_translate_preflight(SimpleNamespace(strategy=strategy, profile=''))
+                self.assertEqual(payload['mv_event_reuse'], report['mv_event_reuse'])
+                self.assertEqual(payload['counts']['pending_items'], 14)
+        checked = self.checked()
+        coverage = Path(checked['_package_dir']) / 'coverage/coverage_report.json'
+        self.assertEqual(json.loads(coverage.read_text(encoding='utf-8'))['mv_event_reuse'], report['mv_event_reuse'])
+        stats = checked['last_check_summary']['mv_event_reuse']
+        self.assertEqual((stats['valid_items'], stats['valid_positions']), (14, 22))
+        batch.apply_results(checked['_manifest_path'])
+        for row in self.positions:
+            for address in [row['path'], *row['mirrors']]:
+                value = json.loads((self.target / row['file']).read_text(encoding='utf-8'))
+                for part in address:
+                    value = value[part]
+                self.assertEqual(value, row['translation'])
+
     def test_split_parts_apply_in_order_and_only_accept_committed_sibling_bytes(self):
+        self.check_split()
+
+    def check_split(self):
         batch.BATCH_TARGET_SIZE = 2
         manifest = self.build()
         parts = batch.split_manifest(manifest['_manifest_path'], max_chunks=1)
@@ -416,7 +485,14 @@ class MvBatchTests(unittest.TestCase):
         client.files.upload.assert_called_once()
         client.batches.create.assert_not_called()
 
+    def test_reuse_commit_time_source_drift_rolls_back_all_targets(self):
+        self.enable_reuse()
+        self.check_commit_drift()
+
     def test_commit_time_source_drift_rolls_back_all_targets(self):
+        self.check_commit_drift()
+
+    def check_commit_drift(self):
         manifest = self.checked()
         before = self.target_bytes()
         original_replace = atomic_io.os.replace
@@ -451,7 +527,17 @@ class MvBatchTests(unittest.TestCase):
         self.assertEqual(self.target_bytes(), before)
         self.assertFalse((Path(manifest['_package_dir']) / 'mv_apply_receipt.json').exists())
 
+    def test_reuse_interrupted_transaction(self):
+        self.enable_reuse()
+        self.check_interrupted_transaction()
+        events = json.loads((self.target / 'data/Map001.json').read_text(encoding='utf-8'))['events']
+        self.assertEqual(events[1]['pages'], events[2]['pages'])
+        self.assertIn('你好', str(events[2]))
+
     def test_interrupted_transaction_recovers_before_retrying_apply(self):
+        self.check_interrupted_transaction()
+
+    def check_interrupted_transaction(self):
         manifest = self.checked()
         before = self.target_bytes()
         original_replace = atomic_io.os.replace

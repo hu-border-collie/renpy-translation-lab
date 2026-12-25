@@ -176,6 +176,10 @@ MV_PROJECT_COPY = {
     'source_description': '可信原始内容根目录（含 data / js）；须与项目列表中的目标副本分离且不互相嵌套。',
     'window_label': 'MV 支持窗口文件',
     'window_description': '已审计的核心／插件兼容性摘要文件（兼容版本）；另需导入当前覆盖审阅，原生验收仍单列。',
+    'reuse_checked': '有效代表 {valid_items}/{dispatch_items}，有效位置 {valid_positions}/{expected_positions}，'
+                     '其中复用 {reused_positions}，缺失 {missing_positions}',
+    'reuse_label': 'MV 复用同地图重复点击事件',
+    'reuse_description': '仅派发代表位置。检查时展开到选中成员并逐项校验，存在目标冲突时停止。',
     'occurrence_scope_label': 'MV 精确位置范围文件（可选）',
     'occurrence_scope_description': '独立位置清单文件（兼容版本），绑定原始文件与原文字串摘要；只缩小请求范围，仍审计完整材料。留空沿用文件筛选。',
     'display_fields_label': 'MV 附加显示字段（可选）',
@@ -218,6 +222,16 @@ PROJECT_SETTINGS_COPY = {
         'sugarcube': 'Twine SugarCube 配置',
     },
 }
+
+
+def mv_reuse_label(info):
+    """Show the CLI's physical and representative counts without inferring completion."""
+    if not info:
+        return ''
+    if info.get('conflict_groups'):
+        return f"重复事件存在 {info['conflict_groups']} 组目标冲突，已阻止派发"
+    return ('重复事件复用 · 选中 {selected_positions} 个位置，待译 {pending_positions}，'
+            '派发 {dispatch_items}，复用 {reused_positions}').format_map(info)
 
 
 def mv_context_status_label(status):

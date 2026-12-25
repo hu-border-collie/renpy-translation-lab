@@ -308,6 +308,7 @@ class MvProjectConfig:
     occurrence_scope_file: Path | None = None
     display_fields: tuple[str, ...] = ()
     reviewed_history_file: Path | None = None
+    reuse_duplicate_events: bool = False
 
 
 def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -> MvProjectConfig:
@@ -325,6 +326,9 @@ def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -
         source = Path(source_material['content_root'])
     target = _path(config.get("game_root"), base, "game_root")
     window_file = _path(section.get("support_window_file"), base, "rpgmaker_mv.support_window_file")
+    reuse = section.get('reuse_duplicate_events', False)
+    if not isinstance(reuse, bool):
+        raise ValueError('rpgmaker_mv.reuse_duplicate_events must be a boolean.')
     scope_value = section.get('occurrence_scope_file', '')
     if not isinstance(scope_value, str):
         raise ValueError('rpgmaker_mv.occurrence_scope_file must be a path string or empty.')
@@ -347,7 +351,7 @@ def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -
             or type(payload.get("message_styles", False)) is not bool):
         raise ValueError("Invalid MV support window schema; expected version 1, material_sha256 and boolean message_styles.")
     return MvProjectConfig(source, target, window_file, MvSupportWindow(
-        payload["material_sha256"], message_styles=payload.get("message_styles", False)), scope_file, display_fields, history_file)
+        payload["material_sha256"], message_styles=payload.get("message_styles", False)), scope_file, display_fields, history_file, reuse)
 
 
 _MV_SUPPORTED_OPERATIONS = frozenset({

@@ -3,6 +3,7 @@
   "rpgmaker_mv": {
     "source_root": "",
     "support_window_file": "",
+    "reuse_duplicate_events": false,
     "occurrence_scope_file": "",
     "display_fields": [],
     "reviewed_history_file": ""

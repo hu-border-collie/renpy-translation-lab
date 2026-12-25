@@ -32,6 +32,7 @@
     "source_root": "C:/Games/Original/www",
     "support_window_file": "C:/TranslationProject/approved-window.json",
     "occurrence_scope_file": "",
+    "reuse_duplicate_events": false,
     "display_fields": [],
     "reviewed_history_file": ""
   },
@@ -79,6 +80,26 @@ Sync 风格文件可位于目标内容目录，或可识别为同一目标的游
 耐久计划；改动清单会使派发、检查和写回失效，GUI 旧检查结果也会失效。
 该清单仅缩小请求，全部源／目标和核心／插件仍参加覆盖审计及漂移校验；样本外的
 未知控制码或结构阻断仍会阻止执行，不能用清单隐藏问题。
+
+### 重复点击事件复用（可选）
+
+在「设置 → 项目」开启「MV 复用同地图重复点击事件」，或在配置中设置
+`rpgmaker_mv.reuse_duplicate_events=true`。默认关闭。先完成覆盖审阅并选定范围，再运行
+`coverage-status`、`doctor` 和 `translate-preflight` 核对数量。切换后重新建任务。
+
+工具仅在同一地图内比较整组事件页、条件、指令参数、控制码、注记和页序。仅事件编号、
+自动编号名和坐标允许不同。复用限标有 `click_activate!` 的点击页，排除已知的动态引用、
+自开关与未支持的指令。插件若按事件身份或坐标改变台词语境，应保持关闭。不同地图、不同条件
+或仅原文相同的事件独立派发。部分选择只关联范围内同一偏移的位置，不向范围外写入。
+若目标组已有不同内容，先核对差异，或关闭复用后独立处理。
+
+开启后，`mv_event_reuse` 分列选中位置、待译位置、实际派发项、复用位置与冲突组。
+例如 25 个等价区域各含一句与两个选项，共 75 个主要位置，只需派发 3 项，另有 50 个
+402 镜像随选项写回。预检的 `pending_items` 按派发项计，doctor 的待译数按物理位置计。
+`check` 报告本包有效代表和展开后有效、缺失位置。失败代表的成员仍缺失，不能按完成计。
+计划的 `material_identity.event_reuse.members` 保存代表 ID 到成员 ID 的映射。Batch 与耐久 Sync
+在检查时逐成员验证并生成双快照计划。拆包、补译与恢复沿用原绑定，材料变化须重新检查。
+覆盖审阅、范围外缺口及原生复测要求不变。
 
 ### 系统术语与地图显示名（显式启用）
 

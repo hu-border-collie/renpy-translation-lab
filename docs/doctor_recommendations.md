@@ -10,6 +10,8 @@ GUI 通过 `CliRunner` 执行 `doctor --output json --non-interactive --config-f
 
 ## 目标
 
+开启 [MV 重复事件复用](rpgmaker_mv_sync.md#重复点击事件复用可选)后，若出现 `engine.mv.reuse_conflict`，先对照目标副本中各成员的现译与镜像，或关闭复用后按独立位置重新预检。不要强制覆盖现译。
+
 缺少 `engine` 时，根据所选目录、其 `www/` 或标准 `original/work` 布局的 MV
 `data/` 与 `js/rpg_core.js` 自动识别引擎及内容根；没有匹配材料时保持 Ren'Py 行为。
 doctor 的解析只在内存中完成，原配置不改写。GUI 选择目录或纠正启动路径时保存识别结果。

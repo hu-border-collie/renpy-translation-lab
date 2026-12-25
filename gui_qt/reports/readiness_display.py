@@ -14,6 +14,7 @@ from foundation import doctor_recommendations as doctor_rec
 from gui_qt.reports.doctor_report import DoctorSummary, doctor_report_to_parsed
 from gui_qt.user_copy import (
     MV_PROJECT_COPY,
+    mv_reuse_label,
     READINESS_COPY,
     format_doctor_recommendation_fact,
     findings_require_attention,
@@ -39,6 +40,8 @@ def _count(value: object) -> str:
 def count_line(report: Mapping[str, object] | None, *, preflight: bool = False) -> str:
     """Render only supplied nonnegative counters; missing is never zero."""
     data = report or {}
+    if data.get("mv_event_reuse"):
+        return mv_reuse_label(data["mv_event_reuse"])
     counts = data.get("counts")
     counts = counts if isinstance(counts, Mapping) else {}
     project = data.get("project")
