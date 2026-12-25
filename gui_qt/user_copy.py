@@ -2874,3 +2874,15 @@ ISOLATED_PROJECT_RUN_COPY = {
     "preflight": "单项目隔离预检（不改全局配置）",
     "doctor": "按运行配置执行隔离检查（不写回）",
 }
+
+QUEUE_MANAGEMENT_COPY = {
+    "create": "后台队列·创建任务（不写回）",
+    "start": "后台队列·启动后台 Worker",
+    "status": "后台队列·查看任务状态",
+    "pause": "后台队列·暂停任务",
+    "resume": "后台队列·恢复任务",
+    "stop": "后台队列·停止任务",
+    "reorder": "后台队列·调整待运行顺序",
+    "skip": "后台队列·跳过项目",
+    "retry": "后台队列·重试未完成阶段",
+}

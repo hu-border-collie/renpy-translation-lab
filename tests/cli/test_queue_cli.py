@@ -1,0 +1,180 @@
+"""CLI contract tests for #718 persistent queue commands."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from foundation import cli_contract
+import gemini_translate_batch as batch
+import translator_runtime as runtime
+
+
+def _seed_renpy_project(project_root: Path, *, text: str = "Hello.") -> Path:
+    orig_game = project_root / "original" / "game"
+    orig_game.mkdir(parents=True, exist_ok=True)
+    (orig_game / "options.rpy").write_text('define config.version = "1.0.0"\n', encoding="utf-8")
+    (orig_game / "script.rpy").write_text(f'label start:\n    "{text}"\n', encoding="utf-8")
+    work_game = project_root / "work" / "game"
+    work_game.mkdir(parents=True, exist_ok=True)
+    (work_game / "options.rpy").write_text('define config.version = "1.0.0"\n', encoding="utf-8")
+    tl_dir = work_game / "tl" / "schinese"
+    tl_dir.mkdir(parents=True, exist_ok=True)
+    (tl_dir / "script.rpy").write_text(
+        f'translate schinese start_0001:\n    # "{text}"\n    ""\n',
+        encoding="utf-8",
+    )
+    return project_root
+
+
+class QueueCliTests(unittest.TestCase):
+    def _run_json(self, argv: list[str]) -> tuple[int, dict]:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = batch.main(argv)
+        return code, cli_contract.parse_result_envelope(stdout.getvalue())
+
+    def test_queue_cli_works_even_when_global_config_is_mv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "queue" / "queue.sqlite3"
+            iso_root = root / "iso"
+            proj_1 = _seed_renpy_project(root / "Game_One", text="One.")
+            proj_2 = _seed_renpy_project(root / "Game_Two", text="Two.")
+
+            mv_cfg = root / "translator_config.json"
+            mv_keys = root / "api_keys.json"
+            mv_cfg.write_text(
+                json.dumps({"engine": "rpgmaker_mv", "game_root": str(root / "fake_mv")}),
+                encoding="utf-8",
+            )
+            mv_keys.write_text(json.dumps({"api_keys": []}), encoding="utf-8")
+            orig_bytes = mv_cfg.read_bytes()
+
+            with (
+                mock.patch.object(runtime, "TRANSLATOR_CONFIG", str(mv_cfg)),
+                mock.patch.object(runtime, "CONFIG_FILE", str(mv_keys)),
+            ):
+                code, created = self._run_json(
+                    [
+                        "queue-create",
+                        "--mode",
+                        "prepare_only",
+                        "--project-root",
+                        str(proj_1),
+                        "--project-root",
+                        str(proj_2),
+                        "--isolation-root",
+                        str(iso_root),
+                        "--queue-db",
+                        str(db_path),
+                        "--output",
+                        "json",
+                        "--strict-exit-codes",
+                    ]
+                )
+                self.assertEqual(code, 0, created)
+                job_id = created["result"]["job_id"]
+                item_1, item_2 = created["result"]["items"]
+
+                # Reorder item_2 ahead of item_1
+                code, reordered = self._run_json(
+                    [
+                        "queue-reorder",
+                        job_id,
+                        "--item-id",
+                        item_2["item_id"],
+                        "--item-id",
+                        item_1["item_id"],
+                        "--queue-db",
+                        str(db_path),
+                        "--output",
+                        "json",
+                    ]
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(reordered["result"]["items"][0]["item_id"], item_2["item_id"])
+
+                # Skip item_1
+                code, skipped = self._run_json(
+                    [
+                        "queue-skip",
+                        job_id,
+                        item_1["item_id"],
+                        "--reason",
+                        "skip_test",
+                        "--queue-db",
+                        str(db_path),
+                        "--output",
+                        "json",
+                    ]
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(skipped["result"]["counts"]["skipped"], 1)
+
+                # Pause -> Resume -> Start foreground
+                code, paused = self._run_json(
+                    ["queue-pause", job_id, "--queue-db", str(db_path), "--output", "json"]
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(paused["result"]["status"], "paused")
+
+                code, resumed = self._run_json(
+                    ["queue-resume", job_id, "--queue-db", str(db_path), "--output", "json"]
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(resumed["result"]["status"], "pending")
+
+                code, started = self._run_json(
+                    [
+                        "queue-start",
+                        job_id,
+                        "--foreground",
+                        "--queue-db",
+                        str(db_path),
+                        "--output",
+                        "json",
+                    ]
+                )
+                self.assertEqual(code, 0, started)
+                self.assertEqual(started["result"]["status"], "completed")
+                self.assertEqual(started["result"]["counts"]["succeeded"], 1)
+                self.assertEqual(started["result"]["counts"]["skipped"], 1)
+
+                # Status listing works without job_id
+                code, listing = self._run_json(
+                    ["queue-status", "--queue-db", str(db_path), "--output", "json"]
+                )
+                self.assertEqual(code, 0)
+                self.assertEqual(len(listing["result"]["jobs"]), 1)
+
+            self.assertEqual(mv_cfg.read_bytes(), orig_bytes)
+
+    def test_capabilities_expose_all_queue_commands_without_writeback(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = batch.main(["capabilities"])
+        self.assertEqual(code, 0)
+        caps = {c["name"]: c for c in json.loads(stdout.getvalue())["commands"]}
+        expected = {
+            "queue-create",
+            "queue-start",
+            "queue-status",
+            "queue-pause",
+            "queue-resume",
+            "queue-stop",
+            "queue-reorder",
+            "queue-skip",
+            "queue-retry",
+        }
+        self.assertTrue(expected.issubset(caps.keys()))
+        for name in expected:
+            self.assertTrue(caps[name]["machine_output"])
+
+
+if __name__ == "__main__":
+    unittest.main()
