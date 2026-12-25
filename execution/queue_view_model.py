@@ -427,6 +427,8 @@ def summarize_item_metrics(
         "currency": currency,
         "billing_unknown_attempts": billing_unknown_attempts,
         "total_tokens": _as_int(prog_usage.get("total_tokens")),
+        "unacknowledged_outcome_unknown": list(item.get("unacknowledged_outcome_unknown") or ()),
+        "has_unacknowledged_outcome_unknown": bool(item.get("unacknowledged_outcome_unknown")),
         "allowed_actions": allowed_item_actions(snap, item) if snap else {},
         "has_writeback_action": False,
     }
@@ -511,12 +513,83 @@ def summarize_job_overview(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     mode = str(snapshot.get("mode") or "").strip()
     status = str(snapshot.get("status") or "").strip()
 
+    from execution.queue_policy import (
+        BILLING_CATEGORY_LABELS,
+        BILLING_CATEGORY_ORDER,
+        PAUSE_CODE_LABELS,
+    )
+
+    ledger = _as_dict(snapshot.get("budget"))
+    ledger_actual = _as_float(ledger.get("actual_usd"))
+    ledger_reserved = _as_float(ledger.get("reserved_usd"))
+    ledger_est_min = _as_float(ledger.get("estimated_min_usd"))
+    ledger_est_max = _as_float(ledger.get("estimated_max_usd"))
+    unknown_cost_entries = _as_int(ledger.get("unknown_cost_entries")) or 0
+    unknown_outcome_entries = _as_int(ledger.get("unknown_outcome_entries")) or 0
+
+    if ledger:
+        currency = str(ledger.get("currency") or currency).strip().upper() or currency
+        if ledger.get("actual_known_entries") or ledger_actual is not None:
+            actual_cost_total = ledger_actual
+            actual_cost_incomplete = unknown_cost_entries > 0 or unknown_outcome_entries > 0
+        elif unknown_cost_entries > 0 or unknown_outcome_entries > 0:
+            actual_cost_total = None
+            actual_cost_incomplete = True
+        if ledger_est_min is not None or ledger_est_max is not None:
+            est_min_total = ledger_est_min
+            est_max_total = ledger_est_max
+            est_min_incomplete = False
+            est_max_incomplete = False
+
+    reserved_cost_usd = ledger_reserved if ledger_reserved is not None else 0.0
+    remaining_budget_usd = _as_float(ledger.get("remaining_budget_usd")) if ledger else None
+    if budget_usd is not None and not ledger and not actual_cost_incomplete and unknown_outcome_entries == 0:
+        if actual_cost_total is not None:
+            remaining_budget_usd = budget_usd - (actual_cost_total + reserved_cost_usd)
+
     actual_display = format_cost_value(actual_cost_total, currency=currency)
     if actual_cost_total is not None and actual_cost_incomplete:
         actual_display = f"{actual_display}（部分未知）"
     est_display = format_cost_range(est_min_total, est_max_total, currency=currency)
     if (est_min_total is not None or est_max_total is not None) and (est_min_incomplete or est_max_incomplete):
         est_display = f"{est_display}（部分未知）"
+    reserved_display = format_cost_value(reserved_cost_usd, currency=currency)
+    if budget_usd is None:
+        remaining_display = "未设置"
+    elif unknown_cost_entries > 0 or unknown_outcome_entries > 0 or remaining_budget_usd is None:
+        remaining_display = "未知（无法保证）"
+    else:
+        remaining_display = format_cost_value(remaining_budget_usd, currency=currency)
+
+    raw_by_cat = _as_dict(ledger.get("by_category"))
+    by_category: dict[str, dict[str, Any]] = {}
+    for cat_key in BILLING_CATEGORY_ORDER:
+        cat_raw = _as_dict(raw_by_cat.get(cat_key))
+        cat_cur = str(cat_raw.get("currency") or currency).strip().upper() or currency
+        cat_act = _as_float(cat_raw.get("actual_usd"))
+        cat_resv = _as_float(cat_raw.get("reserved_usd")) or 0.0
+        cat_emin = _as_float(cat_raw.get("estimated_min_usd"))
+        cat_emax = _as_float(cat_raw.get("estimated_max_usd"))
+        by_category[cat_key] = {
+            "category": cat_key,
+            "label": BILLING_CATEGORY_LABELS.get(cat_key, cat_key),
+            "actual_usd": cat_act,
+            "actual_display": format_cost_value(cat_act, currency=cat_cur),
+            "reserved_usd": cat_resv,
+            "reserved_display": format_cost_value(cat_resv, currency=cat_cur),
+            "estimated_min_usd": cat_emin,
+            "estimated_max_usd": cat_emax,
+            "estimated_display": format_cost_range(cat_emin, cat_emax, currency=cat_cur),
+            "unknown_cost_entries": _as_int(cat_raw.get("unknown_cost_entries")) or 0,
+            "unknown_outcome_entries": _as_int(cat_raw.get("unknown_outcome_entries")) or 0,
+        }
+
+    pause_code = str(snapshot.get("pause_code") or "").strip()
+    if not pause_code and status in {JobStatus.PAUSED.value, JobStatus.PAUSE_REQUESTED.value}:
+        pause_code = str(snapshot.get("error_code") or "").strip()
+    pause_reason = str(snapshot.get("pause_reason") or "").strip()
+    pause_label = PAUSE_CODE_LABELS.get(pause_code, pause_code)
+    has_unacked_unknown = any(bool(it.get("has_unacknowledged_outcome_unknown")) for it in item_summaries)
 
     return {
         "job_id": str(snapshot.get("job_id") or ""),
@@ -524,6 +597,10 @@ def summarize_job_overview(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         "mode_label": mode_label(mode),
         "status": status,
         "status_label": job_status_label(status),
+        "pause_code": pause_code,
+        "pause_label": pause_label,
+        "pause_reason": pause_reason,
+        "has_unacknowledged_outcome_unknown": has_unacked_unknown,
         "model_override": model_override,
         "budget_usd": budget_usd,
         "budget_display": (
@@ -532,6 +609,25 @@ def summarize_job_overview(snapshot: Mapping[str, Any]) -> dict[str, Any]:
             else "未设置"
         ),
         "currency": currency,
+        "budget_summary": {
+            "budget_usd": budget_usd,
+            "budget_display": (
+                format_cost_value(budget_usd, currency=currency)
+                if budget_usd is not None
+                else "未设置"
+            ),
+            "actual_cost_usd": actual_cost_total,
+            "actual_cost_display": actual_display,
+            "reserved_cost_usd": reserved_cost_usd,
+            "reserved_cost_display": reserved_display,
+            "remaining_budget_usd": remaining_budget_usd,
+            "remaining_budget_display": remaining_display,
+            "estimated_cost_display": est_display,
+            "unknown_cost_entries": unknown_cost_entries,
+            "unknown_outcome_entries": unknown_outcome_entries,
+            "by_category": by_category,
+            "currency": currency,
+        },
         "counts": dict(_as_dict(snapshot.get("counts"))),
         "totals": {
             "this_round_processed": this_round_total,
@@ -547,6 +643,10 @@ def summarize_job_overview(snapshot: Mapping[str, Any]) -> dict[str, Any]:
             "actual_cost_usd": actual_cost_total,
             "actual_cost_incomplete": actual_cost_incomplete,
             "actual_cost_display": actual_display,
+            "reserved_cost_usd": reserved_cost_usd,
+            "reserved_cost_display": reserved_display,
+            "remaining_budget_usd": remaining_budget_usd,
+            "remaining_budget_display": remaining_display,
             "estimated_cost_min_usd": est_min_total,
             "estimated_cost_max_usd": est_max_total,
             "estimated_cost_incomplete": est_min_incomplete or est_max_incomplete,

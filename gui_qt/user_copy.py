@@ -2922,4 +2922,12 @@ QUEUE_TASK_CENTER_COPY = {
     "actual_cost_label": "已发生费用",
     "estimated_cost_label": "预估费用",
     "budget_label": "预算上限",
+    "reserved_cost_label": "在途预留",
+    "remaining_budget_label": "剩余预算",
+    "category_breakdown_label": "分项账本",
+    "unknown_retry_title": "确认重试结果未知的项目",
+    "unknown_retry_body": (
+        "所选项目存在尚未确认的「结果未知（outcome_unknown）」请求证据。"
+        "供应商可能已计费，继续重试可能产生重复费用。确认保留原证据并继续重试吗？"
+    ),
 }

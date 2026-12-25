@@ -14,7 +14,7 @@ import uuid
 
 from foundation import cli_contract
 
-QUEUE_SCHEMA_VERSION = 1
+QUEUE_SCHEMA_VERSION = 2
 QUEUE_JOB_PREFIX = "queue-job-v1-"
 QUEUE_ITEM_PREFIX = "queue-item-"
 QUEUE_ATTEMPT_PREFIX = "queue-attempt-"
@@ -133,6 +133,8 @@ class QueueErrorCode(str, Enum):
     QUEUE_ATTEMPT_OUTCOME_UNKNOWN = "QUEUE_ATTEMPT_OUTCOME_UNKNOWN"
     QUEUE_CHECK_RUN_ID_REQUIRED = "QUEUE_CHECK_RUN_ID_REQUIRED"
     QUEUE_TRANSLATE_OUTCOME_UNKNOWN = "QUEUE_TRANSLATE_OUTCOME_UNKNOWN"
+    QUEUE_OUTCOME_UNKNOWN_ACK_REQUIRED = "QUEUE_OUTCOME_UNKNOWN_ACK_REQUIRED"
+    QUEUE_BUDGET_PAUSED = "QUEUE_BUDGET_PAUSED"
 
 
 _DEFAULT_EXIT_CODES: dict[QueueErrorCode, int] = {
@@ -148,6 +150,8 @@ _DEFAULT_EXIT_CODES: dict[QueueErrorCode, int] = {
     QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN: cli_contract.EXIT_BLOCKED,
     QueueErrorCode.QUEUE_CHECK_RUN_ID_REQUIRED: cli_contract.EXIT_USAGE,
     QueueErrorCode.QUEUE_TRANSLATE_OUTCOME_UNKNOWN: cli_contract.EXIT_BLOCKED,
+    QueueErrorCode.QUEUE_OUTCOME_UNKNOWN_ACK_REQUIRED: cli_contract.EXIT_BLOCKED,
+    QueueErrorCode.QUEUE_BUDGET_PAUSED: cli_contract.EXIT_BLOCKED,
 }
 
 _DEFAULT_ACTIONS: dict[QueueErrorCode, str] = {
@@ -163,6 +167,8 @@ _DEFAULT_ACTIONS: dict[QueueErrorCode, str] = {
     QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN: "inspect_attempt_artifacts",
     QueueErrorCode.QUEUE_CHECK_RUN_ID_REQUIRED: "pass_bound_run_id",
     QueueErrorCode.QUEUE_TRANSLATE_OUTCOME_UNKNOWN: "inspect_durable_sync_run",
+    QueueErrorCode.QUEUE_OUTCOME_UNKNOWN_ACK_REQUIRED: "confirm_outcome_unknown_before_retry",
+    QueueErrorCode.QUEUE_BUDGET_PAUSED: "review_queue_budget_and_pause_reason",
 }
 
 

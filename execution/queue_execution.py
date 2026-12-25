@@ -622,6 +622,34 @@ def _execute_translate_in_scope(
             model_calls_dispatched=True,
             run_id_fallback=_read_run_id_file(run_id_file),
         )
+        if isinstance(preflight.get("cost_estimate"), Mapping):
+            result["cost_estimate"] = dict(preflight["cost_estimate"])
+
+    # Attach separated translation billing summary (never equates estimate to actual).
+    _prog_usage = (
+        result.get("progress", {}).get("usage")
+        if isinstance(result.get("progress"), Mapping)
+        and isinstance(result.get("progress", {}).get("usage"), Mapping)
+        else {}
+    )
+    _cost_est = result.get("cost_estimate") if isinstance(result.get("cost_estimate"), Mapping) else {}
+    _actual_val = _prog_usage.get("actual_cost")
+    _est_min = _cost_est.get("estimated_cost_min")
+    _est_max = _cost_est.get("estimated_cost_max")
+    if _est_min is None and _prog_usage.get("estimated_cost") is not None:
+        _est_min = _prog_usage.get("estimated_cost")
+    if _est_max is None and _prog_usage.get("estimated_cost") is not None:
+        _est_max = _prog_usage.get("estimated_cost")
+    result["billing_summary"] = {
+        "category": "translation",
+        "actual_usd": _actual_val if isinstance(_actual_val, (int, float)) and not isinstance(_actual_val, bool) else None,
+        "estimated_min_usd": _est_min if isinstance(_est_min, (int, float)) and not isinstance(_est_min, bool) else None,
+        "estimated_max_usd": _est_max if isinstance(_est_max, (int, float)) and not isinstance(_est_max, bool) else None,
+        "total_tokens": _prog_usage.get("total_tokens"),
+        "pricing_status": str(_cost_est.get("status") or ("known" if _est_max is not None else "unknown")),
+        "billing_unknown": bool(_prog_usage.get("billing_unknown_attempts") or (_actual_val is None and result.get("model_calls_dispatched"))),
+        "currency": str(_prog_usage.get("currency") or _cost_est.get("currency") or "USD").upper(),
+    }
 
     # 3. Verify zero writeback to original/game and work/game/tl/<lang>.
     orig_mutated = _verify_paths_unchanged(

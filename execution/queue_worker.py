@@ -456,6 +456,8 @@ class QueueWorker:
         lease_ttl_seconds: float = DEFAULT_LEASE_TTL_SECONDS,
         pid_alive_fn: Callable[[int | None, float | None], bool] = is_process_alive,
         recovery_poll_interval: float = 0.2,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        budget_estimator: Callable[[Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]] | None = None,
     ) -> None:
         self.store = store
         self.worker_id = worker_id or _default_worker_id()
@@ -463,6 +465,8 @@ class QueueWorker:
         self.lease_ttl_seconds = float(lease_ttl_seconds)
         self.pid_alive_fn = pid_alive_fn
         self.recovery_poll_interval = float(recovery_poll_interval)
+        self.sleep_fn = sleep_fn
+        self.budget_estimator = budget_estimator
 
     @property
     def lock_path(self) -> Path:
@@ -477,6 +481,7 @@ class QueueWorker:
         _, result_path, _ = attempt_artifact_paths(self.store.db_path, attempt_id)
 
         if status == AttemptStatus.CLAIMED.value or child_pid is None:
+            self.store.release_attempt_budget(attempt_id, reason="worker_restart_before_spawn")
             self.store.reconcile_interrupted_attempt(
                 attempt_id,
                 reset_to_pending=True,
@@ -501,7 +506,26 @@ class QueueWorker:
 
         envelope = _parse_result_envelope_file(result_path)
         if envelope is not None:
+            from execution import queue_policy
+
             att_status, run_id, err_code, err_msg, result = _outcome_from_envelope(envelope)
+            cost_records = queue_policy.extract_attempt_cost_records(
+                stage_name,
+                attempt_id,
+                result,
+                attempt_status=att_status,
+                error_code=err_code,
+                error_message=err_msg,
+                log_path=str(attempt.get("log_path") or ""),
+                child_pid=int(child_pid) if child_pid is not None else None,
+            )
+            self.store.settle_attempt_budget(
+                str(attempt["job_id"]),
+                str(attempt["item_id"]),
+                stage_name,
+                attempt_id,
+                cost_records,
+            )
             self.store.complete_attempt(
                 attempt_id,
                 status=att_status,
@@ -542,6 +566,7 @@ class QueueWorker:
                     client_token=client_token,
                 )
                 if found is None:
+                    self.store.release_attempt_budget(attempt_id, reason="interrupted_before_run_persisted")
                     self.store.reconcile_interrupted_attempt(
                         attempt_id,
                         reset_to_pending=True,
@@ -553,6 +578,8 @@ class QueueWorker:
                         ),
                     )
                     return
+
+                from execution import queue_policy
 
                 found_run_id = str(found["run_id"])
                 snap = dict(found["snapshot"] or {})
@@ -569,23 +596,56 @@ class QueueWorker:
                     "run_status": run_status,
                     "client_token": client_token,
                     "action": "recovered_from_durable_store",
+                    "progress": dict(progress),
                     "valid_translations": valid_tx,
                     "writeback_executed": False,
                 }
                 if outcome_unknown_reqs > 0 or in_flight_reqs > 0:
+                    err_code_rec = QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN.value
+                    err_msg_rec = (
+                        f"Recovered durable Sync run '{found_run_id}' with outcome_unknown={outcome_unknown_reqs}, "
+                        f"in_flight={in_flight_reqs}; blocking to prevent duplicate billing."
+                    )
+                    self.store.settle_attempt_budget(
+                        job_id,
+                        item_id,
+                        stage_name,
+                        attempt_id,
+                        queue_policy.extract_attempt_cost_records(
+                            stage_name,
+                            attempt_id,
+                            recovered_payload,
+                            attempt_status=AttemptStatus.OUTCOME_UNKNOWN,
+                            error_code=err_code_rec,
+                            error_message=err_msg_rec,
+                            log_path=str(attempt.get("log_path") or ""),
+                            child_pid=int(child_pid) if child_pid is not None else None,
+                        ),
+                    )
                     self.store.reconcile_interrupted_attempt(
                         attempt_id,
                         reset_to_pending=False,
                         attempt_status=AttemptStatus.OUTCOME_UNKNOWN,
-                        error_code=QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN.value,
-                        error_message=(
-                            f"Recovered durable Sync run '{found_run_id}' with outcome_unknown={outcome_unknown_reqs}, "
-                            f"in_flight={in_flight_reqs}; blocking to prevent duplicate billing."
-                        ),
+                        error_code=err_code_rec,
+                        error_message=err_msg_rec,
                         result=recovered_payload,
                     )
                 elif run_status == "completed":
                     recovered_payload["status"] = "completed"
+                    self.store.settle_attempt_budget(
+                        job_id,
+                        item_id,
+                        stage_name,
+                        attempt_id,
+                        queue_policy.extract_attempt_cost_records(
+                            stage_name,
+                            attempt_id,
+                            recovered_payload,
+                            attempt_status=AttemptStatus.SUCCEEDED,
+                            log_path=str(attempt.get("log_path") or ""),
+                            child_pid=int(child_pid) if child_pid is not None else None,
+                        ),
+                    )
                     self.store.complete_attempt(
                         attempt_id,
                         status=AttemptStatus.SUCCEEDED,
@@ -594,6 +654,22 @@ class QueueWorker:
                     )
                 elif run_status == "completed_with_errors":
                     recovered_payload["status"] = "partial_failure"
+                    self.store.settle_attempt_budget(
+                        job_id,
+                        item_id,
+                        stage_name,
+                        attempt_id,
+                        queue_policy.extract_attempt_cost_records(
+                            stage_name,
+                            attempt_id,
+                            recovered_payload,
+                            attempt_status=AttemptStatus.FAILED,
+                            error_code=queue_execution.QUEUE_TRANSLATE_PARTIAL_FAILURE,
+                            error_message=f"Recovered partially failed durable Sync run '{found_run_id}'.",
+                            log_path=str(attempt.get("log_path") or ""),
+                            child_pid=int(child_pid) if child_pid is not None else None,
+                        ),
+                    )
                     self.store.complete_attempt(
                         attempt_id,
                         status=AttemptStatus.FAILED,
@@ -603,6 +679,20 @@ class QueueWorker:
                         result=recovered_payload,
                     )
                 elif run_status in {"planned", "running"}:
+                    self.store.settle_attempt_budget(
+                        job_id,
+                        item_id,
+                        stage_name,
+                        attempt_id,
+                        queue_policy.extract_attempt_cost_records(
+                            stage_name,
+                            attempt_id,
+                            recovered_payload,
+                            attempt_status=AttemptStatus.INTERRUPTED,
+                            log_path=str(attempt.get("log_path") or ""),
+                            child_pid=int(child_pid) if child_pid is not None else None,
+                        ),
+                    )
                     self.store.reconcile_interrupted_attempt(
                         attempt_id,
                         reset_to_pending=True,
@@ -616,6 +706,22 @@ class QueueWorker:
                     )
                 else:
                     recovered_payload["status"] = "failed"
+                    self.store.settle_attempt_budget(
+                        job_id,
+                        item_id,
+                        stage_name,
+                        attempt_id,
+                        queue_policy.extract_attempt_cost_records(
+                            stage_name,
+                            attempt_id,
+                            recovered_payload,
+                            attempt_status=AttemptStatus.FAILED,
+                            error_code=queue_execution.QUEUE_TRANSLATE_RUN_FAILED,
+                            error_message=f"Recovered failed durable Sync run '{found_run_id}' (status={run_status}).",
+                            log_path=str(attempt.get("log_path") or ""),
+                            child_pid=int(child_pid) if child_pid is not None else None,
+                        ),
+                    )
                     self.store.complete_attempt(
                         attempt_id,
                         status=AttemptStatus.FAILED,
@@ -626,17 +732,37 @@ class QueueWorker:
                     )
                 return
 
+            from execution import queue_policy
+
+            unk_err = (
+                f"Child process (pid={child_pid}) exited without result.json during 'translate'; "
+                "blocking item to prevent blind re-dispatch."
+            )
+            self.store.settle_attempt_budget(
+                str(attempt["job_id"]),
+                str(attempt["item_id"]),
+                stage_name,
+                attempt_id,
+                queue_policy.extract_attempt_cost_records(
+                    stage_name,
+                    attempt_id,
+                    None,
+                    attempt_status=AttemptStatus.OUTCOME_UNKNOWN,
+                    error_code=QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN.value,
+                    error_message=unk_err,
+                    log_path=str(attempt.get("log_path") or ""),
+                    child_pid=int(child_pid) if child_pid is not None else None,
+                ),
+            )
             self.store.reconcile_interrupted_attempt(
                 attempt_id,
                 reset_to_pending=False,
                 attempt_status=AttemptStatus.OUTCOME_UNKNOWN,
                 error_code=QueueErrorCode.QUEUE_ATTEMPT_OUTCOME_UNKNOWN.value,
-                error_message=(
-                    f"Child process (pid={child_pid}) exited without result.json during 'translate'; "
-                    "blocking item to prevent blind re-dispatch."
-                ),
+                error_message=unk_err,
             )
         else:
+            self.store.release_attempt_budget(attempt_id, reason="worker_interrupted_non_billing")
             self.store.reconcile_interrupted_attempt(
                 attempt_id,
                 reset_to_pending=True,
@@ -689,6 +815,8 @@ class QueueWorker:
             if snapshot["status"] == JobStatus.STOP_REQUESTED.value:
                 return self.store.request_stop(job_id)
 
+            from execution import queue_policy
+
             self.store.mark_job_running(job_id)
             while True:
                 self.store.renew_worker_lease(
@@ -696,9 +824,59 @@ class QueueWorker:
                     job_id=job_id,
                     ttl_seconds=self.lease_ttl_seconds,
                 )
+                # Pre-dispatch budget gate: peek next pending stage before claiming.
+                peek = self.store.peek_next_stage(job_id)
+                stage_estimate: dict[str, Any] = {}
+                if peek is not None:
+                    preview_claim, item_snap = peek
+                    job_opts = preview_claim.get("options") if isinstance(preview_claim.get("options"), Mapping) else {}
+                    if self.budget_estimator is not None:
+                        stage_estimate = dict(self.budget_estimator(preview_claim, item_snap) or {})
+                    else:
+                        stage_estimate = queue_policy.estimate_stage_dispatch(
+                            preview_claim,
+                            item_snap,
+                            job_options=job_opts,
+                        )
+                    ledger_summary = self.store.get_job_budget_summary(job_id)
+                    decision = queue_policy.evaluate_dispatch_budget(
+                        budget_usd=ledger_summary.get("budget_usd"),
+                        ledger_summary=ledger_summary,
+                        stage_estimate=stage_estimate,
+                    )
+                    if not decision.allow:
+                        self.store.request_pause(
+                            job_id,
+                            reason=decision.pause_reason,
+                            pause_code=decision.pause_code,
+                        )
+                        break
+
                 claim = self.store.claim_next_stage(job_id, self.worker_id)
                 if claim is None:
                     break
+
+                # Reserve in-flight budget before launching any billable stage.
+                if stage_estimate.get("billable"):
+                    cats = list(stage_estimate.get("categories") or ())
+                    primary_cat = str(stage_estimate.get("category") or (cats[0] if cats else "translation"))
+                    est_max = stage_estimate.get("estimated_max_usd")
+                    reserve_val = float(est_max) if (stage_estimate.get("pricing_status") == "known" and est_max is not None and float(est_max) > 0) else 0.0
+                    self.store.reserve_attempt_budget(
+                        job_id,
+                        str(claim["item_id"]),
+                        str(claim["stage_name"]),
+                        str(claim["attempt_id"]),
+                        category=primary_cat,
+                        estimated_min_usd=stage_estimate.get("estimated_min_usd"),
+                        estimated_max_usd=est_max,
+                        reserved_usd=reserve_val,
+                        pricing_status=str(stage_estimate.get("pricing_status") or "unknown"),
+                        currency=str(stage_estimate.get("currency") or "USD"),
+                    )
+
+                captured_log_path: list[str] = [""]
+                captured_pid: list[int | None] = [None]
 
                 def _on_spawn(
                     child_pid: int,
@@ -706,7 +884,11 @@ class QueueWorker:
                     argv: Sequence[str],
                     log_path: str,
                     _attempt_id: str = claim["attempt_id"],
+                    _log_ref: list[str] = captured_log_path,
+                    _pid_ref: list[int | None] = captured_pid,
                 ) -> None:
+                    _log_ref[0] = str(log_path or "")
+                    _pid_ref[0] = int(child_pid) if child_pid is not None else None
                     self.store.mark_attempt_running(
                         _attempt_id,
                         child_pid=child_pid,
@@ -735,9 +917,112 @@ class QueueWorker:
                         error_message=str(exc),
                     )
 
+                cost_records = queue_policy.extract_attempt_cost_records(
+                    str(claim["stage_name"]),
+                    str(claim["attempt_id"]),
+                    outcome.result,
+                    attempt_status=outcome.status,
+                    error_code=outcome.error_code,
+                    error_message=outcome.error_message,
+                    log_path=captured_log_path[0],
+                    child_pid=captured_pid[0],
+                    stage_estimate=stage_estimate,
+                )
+
+                if outcome.status is AttemptStatus.SUCCEEDED:
+                    self.store.settle_attempt_budget(
+                        job_id,
+                        str(claim["item_id"]),
+                        str(claim["stage_name"]),
+                        str(claim["attempt_id"]),
+                        cost_records,
+                    )
+                    self.store.complete_attempt(
+                        claim["attempt_id"],
+                        status=outcome.status,
+                        exit_code=outcome.exit_code,
+                        run_id=outcome.run_id,
+                        error_code=outcome.error_code,
+                        error_message=outcome.error_message,
+                        result=outcome.result,
+                    )
+                    continue
+
+                retry_policy = queue_policy.QueueRetryPolicy.from_options(
+                    claim.get("options") if isinstance(claim.get("options"), Mapping) else {}
+                )
+                classification = queue_policy.classify_stage_failure(
+                    stage_name=str(claim["stage_name"]),
+                    attempt_status=outcome.status,
+                    error_code=outcome.error_code,
+                    error_message=outcome.error_message,
+                    result=outcome.result,
+                    attempt_ordinal=int(claim.get("ordinal") or 1),
+                    retry_policy=retry_policy,
+                )
+                if classification.disposition is queue_policy.RecoveryDisposition.SAFE_RETRY_BACKOFF:
+                    self.store.reset_stage_for_safe_retry(
+                        str(claim["attempt_id"]),
+                        error_code=outcome.error_code,
+                        error_message=classification.reason,
+                        backoff_seconds=classification.backoff_seconds,
+                    )
+                    if classification.backoff_seconds > 0:
+                        self.sleep_fn(classification.backoff_seconds)
+                    continue
+
+                if classification.disposition is queue_policy.RecoveryDisposition.PAUSE_ALL_BUDGET_OR_BALANCE:
+                    dispatched = (
+                        isinstance(outcome.result, Mapping)
+                        and outcome.result.get("model_calls_dispatched") is True
+                    )
+                    if dispatched:
+                        self.store.settle_attempt_budget(
+                            job_id,
+                            str(claim["item_id"]),
+                            str(claim["stage_name"]),
+                            str(claim["attempt_id"]),
+                            cost_records,
+                        )
+                        self.store.complete_attempt(
+                            claim["attempt_id"],
+                            status=outcome.status,
+                            exit_code=outcome.exit_code,
+                            run_id=outcome.run_id,
+                            error_code=outcome.error_code,
+                            error_message=outcome.error_message,
+                            result=outcome.result,
+                        )
+                    else:
+                        self.store.reset_stage_for_safe_retry(
+                            str(claim["attempt_id"]),
+                            error_code=outcome.error_code,
+                            error_message=classification.reason,
+                            backoff_seconds=0.0,
+                        )
+                    self.store.request_pause(
+                        job_id,
+                        reason=classification.reason,
+                        pause_code=classification.pause_code,
+                    )
+                    break
+
+                # BLOCK_OUTCOME_UNKNOWN or ISOLATE_AND_CONTINUE: settle ledger & record item status.
+                self.store.settle_attempt_budget(
+                    job_id,
+                    str(claim["item_id"]),
+                    str(claim["stage_name"]),
+                    str(claim["attempt_id"]),
+                    cost_records,
+                )
+                effective_status = (
+                    AttemptStatus.OUTCOME_UNKNOWN
+                    if classification.disposition is queue_policy.RecoveryDisposition.BLOCK_OUTCOME_UNKNOWN
+                    else outcome.status
+                )
                 self.store.complete_attempt(
                     claim["attempt_id"],
-                    status=outcome.status,
+                    status=effective_status,
                     exit_code=outcome.exit_code,
                     run_id=outcome.run_id,
                     error_code=outcome.error_code,
@@ -1021,10 +1306,23 @@ class QueueService:
     def skip_item(self, job_id: str, item_id: str, *, reason: str = "") -> dict[str, Any]:
         return self.store.skip_item(job_id, item_id, reason=reason)
 
-    def retry_item(self, job_id: str, item_id: str = "") -> dict[str, Any]:
+    def retry_item(
+        self,
+        job_id: str,
+        item_id: str = "",
+        *,
+        ack_unknown_billing: bool = False,
+    ) -> dict[str, Any]:
         if item_id:
-            return self.store.retry_item(job_id, item_id)
-        return self.store.retry_failed_items(job_id)
+            return self.store.retry_item(
+                job_id,
+                item_id,
+                ack_unknown_billing=ack_unknown_billing,
+            )
+        return self.store.retry_failed_items(
+            job_id,
+            ack_unknown_billing=ack_unknown_billing,
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
