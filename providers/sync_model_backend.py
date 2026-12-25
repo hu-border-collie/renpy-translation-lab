@@ -4,6 +4,7 @@ Gemini Batch intentionally does not use this module. It remains the default
 translation path; this boundary is for explicitly selected synchronous calls.
 """
 
+import http.client
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Mapping, Optional, Protocol, runtime_checkable
 
@@ -109,6 +110,8 @@ def sync_error_category(exc: BaseException) -> str:
         return "unsupported_capability"
     if isinstance(exc, TimeoutError):
         return "timeout"
+    if isinstance(exc, (http.client.HTTPException, ConnectionError)):
+        return "service_unavailable"
 
     type_name = type(exc).__name__.lower()
     if any(marker in type_name for marker in ("authentication", "permissiondenied")):
@@ -138,6 +141,8 @@ def sync_error_category(exc: BaseException) -> str:
             "UNAVAILABLE",
             "UNEXPECTED_EOF_WHILE_READING",
             "REMOTEPROTOCOLERROR",
+            "REMOTEDISCONNECTED",
+            "INCOMPLETEREAD",
             " 502",
             " 503",
             " 504",

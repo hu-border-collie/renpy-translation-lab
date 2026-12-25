@@ -153,6 +153,14 @@ class EditorAndReaderTests(unittest.TestCase):
         self.assertIsInstance(backend, OpenAICompatibleSyncBackend)
         self.assertEqual(backend.provider, "openai")
 
+    def test_stream_param_is_allowed_and_preserved_on_backend(self) -> None:
+        section, _provider_id, profile_id = direct_section(params={"stream": True})
+        self.assertEqual(config.validate_model_routing_section(section), ())
+        plan = reader.read_routing_plan({"model_routing": section})
+        backend = routing.build_sync_backend(plan.profiles[profile_id])
+        self.assertIsInstance(backend, OpenAICompatibleSyncBackend)
+        self.assertIs(backend._params.get("stream"), True)
+
     def test_direct_capabilities_default_to_prompt_only_json(self) -> None:
         profile = routing.ModelProfile(
             id="direct",

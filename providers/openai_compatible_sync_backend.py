@@ -9,8 +9,10 @@ stores provider response text in errors: callers receive the shared
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import socket
+import ssl
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -70,6 +72,16 @@ class HTTPResponse:
 Transport = Callable[[urllib.request.Request, float], HTTPResponse]
 
 
+def _header_value(headers: Mapping[str, str], name: str) -> str:
+    """Return a header value matched case-insensitively."""
+
+    target = name.casefold()
+    for key, value in headers.items():
+        if str(key).casefold() == target:
+            return str(value or "")
+    return ""
+
+
 def _default_transport(
     request: urllib.request.Request,
     timeout: float,
@@ -78,10 +90,23 @@ def _default_transport(
 
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            content_type = str(response.headers.get("Content-Type") or "").casefold()
+            if "text/event-stream" in content_type:
+                chunks: list[bytes] = []
+                while True:
+                    line = response.readline()
+                    if not line:
+                        break
+                    chunks.append(line)
+                    if line.strip() == b"data: [DONE]":
+                        break
+                body = b"".join(chunks)
+            else:
+                body = response.read()
             return HTTPResponse(
                 status=int(getattr(response, "status", 200) or 200),
                 headers=dict(response.headers.items()),
-                body=response.read(),
+                body=body,
             )
     except urllib.error.HTTPError as exc:
         try:
@@ -217,6 +242,168 @@ def _classify_http_error(
     return "provider_error", "http_provider_error"
 
 
+def _classify_transport_error(exc: BaseException) -> tuple[str, str]:
+    """Map transport-level exceptions to a shared category and reason code."""
+
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return "timeout", "transport_timeout"
+    if isinstance(exc, urllib.error.URLError):
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, (socket.timeout, TimeoutError)):
+            return "timeout", "transport_timeout"
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            return "provider_error", "transport_error"
+        return "service_unavailable", "transport_error"
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return "provider_error", "transport_error"
+    return "service_unavailable", "transport_error"
+
+
+def _classify_stream_error(error_obj: Any) -> str:
+    """Map an SSE mid-stream error object to a shared category."""
+
+    if isinstance(error_obj, Mapping):
+        raw_status = error_obj.get("status_code", error_obj.get("code"))
+        try:
+            status = int(raw_status)
+        except (TypeError, ValueError, OverflowError):
+            status = None
+        if status in {401, 403}:
+            return "authentication"
+        if status == 429:
+            return "rate_limit"
+        if status == 408:
+            return "timeout"
+        if status in {500, 502, 503, 504}:
+            return "service_unavailable"
+    return "provider_error"
+
+
+def _assemble_sse_payload(
+    body_text: str,
+    *,
+    request_metadata: Mapping[str, Any] | None,
+    status_code: int,
+) -> dict[str, Any]:
+    """Fold OpenAI-compatible SSE ``data:`` chunks into one Chat Completion."""
+
+    saw_chunk = False
+    saw_done = False
+    response_id = ""
+    finish_reason = ""
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    usage: Mapping[str, Any] | None = None
+    base_meta = dict(request_metadata or {})
+
+    for line in body_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(":") or not stripped.startswith("data:"):
+            continue
+        data = stripped[5:].strip()
+        if not data:
+            continue
+        if data == "[DONE]":
+            saw_done = True
+            break
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError as exc:
+            raise SyncBackendError(
+                "invalid_response",
+                request_metadata={
+                    **base_meta,
+                    "status_code": status_code,
+                    "reason": "response_not_json",
+                },
+            ) from exc
+        if not isinstance(chunk, Mapping):
+            raise SyncBackendError(
+                "invalid_response",
+                request_metadata={
+                    **base_meta,
+                    "status_code": status_code,
+                    "reason": "response_not_json",
+                },
+            )
+        if chunk.get("error"):
+            raise SyncBackendError(
+                _classify_stream_error(chunk["error"]),
+                request_metadata={
+                    **base_meta,
+                    "status_code": status_code,
+                    "reason": "stream_error",
+                },
+            )
+        saw_chunk = True
+        if not response_id:
+            response_id = str(chunk.get("id") or "").strip()
+        chunk_usage = chunk.get("usage")
+        if isinstance(chunk_usage, Mapping) and chunk_usage:
+            usage = chunk_usage
+        elif isinstance(chunk.get("usage_metadata"), Mapping) and chunk.get("usage_metadata"):
+            usage = chunk["usage_metadata"]
+        choices = chunk.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
+            choice = choices[0]
+            delta = (
+                choice.get("delta")
+                if isinstance(choice.get("delta"), Mapping)
+                else (
+                    choice.get("message")
+                    if isinstance(choice.get("message"), Mapping)
+                    else {}
+                )
+            )
+            content_piece = _text_from_content(delta.get("content"))
+            if content_piece:
+                content_parts.append(content_piece)
+            reasoning_piece = _reasoning_text(delta, choice)
+            if reasoning_piece:
+                reasoning_parts.append(reasoning_piece)
+            if choice.get("finish_reason"):
+                finish_reason = str(choice["finish_reason"])
+
+    if not saw_chunk:
+        raise SyncBackendError(
+            "invalid_response",
+            request_metadata={
+                **base_meta,
+                "status_code": status_code,
+                "reason": "empty_response_text",
+            },
+        )
+    if not saw_done and not finish_reason:
+        raise SyncBackendError(
+            "service_unavailable",
+            request_metadata={
+                **base_meta,
+                "status_code": status_code,
+                "reason": "incomplete_stream",
+            },
+        )
+
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": "".join(content_parts),
+    }
+    reasoning_text = "".join(reasoning_parts)
+    if reasoning_text:
+        message["reasoning_content"] = reasoning_text
+    assembled: dict[str, Any] = {
+        "id": response_id,
+        "object": "chat.completion",
+        "choices": [{
+            "index": 0,
+            "message": message,
+            "finish_reason": finish_reason,
+        }],
+    }
+    if usage:
+        assembled["usage"] = dict(usage)
+    return assembled
+
+
 class OpenAICompatibleSyncBackend:
     """Chat Completions transport for the direct ``openai_compatible`` adapter."""
 
@@ -251,7 +438,8 @@ class OpenAICompatibleSyncBackend:
     # ------------------------------------------------------------------
     def generate(self, request: SyncGenerationRequest) -> SyncGenerationResult:
         payload, request_metadata = self._build_payload(request)
-        headers = self._build_headers()
+        stream = bool(payload.get("stream"))
+        headers = self._build_headers(stream=stream)
         timeout = normalize_sync_timeout_seconds(
             self._effective_config(request).get("timeout")
         )
@@ -273,27 +461,19 @@ class OpenAICompatibleSyncBackend:
             ) from exc
         try:
             response = self._transport(http_request, timeout)
-        except (socket.timeout, TimeoutError) as exc:
-            raise SyncBackendError(
-                "timeout",
-                request_metadata={**request_metadata, "reason": "transport_timeout"},
-            ) from exc
-        except urllib.error.URLError as exc:
-            reason = getattr(exc, "reason", None)
-            category = "timeout" if isinstance(reason, (socket.timeout, TimeoutError)) else "provider_error"
+        except (
+            socket.timeout,
+            TimeoutError,
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+        ) as exc:
+            category, reason = _classify_transport_error(exc)
             raise SyncBackendError(
                 category,
                 request_metadata={
                     **request_metadata,
-                    "reason": "transport_error",
-                },
-            ) from exc
-        except OSError as exc:
-            raise SyncBackendError(
-                "provider_error",
-                request_metadata={
-                    **request_metadata,
-                    "reason": "transport_error",
+                    "reason": reason,
                 },
             ) from exc
 
@@ -319,6 +499,8 @@ class OpenAICompatibleSyncBackend:
             body_text,
             request_metadata=request_metadata,
             status_code=response.status,
+            content_type=_header_value(response.headers, "Content-Type"),
+            stream=stream,
         )
 
     async def generate_async(
@@ -353,8 +535,14 @@ class OpenAICompatibleSyncBackend:
 
         return redacted_endpoint(self._chat_completions_url())
 
-    def _build_headers(self) -> dict[str, str]:
-        return self._connection.request_headers()
+    def _build_headers(self, *, stream: bool = False) -> dict[str, str]:
+        headers = self._connection.request_headers()
+        if stream and not any(
+            str(key).casefold() == "accept"
+            for key in self._connection.extra_headers
+        ):
+            headers["Accept"] = "text/event-stream"
+        return headers
 
     def _build_payload(
         self,
@@ -378,11 +566,26 @@ class OpenAICompatibleSyncBackend:
         ignored = sorted(
             (_IGNORED_OPTION_KEYS | _GEMINI_ONLY_KEYS) & set(config)
         )
+        raw_stream = config.get("stream", False)
+        if raw_stream is None:
+            stream = False
+        elif isinstance(raw_stream, bool):
+            stream = raw_stream
+        else:
+            raise SyncBackendError(
+                "unsupported_capability",
+                request_metadata={
+                    "provider": self.provider,
+                    "reason": "invalid_stream_option",
+                },
+            )
         payload: dict[str, Any] = {
             "model": request.model,
             "messages": _build_messages(request.contents, config),
-            "stream": False,
+            "stream": stream,
         }
+        if stream:
+            payload["stream_options"] = {"include_usage": True}
         for key in REQUEST_BODY_PARAM_KEYS:
             if key in config and config[key] is not None:
                 payload[key] = config[key]
@@ -461,18 +664,31 @@ class OpenAICompatibleSyncBackend:
         *,
         request_metadata: Mapping[str, Any] | None,
         status_code: int,
+        content_type: str = "",
+        stream: bool = False,
     ) -> SyncGenerationResult:
-        try:
-            payload = json.loads(body_text)
-        except json.JSONDecodeError as exc:
-            raise SyncBackendError(
-                "invalid_response",
-                request_metadata={
-                    **dict(request_metadata or {}),
-                    "status_code": status_code,
-                    "reason": "response_not_json",
-                },
-            ) from exc
+        is_sse = stream and (
+            "text/event-stream" in content_type.casefold()
+            or body_text.lstrip().startswith(("data:", ":"))
+        )
+        if is_sse:
+            payload: Any = _assemble_sse_payload(
+                body_text,
+                request_metadata=request_metadata,
+                status_code=status_code,
+            )
+        else:
+            try:
+                payload = json.loads(body_text)
+            except json.JSONDecodeError as exc:
+                raise SyncBackendError(
+                    "invalid_response",
+                    request_metadata={
+                        **dict(request_metadata or {}),
+                        "status_code": status_code,
+                        "reason": "response_not_json",
+                    },
+                ) from exc
         if not isinstance(payload, Mapping):
             raise SyncBackendError(
                 "invalid_response",
