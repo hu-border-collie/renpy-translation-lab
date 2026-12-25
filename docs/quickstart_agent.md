@@ -361,7 +361,7 @@ Linux / macOS 激活命令为 `source .venv/bin/activate`。CLI 不需要安装 
 2. 完成[独立覆盖审阅](rpgmaker_mv_sync.md#独立覆盖审阅)，用 `coverage-review-import --file <REVIEW>` 导入并重跑 `doctor`。确认范围、模型与预算后，选择一条路线。
    - [耐久 Sync](rpgmaker_mv_sync.md#运行恢复和写回) 用 `translate-preflight --strategy sync` 预检，运行 `sync-start`，保存返回的任务标识。
    - [Gemini 直连 Batch](rpgmaker_mv_sync.md#gemini-batch) 用 `translate-preflight --strategy gemini_batch --profile <PROFILE>` 预检，再用 `build --profile <PROFILE> --skip-prepare` 建包。拿同一 manifest 依次执行 `submit`、`status`，完成后 `download`。
-3. 对同一 Sync 任务或 Batch manifest 执行 `check`。确认最新 `writeback_gate.decision=allow` 并核对预览后，才对它执行 `apply`。在副本中复测字体、分支和读档。换版或中断时按[更新与恢复](rpgmaker_mv_sync.md#更新与恢复)处理。
+3. 对同一 Sync 任务或 Batch manifest 执行 `check`。确认最新 `writeback_gate.decision=allow`（Sync 同时核对检查预览，Batch 核对检查与质量报告）后，才对它执行 `apply`。在副本中复测字体、分支和读档。换版或中断时按[更新与恢复](rpgmaker_mv_sync.md#更新与恢复)处理。
 
 ## 2. 准备配置与项目（Ren'Py）
 
