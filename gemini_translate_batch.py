@@ -172,6 +172,19 @@ SYNC_TIMEOUT_SECONDS = DEFAULT_SYNC_TIMEOUT_SECONDS
 DURABLE_SYNC_COMMANDS = frozenset(
     {'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-derive'}
 )
+QUEUE_COMMANDS = frozenset(
+    {
+        'queue-create',
+        'queue-start',
+        'queue-status',
+        'queue-pause',
+        'queue-resume',
+        'queue-stop',
+        'queue-reorder',
+        'queue-skip',
+        'queue-retry',
+    }
+)
 TRANSLATE_PREFLIGHT_COMMAND = 'translate-preflight'
 SUGARCUBE_OFFLINE_BATCH_COMMANDS = frozenset({'sugarcube-batch-build', 'sugarcube-batch-verify'})
 SUGARCUBE_MACRO_COMMANDS = frozenset({'sugarcube-macro-draft', 'sugarcube-macro-preview', 'sugarcube-macro-publish'})
@@ -258,6 +271,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         *PROFILE_COMMANDS,
         *COVERAGE_COMMANDS,
         *REVIEW_INDEX_COMMANDS,
+        *QUEUE_COMMANDS,
         TRANSLATE_PREFLIGHT_COMMAND,
         *SUGARCUBE_OFFLINE_BATCH_COMMANDS,
         *SUGARCUBE_MACRO_COMMANDS,
@@ -297,6 +311,7 @@ OFFLINE_BATCH_COMMANDS = frozenset(
         *PROFILE_COMMANDS,
         *COVERAGE_COMMANDS,
         *REVIEW_INDEX_COMMANDS,
+        *QUEUE_COMMANDS,
         TRANSLATE_PREFLIGHT_COMMAND,
         'estimate-cost',
         'preview-revisions',
@@ -24291,6 +24306,109 @@ def build_arg_parser():
     run_config_parser.add_argument('--verify', default='', metavar='PATH', help='Load and verify an existing ProjectRunConfig JSON against disk.')
     add_machine_output_argument(run_config_parser)
 
+    from execution import queue_contracts as _queue_contracts
+
+    def _add_queue_db_arg(cmd_parser):
+        cmd_parser.add_argument(
+            '--queue-db',
+            default='',
+            metavar='PATH',
+            help='Override path to the persistent queue SQLite database (default: logs/queue/queue.sqlite3).',
+        )
+
+    queue_create_parser = subparsers.add_parser(
+        'queue-create',
+        help='Create a persistent multi-project Ren\'Py queue job (no writeback).',
+    )
+    queue_create_parser.add_argument(
+        '--mode',
+        required=True,
+        choices=[m.value for m in _queue_contracts.QueueMode],
+        help='Queue execution mode.',
+    )
+    queue_create_parser.add_argument('--project-id', action='append', default=[], metavar='ID', help='Ren\'Py project ID from games_registry.json (repeatable).')
+    queue_create_parser.add_argument('--workspace', default='', metavar='DIR', help='Workspace root containing games_registry.json.')
+    queue_create_parser.add_argument('--project-root', action='append', default=[], metavar='DIR', help='Explicit Ren\'Py project path (repeatable).')
+    queue_create_parser.add_argument('--run-config', action='append', default=[], metavar='PATH', help='Frozen ProjectRunConfig JSON path (repeatable).')
+    queue_create_parser.add_argument('--bound-run-id', default='', metavar='RUN_ID', help='Bind a durable Sync run ID for single-project check_only jobs.')
+    queue_create_parser.add_argument('--isolation-root', default='', metavar='DIR', help='Override root directory for isolated per-project logs and stores.')
+    _add_queue_db_arg(queue_create_parser)
+    add_machine_output_argument(queue_create_parser)
+
+    queue_start_parser = subparsers.add_parser(
+        'queue-start',
+        help='Start a persistent queue job in a detached background worker (or --foreground).',
+    )
+    queue_start_parser.add_argument('job_id', help='Queue job ID to start.')
+    queue_start_parser.add_argument('--foreground', action='store_true', help='Run the worker in the current process instead of detaching.')
+    _add_queue_db_arg(queue_start_parser)
+    add_machine_output_argument(queue_start_parser)
+
+    queue_status_parser = subparsers.add_parser(
+        'queue-status',
+        help='Show status of one queue job or list recent queue jobs.',
+    )
+    queue_status_parser.add_argument('job_id', nargs='?', default='', help='Optional queue job ID.')
+    queue_status_parser.add_argument('--limit', type=int, default=20, help='Maximum recent jobs to list when job_id is omitted.')
+    _add_queue_db_arg(queue_status_parser)
+    add_machine_output_argument(queue_status_parser)
+
+    queue_pause_parser = subparsers.add_parser(
+        'queue-pause',
+        help='Pause a queue job immediately if idle or after the active stage.',
+    )
+    queue_pause_parser.add_argument('job_id', help='Queue job ID to pause.')
+    queue_pause_parser.add_argument('--reason', default='', help='Optional pause reason.')
+    _add_queue_db_arg(queue_pause_parser)
+    add_machine_output_argument(queue_pause_parser)
+
+    queue_resume_parser = subparsers.add_parser(
+        'queue-resume',
+        help='Resume a paused queue job (optionally starting the worker immediately).',
+    )
+    queue_resume_parser.add_argument('job_id', help='Queue job ID to resume.')
+    queue_resume_parser.add_argument('--start', action='store_true', help='Immediately start worker execution after resuming.')
+    queue_resume_parser.add_argument('--foreground', action='store_true', help='With --start, run the worker in the current process.')
+    _add_queue_db_arg(queue_resume_parser)
+    add_machine_output_argument(queue_resume_parser)
+
+    queue_stop_parser = subparsers.add_parser(
+        'queue-stop',
+        help='Stop a queue job after the active stage and prevent further dispatch.',
+    )
+    queue_stop_parser.add_argument('job_id', help='Queue job ID to stop.')
+    queue_stop_parser.add_argument('--reason', default='', help='Optional stop reason.')
+    _add_queue_db_arg(queue_stop_parser)
+    add_machine_output_argument(queue_stop_parser)
+
+    queue_reorder_parser = subparsers.add_parser(
+        'queue-reorder',
+        help='Reorder pending project items in a queue job.',
+    )
+    queue_reorder_parser.add_argument('job_id', help='Queue job ID.')
+    queue_reorder_parser.add_argument('--item-id', action='append', required=True, metavar='ITEM_ID', help='Pending item ID in desired execution order (repeatable).')
+    _add_queue_db_arg(queue_reorder_parser)
+    add_machine_output_argument(queue_reorder_parser)
+
+    queue_skip_parser = subparsers.add_parser(
+        'queue-skip',
+        help='Skip a pending, failed, or blocked item in a queue job.',
+    )
+    queue_skip_parser.add_argument('job_id', help='Queue job ID.')
+    queue_skip_parser.add_argument('item_id', help='Queue item ID to skip.')
+    queue_skip_parser.add_argument('--reason', default='', help='Optional skip reason.')
+    _add_queue_db_arg(queue_skip_parser)
+    add_machine_output_argument(queue_skip_parser)
+
+    queue_retry_parser = subparsers.add_parser(
+        'queue-retry',
+        help='Retry unfinished stages of a failed/blocked item (or all failed items).',
+    )
+    queue_retry_parser.add_argument('job_id', help='Queue job ID.')
+    queue_retry_parser.add_argument('--item-id', default='', metavar='ITEM_ID', help='Specific failed/blocked item ID (omit to retry all failed/blocked items).')
+    _add_queue_db_arg(queue_retry_parser)
+    add_machine_output_argument(queue_retry_parser)
+
     from execution import project_run_config as _project_run_config
 
     for _allowed_cmd in sorted(_project_run_config.ISOLATED_RENPY_ALLOWED_COMMANDS):
@@ -26612,6 +26730,79 @@ def _run_project_run_config_command(args):
     return payload
 
 
+def _run_queue_command(args):
+    from execution.queue_contracts import QueueError
+    from execution.queue_worker import QueueService
+
+    command = str(args.command or '')
+    queue_db = str(getattr(args, 'queue_db', '') or '').strip() or None
+    service = QueueService(db_path=queue_db)
+    try:
+        if command == 'queue-create':
+            payload = service.create_job(
+                mode=args.mode,
+                project_ids=list(getattr(args, 'project_id', None) or ()),
+                workspace=str(getattr(args, 'workspace', '') or '').strip() or None,
+                project_roots=list(getattr(args, 'project_root', None) or ()),
+                run_config_paths=list(getattr(args, 'run_config', None) or ()),
+                bound_run_id=str(getattr(args, 'bound_run_id', '') or '').strip(),
+                isolation_root=str(getattr(args, 'isolation_root', '') or '').strip() or None,
+                base_config_path=legacy.TRANSLATOR_CONFIG,
+                api_keys_file=legacy.CONFIG_FILE,
+            )
+        elif command == 'queue-start':
+            payload = service.start_job(
+                args.job_id,
+                foreground=bool(getattr(args, 'foreground', False)),
+            )
+        elif command == 'queue-status':
+            payload = service.status(
+                str(getattr(args, 'job_id', '') or '').strip() or None,
+                limit=int(getattr(args, 'limit', 20) or 20),
+            )
+        elif command == 'queue-pause':
+            payload = service.pause_job(args.job_id, reason=str(getattr(args, 'reason', '') or ''))
+        elif command == 'queue-resume':
+            payload = service.resume_job(
+                args.job_id,
+                start=bool(getattr(args, 'start', False)),
+                foreground=bool(getattr(args, 'foreground', False)),
+            )
+        elif command == 'queue-stop':
+            payload = service.stop_job(args.job_id, reason=str(getattr(args, 'reason', '') or ''))
+        elif command == 'queue-reorder':
+            payload = service.reorder_job(args.job_id, list(getattr(args, 'item_id', None) or ()))
+        elif command == 'queue-skip':
+            payload = service.skip_item(
+                args.job_id,
+                args.item_id,
+                reason=str(getattr(args, 'reason', '') or ''),
+            )
+        elif command == 'queue-retry':
+            payload = service.retry_item(
+                args.job_id,
+                str(getattr(args, 'item_id', '') or '').strip(),
+            )
+        else:
+            raise SystemExit(f'Unknown queue command: {command}')
+    except QueueError as exc:
+        raise exc.to_machine_error() from exc
+
+    payload = dict(payload)
+    payload.setdefault('queue_db', str(service.db_path))
+    if str(getattr(args, 'output', '') or '') != 'json':
+        if command == 'queue-status' and 'jobs' in payload:
+            print(f"Queue DB: {payload['queue_db']} ({len(payload['jobs'])} job(s))")
+            for row in payload['jobs']:
+                print(f"  {row['job_id']} status={row['status']} mode={row['mode']} items={row['counts'].get('total', 0)}")
+        else:
+            print(f"Queue {command}: job_id={payload.get('job_id', '')} status={payload.get('status', '')}")
+            counts = payload.get('counts') or {}
+            if counts:
+                print(f"  items: total={counts.get('total', 0)} succeeded={counts.get('succeeded', 0)} pending={counts.get('pending', 0)} failed={counts.get('failed', 0)} blocked={counts.get('blocked', 0)} skipped={counts.get('skipped', 0)} stopped={counts.get('stopped', 0)}")
+    return payload
+
+
 def _dispatch_command(parser, args):
     command = args.command
     if command is None:
@@ -26647,6 +26838,9 @@ def _dispatch_command(parser, args):
 
     if command == 'project-run-config':
         return _run_project_run_config_command(args)
+
+    if command in QUEUE_COMMANDS:
+        return _run_queue_command(args)
 
     with contextlib.ExitStack() as _isolation_stack:
         if _has_isolated_project_target_args(args):
@@ -27701,6 +27895,17 @@ def _load_machine_manifest(command, value, args):
 
 def build_machine_success_envelope(command, value, args):
     """Translate existing command return values into the versioned CLI contract."""
+
+    if command in QUEUE_COMMANDS:
+        payload = dict(value or {})
+        status = str(payload.get('status') or 'ok')
+        artifacts = _nonempty_artifacts(queue_db=payload.get('queue_db'))
+        return cli_contract.success_envelope(
+            command,
+            status=status,
+            result=payload,
+            artifacts=artifacts,
+        )
 
     if command == 'project-run-config':
         payload = dict(value or {})
@@ -28805,7 +29010,7 @@ def _collect_output_file_protected_paths(args):
         add_path(str(config_file.expanduser()) if config_file is not None else legacy.TRANSLATOR_CONFIG)
     if command == 'project-run-config' or _has_isolated_project_target_args(args):
         add_path(legacy.TRANSLATOR_CONFIG)
-    for attr in ('run_config', 'write', 'verify'):
+    for attr in ('run_config', 'write', 'verify', 'queue_db'):
         val = getattr(args, attr, None)
         if isinstance(val, str) and val.strip():
             add_path(val.strip())

@@ -36,6 +36,7 @@ from .user_copy import (
     REPAIR_RECOVERY_COPY,
     DOCTOR_RUN_COPY,
     ISOLATED_PROJECT_RUN_COPY,
+    QUEUE_MANAGEMENT_COPY,
     PROJECT_ANALYSIS_COPY,
     SUGARCUBE_PROJECT_COPY,
     SYNC_REVISION_COPY,
@@ -337,6 +338,31 @@ def _isolated_project_run_commands(
     ]
 
 
+def _queue_management_commands(
+    python_exe: str, batch_script_path: str
+) -> list[DiagnosticsCommand]:
+    if not batch_script_path:
+        return []
+    entries = (
+        ("create", ["queue-create", "--mode", "prepare_and_translate", "--project-id", "<PROJECT_ID>", "--workspace", "<WORKSPACE_ROOT>", "--output", "json"]),
+        ("start", ["queue-start", "<JOB_ID>", "--output", "json"]),
+        ("status", ["queue-status", "<JOB_ID>", "--output", "json"]),
+        ("pause", ["queue-pause", "<JOB_ID>", "--output", "json"]),
+        ("resume", ["queue-resume", "<JOB_ID>", "--start", "--output", "json"]),
+        ("stop", ["queue-stop", "<JOB_ID>", "--output", "json"]),
+        ("reorder", ["queue-reorder", "<JOB_ID>", "--item-id", "<ITEM_ID>", "--output", "json"]),
+        ("skip", ["queue-skip", "<JOB_ID>", "<ITEM_ID>", "--output", "json"]),
+        ("retry", ["queue-retry", "<JOB_ID>", "--output", "json"]),
+    )
+    return [
+        DiagnosticsCommand(
+            label=QUEUE_MANAGEMENT_COPY[key],
+            command=format_cli_command(python_exe, batch_script_path, args),
+        )
+        for key, args in entries
+    ]
+
+
 def _translate_preflight_command(
     python_exe: str, batch_script_path: str
 ) -> DiagnosticsCommand | None:
@@ -410,6 +436,7 @@ def build_cli_commands(
         commands = model_catalog_commands(python_exe=python_exe, script_path=batch_script_path)
         commands.extend(_doctor_commands(python_exe, batch_script_path))
         commands.extend(_isolated_project_run_commands(python_exe, batch_script_path))
+        commands.extend(_queue_management_commands(python_exe, batch_script_path))
         commands.extend(recovery_commands)
         commands.append(DiagnosticsCommand(
             label='导出覆盖材料（Ren\'Py / MV）',
@@ -440,6 +467,7 @@ def build_cli_commands(
         *model_catalog_commands(python_exe=python_exe, script_path=batch_script_path),
         *_doctor_commands(python_exe, batch_script_path),
         *_isolated_project_run_commands(python_exe, batch_script_path),
+        *_queue_management_commands(python_exe, batch_script_path),
         DiagnosticsCommand(
             label="项目检查（自动识别引擎并列出准备项）",
             command=format_cli_command(python_exe, batch_script_path, ["doctor"]),
@@ -1611,6 +1639,7 @@ def idle_diagnostics_context(
         commands = sugarcube_cli_commands(python_exe, batch_script_path)
     else:
         commands.extend(_isolated_project_run_commands(python_exe, batch_script_path))
+        commands.extend(_queue_management_commands(python_exe, batch_script_path))
     return DiagnosticsContext(
         status="idle",
         heading="暂无任务上下文",
@@ -1672,6 +1701,7 @@ def sync_diagnostics_context(
         message = SUGARCUBE_PROJECT_COPY['sync_message']
     else:
         commands.extend(_isolated_project_run_commands(python_exe, batch_script_path))
+        commands.extend(_queue_management_commands(python_exe, batch_script_path))
     return DiagnosticsContext(
         status=status,
         heading="同步翻译上下文",

@@ -503,3 +503,35 @@ python gemini_translate_batch.py check <RUN_ID> --run-config <RUN_CONFIG.json> -
 - 常见稳定错误码：`PROJECT_TARGET_CONFLICT`（退出码 2）、`PROJECT_TARGET_INVALID`、`PROJECT_ENGINE_MISMATCH`、`PROJECT_SNAPSHOT_CHANGED`、`PROJECT_RUN_CONFIG_INVALID`、`QUEUE_WRITEBACK_FORBIDDEN`、`PROJECT_TARGET_NOT_SUPPORTED`（均退出码 4）。
 
 Python 队列／编排调用方可通过 `execution.project_run_config.run_isolated_renpy_command(...)` 在独立子进程中执行单个项目命令。
+
+## Ren'Py 持久化后台队列（#718）
+
+需要一次管理多个 Ren'Py 项目并在后台串行执行（不依赖 GUI 常驻、严禁写回）时，使用 `queue-*` 子命令：
+
+```powershell
+# 创建队列任务（四种模式：prepare_only / translate_only / prepare_and_translate / check_only）
+python gemini_translate_batch.py queue-create --mode prepare_and_translate --project-id <ID_1> --project-id <ID_2> --workspace <WORKSPACE_ROOT> --output json --strict-exit-codes
+
+# 启动独立后台 Worker（加 --foreground 可在当前进程执行）
+python gemini_translate_batch.py queue-start <JOB_ID> --output json --strict-exit-codes
+
+# 查询状态 / 列表
+python gemini_translate_batch.py queue-status <JOB_ID> --output json
+python gemini_translate_batch.py queue-status --output json
+
+# 暂停、恢复、停止、调整顺序、跳过与重试未完成阶段
+python gemini_translate_batch.py queue-pause <JOB_ID> --output json
+python gemini_translate_batch.py queue-resume <JOB_ID> --start --output json
+python gemini_translate_batch.py queue-stop <JOB_ID> --output json
+python gemini_translate_batch.py queue-reorder <JOB_ID> --item-id <ITEM_2> --item-id <ITEM_1> --output json
+python gemini_translate_batch.py queue-skip <JOB_ID> <ITEM_ID> --reason "暂缓" --output json
+python gemini_translate_batch.py queue-retry <JOB_ID> --item-id <ITEM_ID> --output json
+```
+
+行为与安全约束：
+
+- 状态真源为 SQLite WAL 数据库（默认 `logs/queue/queue.sqlite3`，可用 `--queue-db <PATH>` 覆盖）。
+- 同一时刻通过内核锁 `worker.lock` 和 SQLite `worker_leases` 互斥，双启动不会重复领取；默认单项目串行。
+- 后台 Worker 独立于 GUI／启动进程生存。重启时先识别在途子进程 PID（存活则等待并采用原子写出的 `result.json`）；未产生结果的 `translate` 阶段标记为 `outcome_unknown` / `blocked`，绝不盲目重发。
+- `pause` 在阶段边界生效；`stop` 停止后续派发并拒绝恢复；`retry` 仅重置未完成阶段，已完成阶段不会重复执行。
+- 队列不含且禁止任何写回阶段或命令（`apply`、`apply-revisions`、`work-apply`、`work-preview`、`sync-revisions`、`repair`）。

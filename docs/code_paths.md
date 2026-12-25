@@ -106,6 +106,10 @@
 - `execution/project_run_config.py`：#717 隔离项目运行配置、Ren'Py 布局与快照校验、
   凭据引用提取、内联密钥拒绝及独立子进程 runner；回归见
   `tests/execution/test_project_run_config.py` 与 `tests/cli/test_project_run_config_cli.py`。
+- `execution/queue_contracts.py`、`execution/queue_store.py`、`execution/queue_worker.py`：#718
+  SQLite WAL 持久化队列、互斥租约、后台 Worker、崩溃/在途子进程恢复与 `QueueService`；
+  回归见 `tests/execution/test_queue_store.py`、`tests/execution/test_queue_worker.py` 与
+  `tests/cli/test_queue_cli.py`。
 - `foundation/atomic_io.py`：多文件 prepared/committed journal、strict target guard（事务外修改
   fail closed）、expected preimage 与 post-commit validator；P1/P2 之外的 apply/revision
   也继续复用同一恢复内核。

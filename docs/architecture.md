@@ -70,6 +70,9 @@ PR #564 按职责组织 GUI；启动入口仍为 `python -m gui_qt`。
 - `execution/project_run_config.py`（#717）提供单次显式 Ren'Py 目标的隔离运行配置
   （`ProjectRunConfig`）、快照校验、凭据引用检查、冲突防撞 `project_key` 和独立子进程调用；
   全局 `translator_config.json` 保持只读，且隔离执行禁止写回命令。
+- `execution/queue_contracts.py`、`execution/queue_store.py`、`execution/queue_worker.py`（#718）
+  提供 SQLite WAL 持久化队列、内核锁 + 租约双保险、独立后台 Worker、在途子进程恢复与共享 `QueueService`；
+  CLI 与未来 GUI 共用同一套状态机与禁写回约束。
 
 迁移和兼容用法见[模型配置迁移](model_config_migration.md)；
 schema 的设计边界见[#348 合同](plans/issue-348-model-routing-config-contract.md)。

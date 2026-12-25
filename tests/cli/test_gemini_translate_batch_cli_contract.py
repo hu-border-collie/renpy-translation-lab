@@ -112,6 +112,22 @@ class BatchCliContractTests(unittest.TestCase):
             "final-review-create-revisions",
         }:
             return [command, "campaign-manifest.json"]
+        if command == "queue-create":
+            return [command, "--mode", "prepare_only", "--project-id", "demo"]
+        if command in {
+            "queue-start",
+            "queue-pause",
+            "queue-resume",
+            "queue-stop",
+            "queue-retry",
+        }:
+            return [command, "qjob-demo"]
+        if command == "queue-status":
+            return [command]
+        if command == "queue-reorder":
+            return [command, "qjob-demo", "--item-id", "qitem-1"]
+        if command == "queue-skip":
+            return [command, "qjob-demo", "qitem-1"]
         return [command]
 
     def test_core_commands_accept_json_output_after_subcommand(self):
@@ -3119,6 +3135,14 @@ class BatchCliContractTests(unittest.TestCase):
                                 return_value={"status": "ready", "entry_count": 0},
                             )
                         )
+                    elif command in batch.QUEUE_COMMANDS:
+                        handler_patches.append(
+                            mock.patch.object(
+                                batch,
+                                "_run_queue_command",
+                                return_value={"status": "ready"},
+                            )
+                        )
                     elif command == "export-revision-corpus":
                         handler_patches.append(
                             mock.patch.object(
@@ -3302,6 +3326,8 @@ class BatchCliContractTests(unittest.TestCase):
                             ]
                         elif command in batch.REVIEW_INDEX_COMMANDS:
                             argv = self._machine_command_argv(command)
+                        elif command in batch.QUEUE_COMMANDS:
+                            argv = self._machine_command_argv(command)
                         elif command == "translate-preflight":
                             argv = ["translate-preflight", "--strategy", "sync"]
                         elif command == "profiles-show":
@@ -3365,6 +3391,7 @@ class BatchCliContractTests(unittest.TestCase):
                     "export-reuse-results",
                     *batch.PROFILE_COMMANDS,
                     *batch.REVIEW_INDEX_COMMANDS,
+                    *batch.QUEUE_COMMANDS,
                     *batch.external_translation_work.COMMANDS,
                 }:
                     # Read-only export takes an early dispatch path that must
