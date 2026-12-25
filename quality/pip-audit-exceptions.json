@@ -28,6 +28,13 @@
       ],
       "reason": "Transitive cryptography pin currently locked at 49.0.0 across CLI/GUI/LiteLLM profiles. Upgrade requires regenerating hashed locks in a dedicated dependency PR; not introduced by PR-Agent enablement.",
       "review_by": "2026-08-25"
+    },
+    {
+      "id": "GHSA-rr9w-vmjp-9cg9",
+      "package": "pillow",
+      "fix_versions": [],
+      "reason": "Optional relation-analyzer lock only (pillow==13.0.0); no upstream fix released yet. Repository only uses PIL.Image and does not call PIL.ImageMath. Remove once a patched Pillow release is available and locks are regenerated.",
+      "review_by": "2027-01-31"
     }
   ]
 }
