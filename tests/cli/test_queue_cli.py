@@ -163,6 +163,8 @@ class QueueCliTests(unittest.TestCase):
         expected = {
             "queue-create",
             "queue-prepare",
+            "queue-translate",
+            "queue-check",
             "queue-start",
             "queue-status",
             "queue-pause",
@@ -175,6 +177,37 @@ class QueueCliTests(unittest.TestCase):
         self.assertTrue(expected.issubset(caps.keys()))
         for name in expected:
             self.assertTrue(caps[name]["machine_output"])
+
+    def test_queue_check_only_refuses_missing_and_latest_bound_run_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = _seed_renpy_project(root / "Game_CheckCli", text="Hello Check.")
+            cfg_path = root / "translator_config.json"
+            cfg_path.write_text(json.dumps({"engine": "renpy", "game_root": str(root / "other")}), encoding="utf-8")
+            keys_path = root / "api_keys.json"
+            keys_path.write_text(json.dumps({"api_keys": []}), encoding="utf-8")
+            db_path = root / "queue.sqlite3"
+            with (
+                mock.patch.object(runtime, "TRANSLATOR_CONFIG", str(cfg_path)),
+                mock.patch.object(runtime, "CONFIG_FILE", str(keys_path)),
+            ):
+                code, env = self._run_json(
+                    ["queue-create", "--mode", "check_only", "--project-root", str(proj), "--queue-db", str(db_path), "--output", "json"]
+                )
+                self.assertNotEqual(code, 0)
+                self.assertEqual(env["error"]["code"], "QUEUE_CHECK_RUN_ID_REQUIRED")
+
+                code_lat, env_lat = self._run_json(
+                    ["queue-create", "--mode", "check_only", "--project-root", str(proj), "--bound-run-id", "latest", "--queue-db", str(db_path), "--output", "json"]
+                )
+                self.assertNotEqual(code_lat, 0)
+                self.assertEqual(env_lat["error"]["code"], "QUEUE_CHECK_RUN_ID_REQUIRED")
+
+                chk_code, chk_env = self._run_json(
+                    ["queue-check", "--project-root", str(proj), "--run-id", "latest", "--output", "json"]
+                )
+                self.assertNotEqual(chk_code, 0)
+                self.assertEqual(chk_env["error"]["code"], "QUEUE_CHECK_RUN_ID_REQUIRED")
 
     def test_queue_prepare_cli_and_mutual_exclusion(self):
         with tempfile.TemporaryDirectory() as tmp:

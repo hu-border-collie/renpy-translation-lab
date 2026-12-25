@@ -498,6 +498,14 @@ class QueueStore:
                     details={"project_key": project_key},
                 )
             seen_keys.add(project_key)
+            bound_run_id = str(raw.get("bound_run_id") or "").strip()
+            if resolved_mode is QueueMode.CHECK_ONLY:
+                if not bound_run_id or bound_run_id.lower() in {"latest", "--latest"}:
+                    raise QueueError(
+                        QueueErrorCode.QUEUE_CHECK_RUN_ID_REQUIRED,
+                        f"Queue mode 'check_only' requires an explicit non-latest bound_run_id for item '{project_key}'.",
+                        details={"project_key": project_key, "bound_run_id": bound_run_id},
+                    )
             normalized_items.append(
                 {
                     "project_id": str(raw.get("project_id") or "").strip(),
@@ -505,7 +513,7 @@ class QueueStore:
                     "project_name": str(raw.get("project_name") or "").strip(),
                     "project_root": project_root,
                     "run_config_path": str(raw.get("run_config_path") or "").strip(),
-                    "bound_run_id": str(raw.get("bound_run_id") or "").strip(),
+                    "bound_run_id": bound_run_id,
                 }
             )
 
@@ -616,16 +624,36 @@ class QueueStore:
             item = dict(row)
             item_stages = stages_by_item.get(item["item_id"], [])
             item["stages"] = item_stages
+            item["client_token"] = f"queue:{job_id}:{item['item_id']}"
             readiness = ""
             readiness_reason = ""
+            valid_translations: dict[str, Any] = {}
+            check_conclusion: dict[str, Any] = {}
+            quality_warnings: dict[str, Any] = {}
             for st in item_stages:
-                if st.get("stage_name") == "prepare" and isinstance(st.get("result"), dict):
-                    res = st["result"]
-                    readiness = str(res.get("readiness") or "")
-                    readiness_reason = str(res.get("readiness_reason") or "")
-                    break
+                res = st.get("result") if isinstance(st.get("result"), dict) else {}
+                sname = st.get("stage_name")
+                if sname == "prepare" and res:
+                    readiness = str(res.get("readiness") or readiness)
+                    readiness_reason = str(res.get("readiness_reason") or readiness_reason)
+                elif sname == "translate" and res:
+                    if not readiness and res.get("readiness"):
+                        readiness = str(res.get("readiness") or "")
+                        readiness_reason = str(res.get("readiness_reason") or "")
+                    if isinstance(res.get("valid_translations"), dict):
+                        valid_translations = dict(res["valid_translations"])
+                elif sname == "check" and res:
+                    if isinstance(res.get("valid_translations"), dict):
+                        valid_translations = dict(res["valid_translations"])
+                    if isinstance(res.get("check_conclusion"), dict):
+                        check_conclusion = dict(res["check_conclusion"])
+                    if isinstance(res.get("quality_warnings"), dict):
+                        quality_warnings = dict(res["quality_warnings"])
             item["readiness"] = readiness
             item["readiness_reason"] = readiness_reason
+            item["valid_translations"] = valid_translations
+            item["check_conclusion"] = check_conclusion
+            item["quality_warnings"] = quality_warnings
             items.append(item)
             counts["total"] += 1
             st_key = str(item["status"])
@@ -951,6 +979,7 @@ class QueueStore:
                     "run_config_path": str(item_row["run_config_path"] or ""),
                     "bound_run_id": str(item_row["bound_run_id"] or ""),
                     "active_run_id": str(item_row["active_run_id"] or ""),
+                    "client_token": f"queue:{job_id}:{item_id}",
                     "stage_name": stage_name,
                     "stage_order": int(stage_row["stage_order"]),
                     "ordinal": ordinal,
@@ -1056,6 +1085,12 @@ class QueueStore:
                 ),
             )
 
+            if effective_run_id:
+                conn.execute(
+                    "UPDATE job_items SET active_run_id = ?, updated_at = ? WHERE item_id = ?",
+                    (effective_run_id, now, item_id),
+                )
+
             if resolved_status is AttemptStatus.SUCCEEDED:
                 conn.execute(
                     "UPDATE item_stages SET status = ?, run_id = CASE WHEN ? != '' THEN ? ELSE run_id END, "
@@ -1063,14 +1098,9 @@ class QueueStore:
                     "WHERE item_id = ? AND stage_name = ?",
                     (StageStatus.SUCCEEDED.value, effective_run_id, effective_run_id, res_json, now, item_id, stage_name),
                 )
-                if effective_run_id:
-                    conn.execute(
-                        "UPDATE job_items SET active_run_id = ?, updated_at = ? WHERE item_id = ?",
-                        (effective_run_id, now, item_id),
-                    )
-                if stage_name == "prepare" and isinstance(result, Mapping):
+                if stage_name in {"prepare", "translate"} and isinstance(result, Mapping):
                     updated_cfg = str(result.get("updated_run_config_path") or "").strip()
-                    if updated_cfg:
+                    if stage_name == "prepare" and updated_cfg:
                         conn.execute(
                             "UPDATE job_items SET run_config_path = ?, updated_at = ? WHERE item_id = ?",
                             (updated_cfg, now, item_id),
@@ -1110,9 +1140,9 @@ class QueueStore:
                     )
             elif resolved_status in {AttemptStatus.BLOCKED, AttemptStatus.OUTCOME_UNKNOWN}:
                 conn.execute(
-                    "UPDATE item_stages SET status = ?, error_code = ?, error_message = ?, "
-                    "result_json = ?, updated_at = ? WHERE item_id = ? AND stage_name = ?",
-                    (StageStatus.BLOCKED.value, str(error_code or ""), str(error_message or ""), res_json, now, item_id, stage_name),
+                    "UPDATE item_stages SET status = ?, run_id = CASE WHEN ? != '' THEN ? ELSE run_id END, "
+                    "error_code = ?, error_message = ?, result_json = ?, updated_at = ? WHERE item_id = ? AND stage_name = ?",
+                    (StageStatus.BLOCKED.value, effective_run_id, effective_run_id, str(error_code or ""), str(error_message or ""), res_json, now, item_id, stage_name),
                 )
                 conn.execute(
                     "UPDATE job_items SET status = ?, error_code = ?, error_message = ?, updated_at = ? "
@@ -1121,9 +1151,9 @@ class QueueStore:
                 )
             elif resolved_status is AttemptStatus.INTERRUPTED:
                 conn.execute(
-                    "UPDATE item_stages SET status = ?, error_code = ?, error_message = ?, updated_at = ? "
-                    "WHERE item_id = ? AND stage_name = ?",
-                    (StageStatus.PENDING.value, str(error_code or ""), str(error_message or ""), now, item_id, stage_name),
+                    "UPDATE item_stages SET status = ?, run_id = CASE WHEN ? != '' THEN ? ELSE run_id END, "
+                    "error_code = ?, error_message = ?, updated_at = ? WHERE item_id = ? AND stage_name = ?",
+                    (StageStatus.PENDING.value, effective_run_id, effective_run_id, str(error_code or ""), str(error_message or ""), now, item_id, stage_name),
                 )
                 conn.execute(
                     "UPDATE job_items SET status = ?, error_code = ?, error_message = ?, updated_at = ? "
@@ -1141,9 +1171,9 @@ class QueueStore:
                 )
             else:
                 conn.execute(
-                    "UPDATE item_stages SET status = ?, error_code = ?, error_message = ?, "
-                    "result_json = ?, updated_at = ? WHERE item_id = ? AND stage_name = ?",
-                    (StageStatus.FAILED.value, str(error_code or ""), str(error_message or ""), res_json, now, item_id, stage_name),
+                    "UPDATE item_stages SET status = ?, run_id = CASE WHEN ? != '' THEN ? ELSE run_id END, "
+                    "error_code = ?, error_message = ?, result_json = ?, updated_at = ? WHERE item_id = ? AND stage_name = ?",
+                    (StageStatus.FAILED.value, effective_run_id, effective_run_id, str(error_code or ""), str(error_message or ""), res_json, now, item_id, stage_name),
                 )
                 conn.execute(
                     "UPDATE job_items SET status = ?, error_code = ?, error_message = ?, updated_at = ? "
@@ -1168,6 +1198,43 @@ class QueueStore:
             )
             self._finalize_job_if_idle(conn, job_id, now)
             return self._build_job_snapshot(conn, job_id)
+
+    def bind_item_active_run_id(
+        self,
+        item_id: str,
+        run_id: str,
+        *,
+        stage_name: str = "translate",
+    ) -> None:
+        """Persist the discovered durable Sync ``run_id`` on the item and stage."""
+        clean_run_id = str(run_id or "").strip()
+        if not clean_run_id:
+            return
+        now = utcnow_iso()
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT job_id FROM job_items WHERE item_id = ?",
+                (item_id,),
+            ).fetchone()
+            if row is None:
+                return
+            conn.execute(
+                "UPDATE job_items SET active_run_id = ?, updated_at = ? WHERE item_id = ?",
+                (clean_run_id, now, item_id),
+            )
+            conn.execute(
+                "UPDATE item_stages SET run_id = ?, updated_at = ? WHERE item_id = ? AND stage_name = ?",
+                (clean_run_id, now, item_id, stage_name),
+            )
+            self._record_event(
+                conn,
+                job_id=str(row["job_id"]),
+                item_id=item_id,
+                stage_name=stage_name,
+                event_type="run_id_bound",
+                payload={"run_id": clean_run_id},
+                now=now,
+            )
 
     def list_inflight_attempts(self, job_id: str | None = None) -> list[dict[str, Any]]:
         """Return all attempts currently in ``claimed`` or ``running`` status."""

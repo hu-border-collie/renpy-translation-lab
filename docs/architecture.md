@@ -77,6 +77,11 @@ PR #564 按职责组织 GUI；启动入口仍为 `python -m gui_qt`。
   拒绝未知自定义/shell 命令、内置受信任 `.rpa` 解包、人工译文模板保护（`isolate`/`block`）、
   严格区分离线与可能计费步骤（`--local-only` 默认零模型/embedding 调用）、通过
   `prepare_receipt.json` 复用匹配产物，并输出 `ready` / `no_translation_needed` / `blocked`。
+- `execution/queue_execution.py`（#720）统一队列 `translate` / `check` 阶段与
+  `queue-translate` / `queue-check` 子命令：使用确定性 `client_token` 绑定 `run_id`，
+  恢复时先核对磁盘既有 Durable Sync 运行（已完成直接采用、可续跑走 `sync-resume`、
+  `in_flight` / `outcome_unknown` 拒绝重发）；`check` 强绑定显式 `run_id`（禁止 `latest`），
+  零模型调用且分别输出有效译文、检查结论和质量告警，全程不写回。
 
 迁移和兼容用法见[模型配置迁移](model_config_migration.md)；
 schema 的设计边界见[#348 合同](plans/issue-348-model-routing-config-contract.md)。

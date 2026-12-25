@@ -273,6 +273,8 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         *REVIEW_INDEX_COMMANDS,
         *QUEUE_COMMANDS,
         'queue-prepare',
+        'queue-translate',
+        'queue-check',
         TRANSLATE_PREFLIGHT_COMMAND,
         *SUGARCUBE_OFFLINE_BATCH_COMMANDS,
         *SUGARCUBE_MACRO_COMMANDS,
@@ -314,6 +316,7 @@ OFFLINE_BATCH_COMMANDS = frozenset(
         *REVIEW_INDEX_COMMANDS,
         *QUEUE_COMMANDS,
         'queue-prepare',
+        'queue-check',
         TRANSLATE_PREFLIGHT_COMMAND,
         'estimate-cost',
         'preview-revisions',
@@ -24357,7 +24360,7 @@ def build_arg_parser():
     queue_create_parser.add_argument('--workspace', default='', metavar='DIR', help='Workspace root containing games_registry.json.')
     queue_create_parser.add_argument('--project-root', action='append', default=[], metavar='DIR', help='Explicit Ren\'Py project path (repeatable).')
     queue_create_parser.add_argument('--run-config', action='append', default=[], metavar='PATH', help='Frozen ProjectRunConfig JSON path (repeatable).')
-    queue_create_parser.add_argument('--bound-run-id', default='', metavar='RUN_ID', help='Bind a durable Sync run ID for single-project check_only jobs.')
+    queue_create_parser.add_argument('--bound-run-id', action='append', default=[], metavar='RUN_ID', help='Bind an explicit durable Sync run ID for check_only jobs (repeatable, one per project).')
     queue_create_parser.add_argument('--isolation-root', default='', metavar='DIR', help='Override root directory for isolated per-project logs and stores.')
     _add_queue_prepare_args(queue_create_parser)
     _add_queue_db_arg(queue_create_parser)
@@ -24369,6 +24372,22 @@ def build_arg_parser():
     )
     _add_queue_prepare_args(queue_prepare_parser)
     add_machine_output_argument(queue_prepare_parser)
+
+    queue_translate_parser = subparsers.add_parser(
+        'queue-translate',
+        help='Run isolated P4 Durable Sync translation (or adopt/resume existing run) without writeback.',
+    )
+    queue_translate_parser.add_argument('--client-token', default='', metavar='TOKEN', help='Deterministic Durable Sync client token (e.g. queue:<job_id>:<item_id>).')
+    queue_translate_parser.add_argument('--run-id', default='', metavar='RUN_ID', help='Existing durable Sync run ID to inspect/resume.')
+    queue_translate_parser.add_argument('--run-id-file', default='', metavar='PATH', help='Path to write durable Sync run ID before execution starts.')
+    add_machine_output_argument(queue_translate_parser)
+
+    queue_check_parser = subparsers.add_parser(
+        'queue-check',
+        help='Run offline P4 check against an explicit durable Sync run ID (zero model calls, no writeback).',
+    )
+    queue_check_parser.add_argument('--run-id', required=True, metavar='RUN_ID', help='Explicit durable Sync run ID to check (implicit latest is forbidden).')
+    add_machine_output_argument(queue_check_parser)
 
     queue_start_parser = subparsers.add_parser(
         'queue-start',
@@ -26840,6 +26859,97 @@ def run_queue_prepare(args):
     return payload
 
 
+def _resolve_active_or_base_run_config():
+    from execution import project_run_config as prc
+
+    run_cfg = _ACTIVE_ISOLATED_RUN_CONFIG
+    if run_cfg is not None:
+        return run_cfg
+    if not legacy.BASE_DIR:
+        raise cli_contract.MachineContractError(
+            'No Ren\'Py project target resolved; pass --run-config, --project-id, or --project-root.',
+            code_name=prc.ERROR_TARGET_INVALID,
+            suggested_action='pass_project_target',
+            semantic_exit_code=cli_contract.EXIT_USAGE,
+        )
+    try:
+        return prc.resolve_project_run_config(
+            project_root=legacy.BASE_DIR,
+            base_config_path=legacy.TRANSLATOR_CONFIG,
+            api_keys_file=legacy.CONFIG_FILE,
+        )
+    except prc.ProjectRunConfigError as exc:
+        raise exc.to_machine_error() from exc
+
+
+def run_queue_translate(args):
+    from execution.queue_contracts import QueueError
+    from execution.queue_execution import run_project_translate
+
+    legacy.load_translator_settings(persist_corrected_game_root=False)
+    legacy.load_glossary()
+    load_batch_settings(tolerate_routing_errors=True)
+    run_cfg = _resolve_active_or_base_run_config()
+    try:
+        payload = run_project_translate(
+            run_cfg,
+            client_token=str(getattr(args, 'client_token', '') or '').strip(),
+            existing_run_id=str(getattr(args, 'run_id', '') or '').strip(),
+            run_id_file=str(getattr(args, 'run_id_file', '') or '').strip(),
+        )
+    except QueueError as exc:
+        raise exc.to_machine_error() from exc
+
+    if str(getattr(args, 'output', '') or '') != 'json':
+        vt = payload.get('valid_translations') or {}
+        print(
+            f"Queue translate: status={payload.get('status', '')} "
+            f"run_id={payload.get('run_id', '')} action={payload.get('action', '')}"
+        )
+        print(
+            f"  valid_translations: accepted={vt.get('accepted_items', 0)}/{vt.get('expected_items', 0)} "
+            f"unresolved={vt.get('unresolved_items', 0)} unknown={vt.get('outcome_unknown_items', 0)}"
+        )
+    return payload
+
+
+def run_queue_check(args):
+    from execution.queue_contracts import QueueError
+    from execution.queue_execution import run_project_check
+
+    legacy.load_translator_settings(persist_corrected_game_root=False)
+    legacy.load_glossary()
+    load_batch_settings(tolerate_routing_errors=True)
+    run_cfg = _resolve_active_or_base_run_config()
+    try:
+        payload = run_project_check(
+            run_cfg,
+            run_id=str(getattr(args, 'run_id', '') or '').strip(),
+        )
+    except QueueError as exc:
+        raise exc.to_machine_error() from exc
+
+    if str(getattr(args, 'output', '') or '') != 'json':
+        vt = payload.get('valid_translations') or {}
+        cc = payload.get('check_conclusion') or {}
+        qw = payload.get('quality_warnings') or {}
+        gate = cc.get('writeback_gate') or {}
+        print(
+            f"Queue check: status={payload.get('status', '')} run_id={payload.get('run_id', '')} "
+            f"check_status={cc.get('check_status', '')} writeback_gate={gate.get('decision', '')} "
+            f"writeback_executed={payload.get('writeback_executed', False)}"
+        )
+        print(
+            f"  valid_translations: accepted={vt.get('accepted_items', 0)}/{vt.get('expected_items', 0)} "
+            f"valid={vt.get('valid_count', 0)} failed={vt.get('failed_count', 0)}"
+        )
+        print(
+            f"  quality_warnings: total={qw.get('quality_findings_count', 0)} "
+            f"warnings={qw.get('warning_count', 0)} blockers={qw.get('blocker_count', 0)}"
+        )
+    return payload
+
+
 def _run_queue_command(args):
     from execution.queue_contracts import QueueError
     from execution.queue_worker import QueueService
@@ -26850,13 +26960,15 @@ def _run_queue_command(args):
     try:
         if command == 'queue-create':
             prep_opts = _parse_prepare_options_from_args(args)
+            raw_bound = list(getattr(args, 'bound_run_id', None) or ())
             payload = service.create_job(
                 mode=args.mode,
                 project_ids=list(getattr(args, 'project_id', None) or ()),
                 workspace=str(getattr(args, 'workspace', '') or '').strip() or None,
                 project_roots=list(getattr(args, 'project_root', None) or ()),
                 run_config_paths=list(getattr(args, 'run_config', None) or ()),
-                bound_run_id=str(getattr(args, 'bound_run_id', '') or '').strip(),
+                bound_run_id=raw_bound[0] if len(raw_bound) == 1 else '',
+                bound_run_ids=raw_bound,
                 isolation_root=str(getattr(args, 'isolation_root', '') or '').strip() or None,
                 base_config_path=legacy.TRANSLATOR_CONFIG,
                 api_keys_file=legacy.CONFIG_FILE,
@@ -26916,8 +27028,18 @@ def _run_queue_command(args):
                 for item in payload.get('items') or ():
                     readiness = item.get('readiness') or ''
                     reason = item.get('readiness_reason') or item.get('error_message') or ''
-                    if readiness or reason:
-                        print(f"  - {item.get('project_id') or item.get('project_key')}: status={item.get('status')} readiness={readiness or '-'} reason={reason}")
+                    active_run = item.get('active_run_id') or item.get('bound_run_id') or ''
+                    vt = item.get('valid_translations') or {}
+                    cc = item.get('check_conclusion') or {}
+                    qw = item.get('quality_warnings') or {}
+                    if readiness or reason or active_run or vt or cc:
+                        print(f"  - {item.get('project_id') or item.get('project_key')}: status={item.get('status')} readiness={readiness or '-'} run_id={active_run or '-'} reason={reason}")
+                        if vt:
+                            print(f"      valid_translations: accepted={vt.get('accepted_items', 0)}/{vt.get('expected_items', 0)} valid={vt.get('valid_count', 0)} failed={vt.get('failed_count', 0)}")
+                        if cc:
+                            print(f"      check_conclusion: status={cc.get('check_status', '')} gate={(cc.get('writeback_gate') or {}).get('decision', '')} writeback_executed={cc.get('writeback_executed', False)}")
+                        if qw:
+                            print(f"      quality_warnings: total={qw.get('quality_findings_count', 0)} warnings={qw.get('warning_count', 0)} blockers={qw.get('blocker_count', 0)}")
     return payload
 
 
@@ -27104,6 +27226,12 @@ def _dispatch_command_scoped(parser, args, command):
 
     if command == 'queue-prepare':
         return run_queue_prepare(args)
+
+    if command == 'queue-translate':
+        return run_queue_translate(args)
+
+    if command == 'queue-check':
+        return run_queue_check(args)
 
     if command in {
         'final-review-build',
@@ -28024,6 +28152,32 @@ def build_machine_success_envelope(command, value, args):
             prepare_receipt=payload.get('prepare_receipt_path'),
             updated_run_config=payload.get('updated_run_config_path'),
             isolated_template_dir=payload.get('isolated_template_dir'),
+        )
+        return cli_contract.success_envelope(
+            command,
+            status=status,
+            result=payload,
+            artifacts=artifacts,
+        )
+
+    if command == 'queue-translate':
+        payload = dict(value or {})
+        status = str(payload.get('status') or 'completed')
+        return cli_contract.success_envelope(
+            command,
+            status=status,
+            result=payload,
+        )
+
+    if command == 'queue-check':
+        payload = dict(value or {})
+        status = str(payload.get('status') or 'checked')
+        raw_artifacts = dict(payload.get('artifacts') or {})
+        artifacts = _nonempty_artifacts(
+            manifest=raw_artifacts.get('manifest'),
+            check_report=raw_artifacts.get('check_report'),
+            quality_findings=raw_artifacts.get('quality_findings'),
+            preview_html=raw_artifacts.get('preview_html'),
         )
         return cli_contract.success_envelope(
             command,

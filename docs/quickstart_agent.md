@@ -554,3 +554,21 @@ python gemini_translate_batch.py queue-create --mode prepare_and_translate --pro
 - **自定义命令拒绝**：任何 `prepare.unpack_command`、`prepare.template_command` 或 `prepare.allow_shell_commands=true` 均立即阻塞（`PREPARE_UNTRUSTED_CUSTOM_COMMAND`），不启动子进程。
 - **重复运行复用**：匹配 `prepare_receipt.json`（版本、源码与 TL 摘要及策略一致）时直接复用已完成产物，跳过 SDK 与计费步骤。
 - **就绪结果**：`ready`（可进入翻译）、`no_translation_needed`（零待译且覆盖已确认；队列后续阶段自动跳过）、`blocked`（附明确原因；单项阻塞不影响其余项目继续运行）。
+
+### 串行 Durable Sync 执行、断点续跑与批量检查（#720）
+
+队列 `translate` / `check` 阶段与独立子命令共用 `execution.queue_execution`：
+
+```powershell
+# 单项目耐久同步翻译（确定性 client token，支持已有运行采用/续跑，不写回）
+python gemini_translate_batch.py queue-translate --project-root <PROJECT_ROOT> --client-token queue:<JOB_ID>:<ITEM_ID> --output json
+
+# 绑定指定 Durable Sync 运行执行离线检查（零模型调用、禁止隐式 latest、不写回）
+python gemini_translate_batch.py queue-check --project-root <PROJECT_ROOT> --run-id <RUN_ID> --output json
+
+# 多项目仅检查队列（每个项目必须提供显式 --bound-run-id）
+python gemini_translate_batch.py queue-create --mode check_only --project-root <P1> --bound-run-id <RUN_1> --project-root <P2> --bound-run-id <RUN_2> --output json
+```
+
+- **恢复与防重发**：每次翻译绑定 `client_token = queue:<job_id>:<item_id>` 与 `run_id_file`。重启或重试时先核对磁盘既有 Durable Sync 运行：未落盘可安全重置重试；已完成直接采用；存在干净待译块时通过 `sync-resume` 续跑；存在 `in_flight` 或 `outcome_unknown` 请求时阻塞，绝不盲目重发。
+- **仅检查三段报告**：`check` 强绑定显式 `run_id`，拒绝空值与 `latest`；零模型调用，分别输出 `valid_translations`（有效译文）、`check_conclusion`（检查结论）与 `quality_warnings`（质量告警）。即使 `writeback_gate.decision=allow`，队列也绝不调用 `apply` 或 `work-apply`。

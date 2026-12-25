@@ -130,6 +130,10 @@ class BatchCliContractTests(unittest.TestCase):
             return [command, "qjob-demo", "qitem-1"]
         if command == "queue-prepare":
             return [command, "--project-root", "demo_project", "--local-only"]
+        if command == "queue-translate":
+            return [command, "--client-token", "queue:demo:item"]
+        if command == "queue-check":
+            return [command, "--run-id", "sync-run-v1-00000000-0000-0000-0000-000000000000"]
         return [command]
 
     def test_core_commands_accept_json_output_after_subcommand(self):
@@ -3153,6 +3157,14 @@ class BatchCliContractTests(unittest.TestCase):
                                 return_value={"status": "ready", "readiness": "ready"},
                             )
                         )
+                    elif command == "queue-check":
+                        handler_patches.append(
+                            mock.patch.object(
+                                batch,
+                                "run_queue_check",
+                                return_value={"status": "checked"},
+                            )
+                        )
                     elif command == "export-revision-corpus":
                         handler_patches.append(
                             mock.patch.object(
@@ -3340,6 +3352,8 @@ class BatchCliContractTests(unittest.TestCase):
                             argv = self._machine_command_argv(command)
                         elif command == "queue-prepare":
                             argv = ["queue-prepare", "--local-only"]
+                        elif command == "queue-check":
+                            argv = self._machine_command_argv(command)
                         elif command == "translate-preflight":
                             argv = ["translate-preflight", "--strategy", "sync"]
                         elif command == "profiles-show":
@@ -3405,6 +3419,7 @@ class BatchCliContractTests(unittest.TestCase):
                     *batch.REVIEW_INDEX_COMMANDS,
                     *batch.QUEUE_COMMANDS,
                     "queue-prepare",
+                    "queue-check",
                     *batch.external_translation_work.COMMANDS,
                 }:
                     # Read-only export takes an early dispatch path that must
