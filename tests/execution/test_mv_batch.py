@@ -306,7 +306,7 @@ class MvBatchTests(unittest.TestCase):
     def test_reuse_split(self):
         self.enable_reuse()
         self.check_split()
-        events = json.loads((self.target / 'data/Map001.json').read_text())['events']
+        events = json.loads((self.target / 'data/Map001.json').read_text(encoding='utf-8'))['events']
         self.assertEqual(events[1]['pages'], events[2]['pages'])
 
     def test_reuse_retry(self):
