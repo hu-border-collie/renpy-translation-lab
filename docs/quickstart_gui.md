@@ -2,7 +2,7 @@
 
 文档地图：[docs/README.md](README.md)
 
-本文面向第一次通过图形工作台使用 Ren'Py Translation Lab 的用户，目标是从源码安装到完成一次**经过安全检查的 Batch 翻译**。完整界面说明见 [GUI 工作台](gui_workbench.md)，配置字段说明见 [安装与本地配置](setup.md)。
+安装工作台后，RPG Maker MV 用户可选择耐久 Sync 或 Gemini 直连 Batch，Ren'Py 用户可按编号步骤完成一次 Batch 翻译。完整界面说明见 [GUI 工作台](gui_workbench.md)，配置字段说明见 [安装与本地配置](setup.md)。
 
 ## 开始前
 
@@ -10,9 +10,9 @@
 
 - Python 3.11 或更高版本；
 - 一份待处理游戏的**副本或备份**；
-- 可用的 Gemini API Key；
-- 游戏的 `work` 目录，通常包含 `game/tl/<language>/`；如果只有 `original/game`，也可以稍后通过 GUI 准备 `work`；
-- 如需从原始脚本生成 TL 模板，准备 Ren'Py SDK 路径。
+- 所选模型的凭据，Gemini Batch 需要 Gemini 直连配置；
+- RPG Maker MV 需要可信原版、独立目标副本和已核对的核心／插件清单，安装后进入 [MV 步骤](#rpg-maker-mv)；
+- Ren'Py 需要 `work` 目录，通常包含 `game/tl/<language>/`。如果只有 `original/game`，可稍后通过 GUI 准备 `work`。生成 TL 模板还需 Ren'Py SDK。
 
 本项目以源码形式运行，目前没有零配置安装包，也不负责游戏解包或重打包。
 
@@ -32,7 +32,14 @@ Linux / macOS 激活命令为 `source .venv/bin/activate`。未安装推荐字�
 
 ![Ren'Py Translation Lab 图形工作台（Fluent 2 浅色主题）](images/gui/workbench_light.png)
 
-## 2. 选择项目
+## RPG Maker MV
+
+1. 对照[首期支持矩阵](rpgmaker_mv_sync.md#首期支持矩阵)确认核心、插件和文本范围。在「项目与环境」点击「指定本地目录…」（或在「设置 → 项目列表」切换后返回「项目与环境」）选择目标副本，点击「准备 MV 项目」，选择原版与兼容性清单，点击「保存并检查文本范围」。可在「设置 → 项目」复核源目录、清单和可选显示字段。
+2. 在「项目与环境」点击「导出覆盖材料」。完成[独立审阅](rpgmaker_mv_sync.md#独立覆盖审阅)后，用「导入核对结果」载入记录，再运行环境检查。未支持候选仍需单独核对。
+3. 先在「设置 → 密钥 / 模型与供应商」配置凭据与模型，再到「翻译」选择主模型和「同步」或「Gemini Batch」。预检后确认范围与费用再启动。任务完成后检查结果，只有最新检查允许写回（同步同时核对检查预览，Gemini Batch 核对检查与质量报告）才应用到目标副本。
+4. 在副本中复测字体、选项分支与存读档。换版须重新核对并建任务，中断时从原任务恢复，详见[更新与恢复](rpgmaker_mv_sync.md#更新与恢复)。MV 无需执行下方的 Ren'Py 模板准备步骤。
+
+## 2. 选择项目（Ren'Py）
 
 打开左侧「项目与环境」，在顶部执行以下任一操作：
 

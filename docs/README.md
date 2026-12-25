@@ -11,7 +11,7 @@
 | 第一次通过 GUI 翻译 | [GUI 快速开始](quickstart_gui.md) → [GUI 工作台](gui_workbench.md) |
 | 让 Agent／脚本通过 CLI 翻译 | [Agent／CLI 快速开始](quickstart_agent.md) → [Batch](batch_workflows.md)或[耐久 Sync](sync_workflow.md) |
 | 由宿主 Agent 提供初译 | [外部初译工作包](external_translation_work.md)：实验 CLI，当前仅 Ren'Py |
-| 处理限定窗口的 RPG Maker MV | [MV 耐久 Sync 与预处理](rpgmaker_mv_sync.md) |
+| 处理限定窗口的 RPG Maker MV | [首期支持矩阵、Gemini Batch、耐久 Sync 与恢复](rpgmaker_mv_sync.md) |
 | 安装、配置模型或迁移旧配置 | [安装与配置](setup.md) · [模型配置迁移](model_config_migration.md) |
 | 看检查结果、覆盖范围和写回阻断 | [doctor 建议](doctor_recommendations.md) · [Engine Adapter](engine_adapter.md) · [结构 token 保护](structure_protection.md) |
 | 管理多个游戏项目 | [工作区项目总表](games_registry.md) |
