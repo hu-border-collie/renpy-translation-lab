@@ -547,13 +547,14 @@ class GamesRegistryPanel(QWidget):
         self._open_task_center_btn.setObjectName("secondary_btn")
         self._open_task_center_btn.setToolTip("打开后台队列任务中心")
         self._open_task_center_btn.clicked.connect(self._open_task_center)
-        self._open_task_center_btn.setVisible(self._on_open_task_center is not None)
         self._queue_toolbar.add_widget(self._open_task_center_btn, min_width=76)
 
         self._selection_summary_label = QLabel("未选择项目")
         self._selection_summary_label.setObjectName("config_hint_label")
         self._queue_toolbar.add_widget(self._selection_summary_label, min_width=None)
         self._queue_toolbar.finish_setup()
+        if self._on_open_task_center is None:
+            self._open_task_center_btn.hide()
         self._toolbars = (self._toolbar, self._secondary_toolbar, self._queue_toolbar)
         body_layout.addWidget(self._queue_toolbar)
 

@@ -7,13 +7,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from execution import project_run_config as prc
+from execution.queue_contracts import AttemptStatus, QueueMode
+from execution.queue_worker import QueueService
+
 try:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QPushButton
 
-    from execution import project_run_config as prc
-    from execution.queue_contracts import AttemptStatus, QueueMode
-    from execution.queue_worker import QueueService
     from gui_qt.app import MainWindow
     from gui_qt.dialogs.queue_create_dialog import QueueCreateDialog
     from gui_qt.widgets.games_registry_panel import GamesRegistryPanel

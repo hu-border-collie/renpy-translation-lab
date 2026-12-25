@@ -150,9 +150,10 @@ class QueueTaskCenterPanel(QWidget):
 
         self._new_from_projects_btn = QPushButton(QUEUE_TASK_CENTER_COPY["new_from_projects"])
         self._new_from_projects_btn.setObjectName("secondary_btn")
-        self._new_from_projects_btn.setVisible(self._on_new_from_projects is not None)
         self._new_from_projects_btn.clicked.connect(self._handle_new_from_projects)
         top_row.addWidget(self._new_from_projects_btn)
+        if self._on_new_from_projects is None:
+            self._new_from_projects_btn.hide()
         root.addLayout(top_row)
 
         # Non-writeback notice (permanent).
