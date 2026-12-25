@@ -55,6 +55,8 @@ class WorkspaceSettingsPage(QObject):
         get_doctor_report: DoctorReportProvider | None = None,
         on_switch_project: SwitchProjectHandler | None = None,
         on_workspace_changed: WorkspaceChangedHandler | None = None,
+        on_open_task_center: Callable[[str], None] | None = None,
+        queue_db_path: Path | str | None = None,
     ) -> None:
         super().__init__(parent)
         self._actions = actions or SettingsPageActions()
@@ -63,6 +65,8 @@ class WorkspaceSettingsPage(QObject):
         self._get_doctor_report = get_doctor_report
         self._on_switch_project = on_switch_project
         self._on_workspace_changed = on_workspace_changed
+        self._on_open_task_center = on_open_task_center
+        self._queue_db_path = queue_db_path
         self.widget, self.body = self._build_widgets()
 
     def set_action_callbacks(self, actions: SettingsPageActions) -> None:
@@ -133,6 +137,8 @@ class WorkspaceSettingsPage(QObject):
             get_doctor_report=self._get_doctor_report,
             on_switch_project=self._on_switch_project,
             on_workspace_changed=self._on_workspace_changed,
+            on_open_task_center=self._on_open_task_center,
+            queue_db_path=self._queue_db_path,
         )
         self._games_registry_panel.setSizePolicy(
             QSizePolicy.Policy.Expanding,

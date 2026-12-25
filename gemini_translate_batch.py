@@ -24362,6 +24362,8 @@ def build_arg_parser():
     queue_create_parser.add_argument('--run-config', action='append', default=[], metavar='PATH', help='Frozen ProjectRunConfig JSON path (repeatable).')
     queue_create_parser.add_argument('--bound-run-id', action='append', default=[], metavar='RUN_ID', help='Bind an explicit durable Sync run ID for check_only jobs (repeatable, one per project).')
     queue_create_parser.add_argument('--isolation-root', default='', metavar='DIR', help='Override root directory for isolated per-project logs and stores.')
+    queue_create_parser.add_argument('--model', default='', metavar='PROFILE', help='Optional model/profile override for translate stages.')
+    queue_create_parser.add_argument('--max-cost', type=float, default=None, metavar='USD', help='Optional positive USD budget ceiling recorded on the queue job.')
     _add_queue_prepare_args(queue_create_parser)
     _add_queue_db_arg(queue_create_parser)
     add_machine_output_argument(queue_create_parser)
@@ -24378,6 +24380,7 @@ def build_arg_parser():
         help='Run isolated P4 Durable Sync translation (or adopt/resume existing run) without writeback.',
     )
     queue_translate_parser.add_argument('--client-token', default='', metavar='TOKEN', help='Deterministic Durable Sync client token (e.g. queue:<job_id>:<item_id>).')
+    queue_translate_parser.add_argument('--profile', default='', metavar='PROFILE', help='Optional model/profile override forwarded to translate-preflight and sync-start.')
     queue_translate_parser.add_argument('--run-id', default='', metavar='RUN_ID', help='Existing durable Sync run ID to inspect/resume.')
     queue_translate_parser.add_argument('--run-id-file', default='', metavar='PATH', help='Path to write durable Sync run ID before execution starts.')
     add_machine_output_argument(queue_translate_parser)
@@ -26896,6 +26899,7 @@ def run_queue_translate(args):
             client_token=str(getattr(args, 'client_token', '') or '').strip(),
             existing_run_id=str(getattr(args, 'run_id', '') or '').strip(),
             run_id_file=str(getattr(args, 'run_id_file', '') or '').strip(),
+            profile=str(getattr(args, 'profile', '') or '').strip(),
         )
     except QueueError as exc:
         raise exc.to_machine_error() from exc
@@ -26959,8 +26963,24 @@ def _run_queue_command(args):
     service = QueueService(db_path=queue_db)
     try:
         if command == 'queue-create':
+            import math
+
             prep_opts = _parse_prepare_options_from_args(args)
             raw_bound = list(getattr(args, 'bound_run_id', None) or ())
+            raw_model = str(getattr(args, 'model', '') or '').strip()
+            raw_max_cost = getattr(args, 'max_cost', None)
+            options = {'prepare': prep_opts.to_dict()}
+            if raw_model:
+                options['model_override'] = raw_model
+            if raw_max_cost is not None:
+                budget_val = float(raw_max_cost)
+                if not math.isfinite(budget_val) or budget_val <= 0:
+                    raise QueueError(
+                        'QUEUE_INVALID_ARGUMENT',
+                        f'--max-cost must be a positive finite USD value (got {raw_max_cost!r}).',
+                        details={'max_cost': raw_max_cost},
+                    )
+                options['budget_usd'] = budget_val
             payload = service.create_job(
                 mode=args.mode,
                 project_ids=list(getattr(args, 'project_id', None) or ()),
@@ -26972,7 +26992,7 @@ def _run_queue_command(args):
                 isolation_root=str(getattr(args, 'isolation_root', '') or '').strip() or None,
                 base_config_path=legacy.TRANSLATOR_CONFIG,
                 api_keys_file=legacy.CONFIG_FILE,
-                options={'prepare': prep_opts.to_dict()},
+                options=options,
             )
         elif command == 'queue-start':
             payload = service.start_job(

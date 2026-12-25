@@ -510,12 +510,13 @@ Python 队列／编排调用方可通过 `execution.project_run_config.run_isola
 
 ```powershell
 # 创建队列任务（四种模式：prepare_only / translate_only / prepare_and_translate / check_only）
-python gemini_translate_batch.py queue-create --mode prepare_and_translate --project-id <ID_1> --project-id <ID_2> --workspace <WORKSPACE_ROOT> --output json --strict-exit-codes
+# 可选 --model <PROFILE> 指定翻译模型方案，--max-cost <USD> 记录正数美元预算上限
+python gemini_translate_batch.py queue-create --mode prepare_and_translate --project-id <ID_1> --project-id <ID_2> --workspace <WORKSPACE_ROOT> --model <PROFILE> --max-cost 5.0 --output json --strict-exit-codes
 
 # 启动独立后台 Worker（加 --foreground 可在当前进程执行）
 python gemini_translate_batch.py queue-start <JOB_ID> --output json --strict-exit-codes
 
-# 查询状态 / 列表
+# 查询状态 / 列表（JSON 输出含共享 allowed_actions、overview 汇总与 has_writeback_action: false）
 python gemini_translate_batch.py queue-status <JOB_ID> --output json
 python gemini_translate_batch.py queue-status --output json
 

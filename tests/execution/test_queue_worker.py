@@ -189,7 +189,8 @@ class QueueWorkerTests(unittest.TestCase):
             # Intermediate launcher process (simulates GUI) spawns detached worker and exits immediately.
             launcher_code = (
                 "from execution.queue_worker import start_background_worker; "
-                f"start_background_worker({str(db_path)!r}, {job['job_id']!r})"
+                f"res = start_background_worker({str(db_path)!r}, {job['job_id']!r}); "
+                "print(res['worker_pid'])"
             )
             launcher = subprocess.run(
                 [sys.executable, "-c", launcher_code],
@@ -200,14 +201,15 @@ class QueueWorkerTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(launcher.returncode, 0, launcher.stderr)
+            worker_pid = int(launcher.stdout.strip().splitlines()[-1])
 
-            # Wait for detached background worker to finish and release lease.
+            # Wait for detached background worker to finish, release lease, and exit (releasing worker.log on Windows).
             deadline = time.monotonic() + 30.0
             final = None
             while time.monotonic() < deadline:
                 snap = store.get_job_snapshot(job["job_id"])
                 lease = store.get_worker_lease()
-                if snap["status"] == JobStatus.COMPLETED.value and lease is None:
+                if snap["status"] == JobStatus.COMPLETED.value and lease is None and not is_process_alive(worker_pid):
                     final = snap
                     break
                 time.sleep(0.2)

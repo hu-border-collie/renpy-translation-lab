@@ -615,6 +615,7 @@ _CONTEXT_STATUS_CACHE_TTL_S = 2.0
 _SHELL_ROUTE_PROJECT_PREPARE = "project_prepare"
 _SHELL_ROUTE_SETTINGS = "settings"
 _SHELL_ROUTE_DIAGNOSTICS = "diagnostics"
+_SHELL_ROUTE_QUEUE = "queue"
 _SHELL_WORKBENCH_PREFIX = "workbench:"
 _SHELL_TASK_ROUTES = tuple(
     f"{_SHELL_WORKBENCH_PREFIX}{item.value}" for item in WORKBENCH_NAV_ORDER
@@ -1022,6 +1023,7 @@ class MainWindow(QMainWindow):
         self._build_workbench_tab()
         self._build_config_tab()
         self._build_log_tab()
+        self._build_queue_tab()
         # The sidebar replaces tab switching, so the hidden outer tab bar must
         # not stay in the keyboard focus chain: QTabWidget hands Tab focus to
         # its tab bar and claims the event, which stalls traversal when the bar
@@ -1109,6 +1111,11 @@ class MainWindow(QMainWindow):
             lambda: self._activate_shell_route(_SHELL_ROUTE_DIAGNOSTICS)
         )
 
+        self._open_queue_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Q"), self)
+        self._open_queue_shortcut.activated.connect(
+            lambda: self._activate_shell_route(_SHELL_ROUTE_QUEUE)
+        )
+
         self._clear_log_shortcut = QShortcut(QKeySequence("Ctrl+Shift+L"), self)
         self._clear_log_shortcut.activated.connect(self._on_clear_log)
 
@@ -1147,6 +1154,8 @@ class MainWindow(QMainWindow):
             self.kill_btn.setToolTip("停止任务 (Ctrl+K)")
         if hasattr(self, "header_log_btn"):
             self.header_log_btn.setToolTip("诊断与运行日志 (Ctrl+L / Ctrl+0)")
+        if hasattr(self, "header_queue_btn"):
+            self.header_queue_btn.setToolTip("任务中心 (Ctrl+Shift+Q)")
         if hasattr(self, "clear_log_btn"):
             self.clear_log_btn.setToolTip("清空日志 (Ctrl+Shift+L)")
         if hasattr(self, "save_config_btn"):
@@ -1623,6 +1632,8 @@ class MainWindow(QMainWindow):
                 return "settings"
             if target_route == _SHELL_ROUTE_DIAGNOSTICS:
                 return "diagnostics"
+            if target_route == _SHELL_ROUTE_QUEUE:
+                return "queue"
             return "workbench"
 
         if _route_tab_kind(previous_route) != _route_tab_kind(route):
@@ -1817,6 +1828,18 @@ class MainWindow(QMainWindow):
             Qt.AlignmentFlag.AlignVCenter,
         )
 
+        self.header_queue_btn = QPushButton("任务中心")
+        self.header_queue_btn.setObjectName("header_queue_btn")
+        self.header_queue_btn.setCheckable(True)
+        self.header_queue_btn.clicked.connect(self._on_header_queue_clicked)
+        self.header_queue_btn.installEventFilter(self)
+        self._enter_activate_buttons.add(self.header_queue_btn)
+        layout.addWidget(
+            self.header_queue_btn,
+            0,
+            Qt.AlignmentFlag.AlignVCenter,
+        )
+
         self.header_log_btn = QPushButton("运行日志")
         self.header_log_btn.setObjectName("header_log_btn")
         self.header_log_btn.setCheckable(True)
@@ -1829,6 +1852,40 @@ class MainWindow(QMainWindow):
             Qt.AlignmentFlag.AlignVCenter,
         )
         return header
+
+    def _build_queue_tab(self) -> None:
+        """Build the lazy-loading background queue Task Center tab (zero cold-start I/O)."""
+        from gui_qt.user_copy import QUEUE_TASK_CENTER_COPY
+        from gui_qt.widgets.queue_task_center import QueueTaskCenterPanel
+
+        tab = QWidget()
+        tab.setObjectName("queue_tab")
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self._queue_task_center = QueueTaskCenterPanel(
+            tab,
+            on_new_from_projects=self._open_projects_list_from_queue,
+        )
+        layout.addWidget(self._queue_task_center, 1)
+        self._queue_tab = tab
+        self.tab_widget.addTab(tab, QUEUE_TASK_CENTER_COPY["title"])
+
+    def _on_header_queue_clicked(self) -> None:
+        self._activate_shell_route(_SHELL_ROUTE_QUEUE)
+
+    def _open_queue_task_center(self, job_id: str = "") -> None:
+        self._activate_shell_route(_SHELL_ROUTE_QUEUE)
+        panel = getattr(self, "_queue_task_center", None)
+        if panel is not None:
+            if job_id:
+                panel.select_job(job_id)
+            else:
+                panel.activate_section()
+
+    def _open_projects_list_from_queue(self) -> None:
+        self._activate_shell_route(_SHELL_ROUTE_SETTINGS)
+        self._focus_settings_section("workspace")
 
     def _on_header_log_clicked(self) -> None:
         """Open diagnostics without giving an empty log the page's height."""
@@ -2028,6 +2085,14 @@ class MainWindow(QMainWindow):
                 if self.tab_widget.currentWidget() is not self._diagnostics_tab:
                     self._sync_shell_nav_selection()
                     return
+            elif route == _SHELL_ROUTE_QUEUE:
+                queue_tab = getattr(self, "_queue_tab", None)
+                if queue_tab is None:
+                    return
+                self.tab_widget.setCurrentWidget(queue_tab)
+                if self.tab_widget.currentWidget() is not queue_tab:
+                    self._sync_shell_nav_selection()
+                    return
         finally:
             self._defer_shell_route_transition = previous_defer
         self._sync_shell_nav_selection()
@@ -2043,6 +2108,8 @@ class MainWindow(QMainWindow):
             return _SHELL_ROUTE_SETTINGS
         if current is getattr(self, "_diagnostics_tab", None):
             return _SHELL_ROUTE_DIAGNOSTICS
+        if current is getattr(self, "_queue_tab", None):
+            return _SHELL_ROUTE_QUEUE
         if current is getattr(self, "_workbench_tab", None):
             special = getattr(self, "_shell_special_route", None)
             if special == _SHELL_ROUTE_PROJECT_PREPARE:
@@ -2095,6 +2162,9 @@ class MainWindow(QMainWindow):
             delegate.animate_indicator(prev_rect, new_rect, nav.viewport())
         self._update_shell_header(route)
         self.header_log_btn.setChecked(route == _SHELL_ROUTE_DIAGNOSTICS)
+        queue_btn = getattr(self, "header_queue_btn", None)
+        if queue_btn is not None:
+            queue_btn.setChecked(route == _SHELL_ROUTE_QUEUE)
         self._sync_workbench_status_surface(route)
         if self._defer_shell_route_transition:
             return
@@ -2153,6 +2223,11 @@ class MainWindow(QMainWindow):
                 [("系统", None), ("运行日志", None)],
                 "诊断与运行日志",
                 "查看任务上下文、命令参考、任务记录和原始输出。",
+            ),
+            _SHELL_ROUTE_QUEUE: (
+                [("系统", None), ("任务中心", None)],
+                "任务中心",
+                "管理多项目 Ren'Py 后台队列任务，查看逐项阶段、日志、费用与检查结论（无写回入口）。",
             ),
         }
         items, title, subtitle = descriptions.get(
@@ -4565,6 +4640,7 @@ class MainWindow(QMainWindow):
             get_doctor_report=self._current_registry_doctor_report,
             on_switch_project=self._on_registry_switch_project,
             on_workspace_changed=self._on_workspace_changed,
+            on_open_task_center=self._open_queue_task_center,
         )
         self.__dict__["_workspace_settings_page"] = page
         page.attach_widget_aliases(self)
@@ -5409,6 +5485,10 @@ class MainWindow(QMainWindow):
         request_panel_shutdown = getattr(panel, "request_shutdown", None)
         if callable(request_panel_shutdown):
             request_panel_shutdown()
+        queue_panel = getattr(self, "_queue_task_center", None)
+        request_queue_shutdown = getattr(queue_panel, "request_shutdown", None)
+        if callable(request_queue_shutdown):
+            request_queue_shutdown()
         try:
             self.setEnabled(False)
         except RuntimeError:
@@ -6346,6 +6426,7 @@ class MainWindow(QMainWindow):
         self._last_device_pixel_ratio = dpr
 
         specs: list[tuple[object, str, str]] = [
+            (getattr(self, "header_queue_btn", None), "library", "default"),
             (getattr(self, "header_log_btn", None), "file-text", "default"),
             (getattr(self, "global_switch_project_btn", None), "folder-open", "default"),
             (getattr(self, "global_browse_project_btn", None), "folder-open", "default"),
