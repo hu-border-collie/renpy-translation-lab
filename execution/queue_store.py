@@ -614,7 +614,18 @@ class QueueStore:
         }
         for row in item_rows:
             item = dict(row)
-            item["stages"] = stages_by_item.get(item["item_id"], [])
+            item_stages = stages_by_item.get(item["item_id"], [])
+            item["stages"] = item_stages
+            readiness = ""
+            readiness_reason = ""
+            for st in item_stages:
+                if st.get("stage_name") == "prepare" and isinstance(st.get("result"), dict):
+                    res = st["result"]
+                    readiness = str(res.get("readiness") or "")
+                    readiness_reason = str(res.get("readiness_reason") or "")
+                    break
+            item["readiness"] = readiness
+            item["readiness_reason"] = readiness_reason
             items.append(item)
             counts["total"] += 1
             st_key = str(item["status"])
@@ -1057,6 +1068,20 @@ class QueueStore:
                         "UPDATE job_items SET active_run_id = ?, updated_at = ? WHERE item_id = ?",
                         (effective_run_id, now, item_id),
                     )
+                if stage_name == "prepare" and isinstance(result, Mapping):
+                    updated_cfg = str(result.get("updated_run_config_path") or "").strip()
+                    if updated_cfg:
+                        conn.execute(
+                            "UPDATE job_items SET run_config_path = ?, updated_at = ? WHERE item_id = ?",
+                            (updated_cfg, now, item_id),
+                        )
+                    if str(result.get("readiness") or "").strip() == "no_translation_needed":
+                        skip_json = canonical_json({"skipped_reason": "no_translation_needed"})
+                        conn.execute(
+                            "UPDATE item_stages SET status = ?, result_json = ?, updated_at = ? "
+                            "WHERE item_id = ? AND status = ?",
+                            (StageStatus.SKIPPED.value, skip_json, now, item_id, StageStatus.PENDING.value),
+                        )
                 all_stages = conn.execute(
                     "SELECT status FROM item_stages WHERE item_id = ?",
                     (item_id,),

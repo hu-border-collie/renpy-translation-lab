@@ -162,6 +162,7 @@ class QueueCliTests(unittest.TestCase):
         caps = {c["name"]: c for c in json.loads(stdout.getvalue())["commands"]}
         expected = {
             "queue-create",
+            "queue-prepare",
             "queue-start",
             "queue-status",
             "queue-pause",
@@ -174,6 +175,52 @@ class QueueCliTests(unittest.TestCase):
         self.assertTrue(expected.issubset(caps.keys()))
         for name in expected:
             self.assertTrue(caps[name]["machine_output"])
+
+    def test_queue_prepare_cli_and_mutual_exclusion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = _seed_renpy_project(root / "Game_PrepCli", text="Hello CLI.")
+            cfg_path = root / "translator_config.json"
+            cfg_path.write_text(
+                json.dumps({"engine": "renpy", "game_root": str(root / "other"), "prepare": {"refresh_existing_template": False}}),
+                encoding="utf-8",
+            )
+            keys_path = root / "api_keys.json"
+            keys_path.write_text(json.dumps({"api_keys": []}), encoding="utf-8")
+
+            with (
+                mock.patch.object(runtime, "TRANSLATOR_CONFIG", str(cfg_path)),
+                mock.patch.object(runtime, "CONFIG_FILE", str(keys_path)),
+            ):
+                code, env = self._run_json(
+                    [
+                        "queue-prepare",
+                        "--project-root",
+                        str(proj),
+                        "--local-only",
+                        "--template-protection",
+                        "isolate",
+                        "--output",
+                        "json",
+                    ]
+                )
+                self.assertEqual(code, 0, env)
+                self.assertEqual(env["status"], "ready")
+                self.assertTrue(env["result"]["billing_summary"]["zero_billable_calls"])
+
+                bad_code, bad_env = self._run_json(
+                    [
+                        "queue-prepare",
+                        "--project-root",
+                        str(proj),
+                        "--local-only",
+                        "--allow-billable-context",
+                        "--output",
+                        "json",
+                    ]
+                )
+                self.assertNotEqual(bad_code, 0)
+                self.assertEqual(bad_env["error"]["code"], "QUEUE_INVALID_ARGUMENT")
 
 
 if __name__ == "__main__":

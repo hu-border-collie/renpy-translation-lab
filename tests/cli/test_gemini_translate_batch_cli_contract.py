@@ -128,6 +128,8 @@ class BatchCliContractTests(unittest.TestCase):
             return [command, "qjob-demo", "--item-id", "qitem-1"]
         if command == "queue-skip":
             return [command, "qjob-demo", "qitem-1"]
+        if command == "queue-prepare":
+            return [command, "--project-root", "demo_project", "--local-only"]
         return [command]
 
     def test_core_commands_accept_json_output_after_subcommand(self):
@@ -3143,6 +3145,14 @@ class BatchCliContractTests(unittest.TestCase):
                                 return_value={"status": "ready"},
                             )
                         )
+                    elif command == "queue-prepare":
+                        handler_patches.append(
+                            mock.patch.object(
+                                batch,
+                                "run_queue_prepare",
+                                return_value={"status": "ready", "readiness": "ready"},
+                            )
+                        )
                     elif command == "export-revision-corpus":
                         handler_patches.append(
                             mock.patch.object(
@@ -3328,6 +3338,8 @@ class BatchCliContractTests(unittest.TestCase):
                             argv = self._machine_command_argv(command)
                         elif command in batch.QUEUE_COMMANDS:
                             argv = self._machine_command_argv(command)
+                        elif command == "queue-prepare":
+                            argv = ["queue-prepare", "--local-only"]
                         elif command == "translate-preflight":
                             argv = ["translate-preflight", "--strategy", "sync"]
                         elif command == "profiles-show":
@@ -3392,6 +3404,7 @@ class BatchCliContractTests(unittest.TestCase):
                     *batch.PROFILE_COMMANDS,
                     *batch.REVIEW_INDEX_COMMANDS,
                     *batch.QUEUE_COMMANDS,
+                    "queue-prepare",
                     *batch.external_translation_work.COMMANDS,
                 }:
                     # Read-only export takes an early dispatch path that must
