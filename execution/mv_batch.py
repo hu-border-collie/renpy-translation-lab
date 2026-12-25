@@ -25,7 +25,7 @@ def file_jobs(snapshot, *, include_complete_files=False, include_task_payloads=T
         relative = document.file_rel_path
         tasks = [dict(item) for item in pending.get(relative, ())]
         total = len(units_by_file.get(relative, ()))
-        translated = total - len(tasks)
+        translated = total - len(snapshot.physical_tasks_by_file.get(relative, ()))
         if not tasks and not (include_complete_files and translated):
             continue
         jobs.append({

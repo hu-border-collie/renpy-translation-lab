@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -9,6 +10,7 @@ from dataclasses import dataclass, replace
 from gui_qt.reports.summary_helpers import extend_facts_with_notices
 from gui_qt.user_copy import (
     BATCH_CHECK_WORKFLOW_COPY,
+    MV_PROJECT_COPY,
     QUALITY_DELIVERY_NOTICE,
     WRITEBACK_INFO_BAR_COPY,
     WRITEBACK_SUMMARY_COPY,
@@ -60,6 +62,11 @@ class WritebackSummary:
 
 
 def _impact_facts(check: Mapping[str, object]) -> list[str]:
+    reuse = check.get("mv_event_reuse")
+    if isinstance(reuse, Mapping) and all(isinstance(reuse.get(k), int) for k in (
+        "valid_items", "dispatch_items", "valid_positions", "expected_positions", "reused_positions", "missing_positions"
+    )):
+        return [MV_PROJECT_COPY["reuse_checked"].format_map(reuse)]
     files = check.get("pending_files")
     lines = check.get("pending_lines")
     if isinstance(files, int) and isinstance(lines, int):
@@ -99,6 +106,12 @@ def parse_check_output(output: str) -> dict[str, object]:
         "safety_status": extract_safety_status(output),
         "findings": [],
     }
+    reuse = _parse_line_value(output, "MV event reuse:")
+    if reuse:
+        try:
+            parsed["mv_event_reuse"] = json.loads(reuse)
+        except ValueError:
+            pass
     for field, key in (
         ("Pending files:", "pending_files"),
         ("Pending lines:", "pending_lines"),

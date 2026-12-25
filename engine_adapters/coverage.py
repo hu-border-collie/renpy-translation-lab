@@ -807,6 +807,7 @@ def export_coverage_package(
     *,
     review_policy: str = "agent_or_human",
     protected_input: Path | None = None,
+    mv_event_reuse: dict | None = None,
 ) -> CoveragePackagePaths:
     """Write read-only evidence artifacts outside the adapter."""
     if report.inventory_digest != inventory_digest(inventory):
@@ -847,7 +848,7 @@ def export_coverage_package(
     atomic_write_text(candidates_path, candidate_text, encoding="utf-8")
     atomic_write_json(
         report_path,
-        report.to_dict(),
+        {**report.to_dict(), **({"mv_event_reuse": mv_event_reuse} if mv_event_reuse else {})},
         ensure_ascii=False,
         indent=2,
     )

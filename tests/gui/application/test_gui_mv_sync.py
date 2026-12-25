@@ -121,12 +121,14 @@ class GuiMvSyncTests(unittest.TestCase):
         self.addCleanup(page.widget.deleteLater)
         page.load({'engine': 'rpgmaker_mv', 'mv_source_root': 'original/www',
                    'mv_support_window_file': 'approved.json', 'mv_occurrence_scope_file': 'pilot.json',
+                   'mv_reuse_duplicate_events': True,
                    'mv_display_fields': ['system_terms', 'map_display_name']})
         values = page.collect()
         self.assertEqual(values['engine'], 'rpgmaker_mv')
         self.assertEqual(values['mv_source_root'], 'original/www')
         self.assertEqual(values['mv_support_window_file'], 'approved.json')
         self.assertEqual(values['mv_occurrence_scope_file'], 'pilot.json')
+        self.assertTrue(values['mv_reuse_duplicate_events'])
         self.assertIn('mv_reviewed_history_file', values)
         self.assertEqual(values['mv_display_fields'], 'system_terms\nmap_display_name')
         field = ADVANCED_SETTING_FIELD_BY_KEY['mv_display_fields']

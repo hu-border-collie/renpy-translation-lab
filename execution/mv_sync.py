@@ -16,6 +16,7 @@ from typing import Any, Mapping
 from engine_adapters.contracts import InventoryPolicy, ProjectDiscoveryRequest, ValidatedTranslation
 from engine_adapters.coverage import (build_coverage_report, default_coverage_review_path,
                                      digest_json, load_review_record, validate_review_record)
+from engine_adapters.mv_event_reuse import group_events
 from engine_adapters.project_config import read_mv_project_config
 from engine_adapters.mv_scope import MvOccurrenceScope, bind_occurrence_scope, read_occurrence_scope
 from engine_adapters.rpgmaker_mv import RpgMakerMvAdapter
@@ -39,6 +40,7 @@ class MvSyncSnapshot:
     reviewed_history_digest: str = ''
     reviewed_history_selection: str = ''
     review_report: Any = None
+    reuse_duplicate_events: bool = False
 
     @cached_property
     def selected_occurrences(self):
@@ -49,7 +51,15 @@ class MvSyncSnapshot:
             and (self.occurrence_scope is None or row.unit.id in self.occurrence_scope.item_ids))
 
     @cached_property
-    def pending_tasks_by_file(self):
+    def reuse(self):
+        return group_events(self.project, self.selected_occurrences) if self.reuse_duplicate_events else None
+
+    @cached_property
+    def member_ids(self):
+        return frozenset(x for ids in self.reuse.members.values() for x in ids) if self.reuse else frozenset()
+
+    @cached_property
+    def physical_tasks_by_file(self):
         tasks: dict[str, list] = {}
         target_json = {}
         for row in self.selected_occurrences:
@@ -73,6 +83,27 @@ class MvSyncSnapshot:
             tasks.setdefault(row.unit.file_rel_path, []).append(
                 translation_core.legacy_item_from_unit(row.unit))
         return tasks
+
+    @cached_property
+    def pending_tasks_by_file(self):
+        """Keep physical coverage independent of provider dispatch counts."""
+        if not self.reuse:
+            return self.physical_tasks_by_file
+        if self.reuse.conflicts:
+            raise ValueError("MV duplicate events have conflicting targets. Review them or disable reuse.")
+        return {path: [task for task in tasks if task["id"] not in self.member_ids]
+                for path, tasks in self.physical_tasks_by_file.items()}
+
+    @cached_property
+    def reuse_summary(self):
+        if not self.reuse:
+            return {}
+        pending = sum(map(len, self.physical_tasks_by_file.values()))
+        dispatch = None if self.reuse.conflicts else self.pending_task_count
+        return dict(selected_positions=len(self.selected_occurrences), pending_positions=pending,
+                    dispatch_items=dispatch, reused_positions=None if dispatch is None else pending - dispatch,
+                    event_groups=self.reuse.event_groups, page_groups=self.reuse.page_groups,
+                    map_count=self.reuse.map_count, conflict_groups=self.reuse.conflicts)
 
     @property
     def pending_task_count(self):
@@ -129,7 +160,8 @@ def build_snapshot(config: Mapping[str, Any], config_file: str | Path, *,
     history_digest = reviewed_history_digest(settings.reviewed_history_file)
     snapshot = MvSyncSnapshot(project, inventory, report, occurrences, adapter, review_error, digest_json(config),
                               include_files, include_prefixes, scope, history_digest,
-                              str(settings.reviewed_history_file) if settings.reviewed_history_file is not None else '')
+                              str(settings.reviewed_history_file) if settings.reviewed_history_file is not None else '',
+                              reuse_duplicate_events=settings.reuse_duplicate_events)
     if scope is not None and len(snapshot.selected_occurrences) != len(scope.item_ids):
         raise ValueError('MV file filters conflict with the explicit occurrence scope.')
     return snapshot
@@ -164,6 +196,8 @@ def material_identity(snapshot: MvSyncSnapshot) -> dict:
         "source_files": {doc.file_rel_path: doc.sha256 for doc in project.source_documents},
         "target_files": {doc.file_rel_path: doc.sha256 for doc in project.target_documents},
     }
+    if snapshot.reuse:
+        identity['event_reuse'] = snapshot.reuse.binding()
     if snapshot.occurrence_scope is not None:
         identity['occurrence_scope_digest'] = snapshot.occurrence_scope.digest
     return identity
@@ -213,7 +247,8 @@ def require_material_fresh(expected: Mapping[str, Any], current: Mapping[str, An
     """
     for key in ("source_root", "target_root", "support_window_digest", "source_files",
                 "config_digest", "coverage_review_digest", "engine", "adapter_version", "occurrence_scope_digest",
-                "adapter_behavior_digest", "display_fields", "reviewed_history_digest", "preprocessing_contract_version"):
+                "adapter_behavior_digest", "display_fields", "reviewed_history_digest", "preprocessing_contract_version",
+                "event_reuse"):
         if expected.get(key) != current.get(key):
             raise ValueError(f"MV frozen material changed: {key}.")
     before, live = dict(expected.get("target_files") or {}), dict(current.get("target_files") or {})
@@ -229,18 +264,25 @@ def require_material_fresh(expected: Mapping[str, Any], current: Mapping[str, An
 
 
 def build_plan(snapshot: MvSyncSnapshot, replacements: Mapping[str, Any]):
-    by_id = {row.unit.id: row for row in snapshot.occurrences}
+    """Expand checked representatives inside the existing dual-snapshot writer."""
+    by_id = {row.unit.id: row for row in snapshot.selected_occurrences}
+    groups = snapshot.reuse.members if snapshot.reuse else {}
+    if snapshot.reuse and snapshot.reuse.conflicts:
+        raise ValueError("MV duplicate events have conflicting targets.")
     validated = []
     for path, lines in replacements.items():
         for actions in lines.values():
             for action in actions:
                 occurrence = by_id.get(str(action[6]))
-                if (occurrence is None or occurrence.unit.file_rel_path != path
+                if (occurrence is None or occurrence.unit.id in snapshot.member_ids
+                        or occurrence.unit.file_rel_path != path
                         or action[5] != occurrence.unit.text):
                     raise ValueError("MV result occurrence does not match the frozen source.")
                 translated = action[2]
-                validated.append(ValidatedTranslation(occurrence, translated,
-                    snapshot.adapter.validate_translation(occurrence, translated)))
+                for item_id in (occurrence.unit.id, *groups.get(occurrence.unit.id, ())):
+                    member = by_id[item_id]
+                    validated.append(ValidatedTranslation(member, translated,
+                        snapshot.adapter.validate_translation(member, translated)))
     return snapshot.adapter.build_writeback_plan(
         snapshot.project, validated, snapshot.project.source_documents,
         live_targets=snapshot.project.target_documents)

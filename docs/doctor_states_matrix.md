@@ -15,6 +15,7 @@ GUI 摘要另有呈现生命周期：未检查、检查中、失败、过期均�
 
 | MV 事实 | 输出 | 计数与启动 |
 | --- | --- | --- |
+| 重复事件复用开启 | `mv_event_reuse`，目标冲突时 `engine.mv.reuse_conflict` | 待译按物理位置计，派发数单列。冲突时阻止启动，派发数未知。 |
 | 缺少 engine，但所选目录／`www/`／标准 work 布局具有 MV 标记 | 自动识别 MV 并解析内容根 | 不添加文件或位置筛选；CLI 只读解析，GUI 选目录时保存。 |
 | MV 独立原始源／已核对支持窗口尚未配置或路径不存在 | `mv_setup_required`、`engine.mv.setup_required`；CLI blocked | 计数未知；GUI 显示准备引导，翻译仍不可启动。 |
 | 显式 Ren'Py 与 MV 材料冲突，或检测到 MZ | `engine.project_mismatch`；blocked | MV 可通过「准备 MV 项目」保存识别结果及必要材料；MZ 仍不支持。 |

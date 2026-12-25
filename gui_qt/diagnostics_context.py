@@ -1452,6 +1452,7 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
     """Only advertise the actual MV product routes."""
     commands = [
         ('MV 自动识别与项目准备检查', ['doctor']),
+        ('MV 覆盖与重复事件复用计数', ['coverage-status', '--output', 'json']),
         ('MV 启动预检', ['translate-preflight', '--strategy', 'sync']),
         ('MV Batch 启动预检', ['translate-preflight', '--strategy', 'gemini_batch']),
         ('MV 构建 Batch 翻译任务', ['build', '--skip-prepare']),

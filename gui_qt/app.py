@@ -13626,6 +13626,9 @@ class MainWindow(QMainWindow):
                     "file", "request_count", "jsonl_bytes", "estimated_enqueued_tokens",
                 } <= part.keys():
                     budget_line += copy["offline_batch_part"].format_map(part)
+        if payload.get("mv_event_reuse"):
+            from gui_qt.user_copy import mv_reuse_label
+            budget_line += "\n" + mv_reuse_label(payload["mv_event_reuse"])
         return copy["body"].format(
             model=profile.get("model") or "(unknown)",
             profile=profile.get("id") or "",

@@ -66,6 +66,13 @@ Failures logged: 0
 
 
 class GuiCheckReportTests(unittest.TestCase):
+    def test_mv_group_coverage_is_distinct_from_dispatch_count(self):
+        output = CHECK_OUTPUT_SAFE + (
+            'MV event reuse: {"valid_items":2,"dispatch_items":3,"valid_positions":50,'
+            '"expected_positions":75,"reused_positions":48,"missing_positions":25}\n')
+        summary = summarize_check_output(output, 0)
+        self.assertIn('有效代表 2/3，有效位置 50/75，其中复用 48，缺失 25', summary.facts)
+
     def test_parse_check_output_extracts_counts_and_reasons(self):
         parsed = parse_check_output(CHECK_OUTPUT_WARN)
 
