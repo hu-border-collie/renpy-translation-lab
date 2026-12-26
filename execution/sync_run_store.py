@@ -198,7 +198,6 @@ class SyncRunStore:
         ).fetchone()
         if exists is None:
             SyncRunStore._create_schema(conn)
-            return
         row = conn.execute(
             'SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1'
         ).fetchone()
@@ -223,6 +222,12 @@ class SyncRunStore:
                     'supported_version': contracts.SYNC_RUN_SCHEMA_VERSION,
                 },
             )
+        # Integrity checks look up ordered children for every split request.
+        # Existing runs need the same covering prefix as newly created runs.
+        conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_requests_run_parent '
+            'ON requests(run_id, parent_request_id)'
+        )
 
     @staticmethod
     def _create_schema(conn: sqlite3.Connection) -> None:
@@ -3003,6 +3008,8 @@ class SyncRunStore:
             estimated_cost_known = 0
             actual_cost = 0.0
             actual_cost_known = 0
+            missing_cost_attempts = 0
+            missing_cost_reserved = 0.0
             currencies: set[str] = set()
             for attempt in attempts:
                 usage = json.loads(attempt['usage_metadata_json'] or '{}')
@@ -3025,6 +3032,9 @@ class SyncRunStore:
                 if actual is not None:
                     actual_cost += actual
                     actual_cost_known += 1
+                elif attempt['dispatch_time']:
+                    missing_cost_attempts += 1
+                    missing_cost_reserved += estimated or 0.0
                 currency = str(
                     usage.get('actual_cost_currency')
                     or usage.get('estimated_cost_currency')
@@ -3092,6 +3102,8 @@ class SyncRunStore:
                     },
                     'usage': {
                         'known_calls': len(usage_rows),
+                        'missing_cost_attempts': missing_cost_attempts,
+                        'missing_cost_reserved': missing_cost_reserved,
                         'billing_unknown_attempts': sum(
                             1 for a in attempts
                             if str(a['status']) == AttemptStatus.OUTCOME_UNKNOWN.value

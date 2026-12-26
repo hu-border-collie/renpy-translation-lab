@@ -77,6 +77,22 @@ class QueueCostReservations:
         return self.preflight
 
 
+def size_queue_policy(service: SyncRunService, request_count: int) -> None:
+    """Give each planned root its bounded retry allowance before freezing a new queue run."""
+    from dataclasses import replace
+
+    policy = service.default_policy
+    service.default_policy = replace(
+        policy,
+        max_total_attempts_per_run=max(
+            policy.max_total_attempts_per_run, request_count * policy.max_attempts_per_root,
+        ),
+        max_elapsed_seconds=max(
+            policy.max_elapsed_seconds, request_count * policy.attempt_timeout_seconds,
+        ),
+    )
+
+
 def bind_queue_budget(service, plan, remaining_usd):
     """Freeze a new run's caps and reattach per-request pricing on queue resume."""
     from dataclasses import replace
@@ -344,7 +360,9 @@ def _classify_sync_snapshot(
         error_message = (
             f"Durable Sync run '{run_id}' completed with errors "
             f"(accepted={valid_translations['accepted_items']}/{valid_translations['expected_items']}, "
-            f"unresolved={valid_translations['unresolved_items']})."
+            f"unresolved={valid_translations['unresolved_items']}). "
+            "运行已终止，重试只会接回原结果。请先核对失败原因与费用，再用同一项目配置执行 "
+            f"sync-derive {run_id} 复用有效结果并补译剩余项。"
         )
     else:
         status = "failed"
@@ -576,6 +594,24 @@ def _execute_translate_in_scope(
         coverage_completion = str(coverage.get("completion") or "unknown")
 
         if pending_items == 0:
+            if not queue_prepare.list_tl_rpy_files(
+                tl_dir,
+                include_files=run_config.tl_scope.get("include_files") or (),
+                include_prefixes=run_config.tl_scope.get("include_prefixes") or (),
+            ):
+                return {
+                    "schema_version": QUEUE_EXECUTION_SCHEMA_VERSION,
+                    "status": "blocked",
+                    "readiness": "blocked",
+                    "run_id": "",
+                    "client_token": token,
+                    "action": "blocked_missing_template",
+                    "error_code": "QUEUE_TEMPLATE_MISSING",
+                    "error_message": "当前翻译范围内没有目标模板，请先核对语言、文件筛选和预处理设置。",
+                    "model_calls_dispatched": False,
+                    "writeback_executed": False,
+                    "valid_translations": extract_valid_translations_summary(),
+                }
             if coverage_completion == "confirmed":
                 return {
                     "schema_version": QUEUE_EXECUTION_SCHEMA_VERSION,
@@ -633,6 +669,7 @@ def _execute_translate_in_scope(
                     batch.run_durable_sync_command(
                         SimpleNamespace(
                             command="sync-start",
+                            queue_run=True,
                             queue_limit=os.getenv("REN_QUEUE_REMAINING_USD"),
                             client_token=token,
                             run_id_file=run_id_file,
@@ -704,7 +741,11 @@ def _execute_translate_in_scope(
         "estimated_max_usd": _est_max if isinstance(_est_max, (int, float)) and not isinstance(_est_max, bool) else None,
         "total_tokens": _prog_usage.get("total_tokens"),
         "pricing_status": str(_cost_est.get("status") or ("known" if _est_max is not None else "unknown")),
-        "billing_unknown": bool(_prog_usage.get("billing_unknown_attempts") or (_actual_val is None and result.get("model_calls_dispatched"))),
+        "billing_unknown": bool(
+            _prog_usage.get("billing_unknown_attempts")
+            or _prog_usage.get("missing_cost_attempts")
+            or (_actual_val is None and result.get("model_calls_dispatched"))
+        ),
         "currency": str(_prog_usage.get("currency") or _cost_est.get("currency") or "USD").upper(),
     }
 
