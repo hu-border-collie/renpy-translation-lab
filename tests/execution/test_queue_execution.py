@@ -292,6 +292,40 @@ class QueueExecutionTests(unittest.TestCase):
             self.assertFalse(tx_res["model_calls_dispatched"])
             self.assertEqual(tx_res["valid_translations"]["accepted_items"], 1)
 
+    def test_missing_tl_never_means_no_pending_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = _seed_renpy_project(root / "Game_Missing", tl_content="")
+            (project / "work/game/tl/schinese/script.rpy").unlink()
+            cfg, keys = _make_cfg_and_keys(root)
+            rc = prc.resolve_project_run_config(
+                project_root=project, isolation_root=root / "iso",
+                base_config_path=cfg, api_keys_file=keys,
+            )
+            result = run_project_translate(
+                rc, client_token="queue:j:i",
+                preflight_fn=lambda: _fake_preflight(0, completion="confirmed"),
+                start_fn=lambda *_: self.fail("unexpected dispatch"),
+            )
+            self.assertEqual(result["status"], "blocked")
+            self.assertEqual(result["error_code"], "QUEUE_TEMPLATE_MISSING")
+            self.assertFalse(result["model_calls_dispatched"])
+
+    def test_large_queue_plan_has_room_for_every_root_and_bounded_retries(self):
+        from types import SimpleNamespace
+        from execution.queue_execution import size_queue_policy
+        from execution.sync_retry_policy import ExecutorPolicy
+
+        policy = ExecutorPolicy(max_actual_cost=5.0, max_estimated_cost=5.0)
+        service = SimpleNamespace(default_policy=policy)
+        size_queue_policy(service, 101)
+        scaled = service.default_policy
+        self.assertEqual(scaled.max_total_attempts_per_run, 101 * policy.max_attempts_per_root)
+        self.assertGreaterEqual(scaled.max_elapsed_seconds, 101 * policy.attempt_timeout_seconds)
+        self.assertEqual(scaled.max_actual_cost, 5.0)
+        self.assertEqual(scaled.max_estimated_cost, 5.0)
+        self.assertEqual(scaled.max_attempts_per_request, policy.max_attempts_per_request)
+
     def test_no_pending_work_skips_downstream_check_in_translate_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

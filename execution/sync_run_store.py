@@ -40,6 +40,11 @@ from execution.sync_run_contracts import (
 from execution.sync_retry_policy import ExecutorPolicy
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
+_EXHAUSTED_BATCH_SIZE = 256
+_ELIGIBLE_REQUESTS = (
+    ' FROM requests WHERE run_id = ? AND '
+    '(status = ? OR (status = ? AND next_eligible_at <= ?)) ORDER BY rowid'
+)
 DEFAULT_LEASE_TTL_SECONDS = 300.0
 DEFAULT_START_LOCK_TIMEOUT_SECONDS = 30.0
 
@@ -198,7 +203,6 @@ class SyncRunStore:
         ).fetchone()
         if exists is None:
             SyncRunStore._create_schema(conn)
-            return
         row = conn.execute(
             'SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1'
         ).fetchone()
@@ -223,6 +227,16 @@ class SyncRunStore:
                     'supported_version': contracts.SYNC_RUN_SCHEMA_VERSION,
                 },
             )
+        # Integrity checks look up ordered children for every split request.
+        # Existing runs need the same covering prefix as newly created runs.
+        conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_requests_run_parent '
+            'ON requests(run_id, parent_request_id)'
+        )
+        conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_requests_run_root '
+            'ON requests(run_id, root_request_id, request_id)'
+        )
 
     @staticmethod
     def _create_schema(conn: sqlite3.Connection) -> None:
@@ -871,11 +885,7 @@ class SyncRunStore:
         if row_limit is not None and row_limit < 1:
             return []
         with self._conn() as conn:
-            sql = (
-                'SELECT * FROM requests WHERE run_id = ? AND '
-                '(status = ? OR (status = ? AND next_eligible_at <= ?)) '
-                'ORDER BY rowid'
-            )
+            sql = 'SELECT *' + _ELIGIBLE_REQUESTS
             params: list[Any] = [
                 self.run_id,
                 RequestStatus.PENDING.value,
@@ -1341,12 +1351,15 @@ class SyncRunStore:
         profile_digest: str = '',
         credential_identity: str = '',
         reservation: Mapping[str, Any] | None = None,
+        batch_exhausted: bool = False,
     ) -> dict[str, Any]:
         """T1 with atomic request/root/run/time/cost budget enforcement.
 
         The return value has ``prepared=True`` and an ``attempt_id`` when a
         Provider call may proceed.  A request-scoped limit terminalizes only
-        that leaf.  A run-scoped limit closes every not-yet-dispatched leaf
+        that leaf by default. With batch_exhausted the scheduler also closes
+        consecutive exhausted pending leaves, then discards its candidate list.
+        A run-scoped limit closes every not-yet-dispatched leaf
         in the same transaction and returns ``scope='run'``.
         """
         limits = dict(policy or {})
@@ -1362,6 +1375,8 @@ class SyncRunStore:
                 self._terminalize_request_tx(
                     conn, request=request, reason_code=request_reason
                 )
+                if batch_exhausted and run['status'] == RunStatus.RUNNING.value:
+                    self._close_exhausted_prefix_tx(conn, limits)
                 self._touch_run_tx(conn)
                 return {
                     'prepared': False,
@@ -1406,6 +1421,26 @@ class SyncRunStore:
                 'request_id': str(request_id),
                 'attempt_id': attempt_id,
             }
+
+    def _close_exhausted_prefix_tx(
+        self, conn: sqlite3.Connection, policy: Mapping[str, Any]
+    ) -> None:
+        """Bound the write transaction and leave dispatch and retry recovery to the scheduler."""
+        rows = conn.execute(
+            'SELECT request_id, status, root_request_id, attempt_count, lineage_depth'
+            + _ELIGIBLE_REQUESTS + ' LIMIT ?',
+            (
+                self.run_id, RequestStatus.PENDING.value,
+                RequestStatus.RETRYABLE_FAILED.value, _now_iso(), _EXHAUSTED_BATCH_SIZE - 1,
+            ),
+        ).fetchall()
+        for row in rows:
+            if row['status'] != RequestStatus.PENDING.value:
+                break
+            reason = self._request_budget_reason_tx(conn, request=row, policy=policy)
+            if not reason:
+                break
+            self._terminalize_request_tx(conn, request=row, reason_code=reason)
 
     def _request_budget_reason_tx(
         self,
@@ -3003,6 +3038,8 @@ class SyncRunStore:
             estimated_cost_known = 0
             actual_cost = 0.0
             actual_cost_known = 0
+            missing_cost_attempts = 0
+            missing_cost_reserved = 0.0
             currencies: set[str] = set()
             for attempt in attempts:
                 usage = json.loads(attempt['usage_metadata_json'] or '{}')
@@ -3025,6 +3062,9 @@ class SyncRunStore:
                 if actual is not None:
                     actual_cost += actual
                     actual_cost_known += 1
+                elif attempt['dispatch_time']:
+                    missing_cost_attempts += 1
+                    missing_cost_reserved += estimated or 0.0
                 currency = str(
                     usage.get('actual_cost_currency')
                     or usage.get('estimated_cost_currency')
@@ -3092,6 +3132,8 @@ class SyncRunStore:
                     },
                     'usage': {
                         'known_calls': len(usage_rows),
+                        'missing_cost_attempts': missing_cost_attempts,
+                        'missing_cost_reserved': missing_cost_reserved,
                         'billing_unknown_attempts': sum(
                             1 for a in attempts
                             if str(a['status']) == AttemptStatus.OUTCOME_UNKNOWN.value

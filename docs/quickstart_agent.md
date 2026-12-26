@@ -573,6 +573,10 @@ python gemini_translate_batch.py queue-create --mode check_only --project-root <
 
 - **恢复与防重发**：每次翻译绑定 `client_token = queue:<job_id>:<item_id>` 与 `run_id_file`。重启或重试时先核对磁盘既有 Durable Sync 运行：未落盘可安全重置重试；已完成直接采用；存在干净待译块时通过 `sync-resume` 续跑；存在 `in_flight` 或 `outcome_unknown` 请求时阻塞，绝不盲目重发。
 
+- **仅翻译**在目标语言和文件筛选范围内找不到模板时返回 `QUEUE_TEMPLATE_MISSING`。请先核对语言、筛选和预处理配置。已有模板且覆盖确认、待译为零时才自动跳过。
+- **大项目**的新运行按计划分块数放宽总尝试次数和总时长，保留单块重试限制与费用上限。旧运行沿用创建时冻结的策略。部分失败已终止时，队列重试只接回原结果。确认失败原因、费用和隔离配置后，可用同一项目的 `sync-derive <RUN>` 复用有效结果并补译剩余项。派生运行会另行调用模型，不继承队列预算。
+- 同一队列项接回同一个运行时，累计费用只计一次。任一已派发请求缺少金额时，账本保留已知金额及未知项的预留。设置预算时会在下一次队列计费派发前暂停，结果未知的请求仍需独立确认。
+
 ### 统一预算账本、计费风险与异常恢复策略（#722）
 
 队列状态库已升级为 schema v2（自动将 v1 平滑迁移至 v2），新增幂等 `queue_cost_ledger` 账本，并由 `execution.queue_policy` 统一约束 Worker、CLI 与任务中心：

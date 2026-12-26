@@ -215,12 +215,13 @@ def _matches_filters(
     )
 
 
-def _list_tl_rpy_files(
+def list_tl_rpy_files(
     tl_dir: Path,
     *,
     include_files: Sequence[str] = (),
     include_prefixes: Sequence[str] = (),
 ) -> list[Path]:
+    """List existing template scripts in the same scope for prepare and translate."""
     if not tl_dir.is_dir():
         return []
     inc_files = frozenset(coerce_normalized_rel_path_set(list(include_files)))
@@ -248,7 +249,7 @@ def inspect_tl_state(
     """Inspect ``tl_dir`` authoritatively using :class:`RenPyAdapter`."""
     tl_path = Path(tl_dir)
     work_path = Path(work_dir)
-    rpy_files = _list_tl_rpy_files(
+    rpy_files = list_tl_rpy_files(
         tl_path,
         include_files=include_files,
         include_prefixes=include_prefixes,
@@ -331,7 +332,7 @@ def _work_dir_has_game_content(work_dir: Path, tl_dir: Path) -> bool:
                 return True
         except OSError:
             pass
-    return bool(_list_tl_rpy_files(tl_dir))
+    return bool(list_tl_rpy_files(tl_dir))
 
 
 def _rewrite_command_for_stage(

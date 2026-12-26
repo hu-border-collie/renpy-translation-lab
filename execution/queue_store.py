@@ -860,6 +860,8 @@ class QueueStore:
                 bucket["actual_usd"] = (bucket["actual_usd"] or 0.0) + float(act)
                 bucket["actual_known_entries"] += 1
             elif status == "unknown_cost":
+                reserved_total += resv
+                bucket["reserved_usd"] += resv
                 if act is not None:
                     actual_total = (actual_total or 0.0) + float(act)
                     actual_known += 1
@@ -977,20 +979,41 @@ class QueueStore:
                 key = f"{attempt_id}:{cat}"
                 mentioned_keys.add(key)
                 status = str(rec.get("status") or "unknown_cost")
-                evidence_json = canonical_json(dict(rec.get("evidence") or {}))
+                evidence = dict(rec.get("evidence") or {})
+                evidence_json = canonical_json(evidence)
+                # Sync snapshots are cumulative per run, including resumed calls.
+                # Keep the old evidence but count only the latest cumulative record.
+                run_id = evidence.get("run_id")
+                if stage_name == "translate" and run_id and status in {"settled", "unknown_cost"}:
+                    prior = conn.execute(
+                        "SELECT ledger_key, actual_usd FROM queue_cost_ledger "
+                        "WHERE job_id = ? AND item_id = ? AND stage_name = ? AND category = ? "
+                        "AND ledger_key != ? AND status IN ('settled', 'unknown_cost') "
+                        "AND json_extract(evidence_json, '$.run_id') = ?",
+                        (job_id, item_id, stage_name, cat, key, run_id),
+                    ).fetchall()
+                    if any((row["actual_usd"] or 0) > (rec.get("actual_usd") or 0) for row in prior):
+                        # A stale replay cannot replace the newer cumulative total.
+                        status = "released"
+                    else:
+                        conn.executemany(
+                            "UPDATE queue_cost_ledger SET status = 'released', reserved_usd = 0, "
+                            "updated_at = ? WHERE ledger_key = ?",
+                            [(now, row["ledger_key"]) for row in prior],
+                        )
                 conn.execute(
                     "INSERT INTO queue_cost_ledger("
                     " ledger_key, job_id, item_id, stage_name, attempt_id, category, status, currency,"
                     " estimated_min_usd, estimated_max_usd, reserved_usd, actual_usd,"
                     " input_tokens, output_tokens, total_tokens, pricing_status, evidence_json,"
                     " created_at, updated_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(ledger_key) DO UPDATE SET"
                     " status = excluded.status,"
                     " currency = excluded.currency,"
                     " estimated_min_usd = COALESCE(excluded.estimated_min_usd, queue_cost_ledger.estimated_min_usd),"
                     " estimated_max_usd = COALESCE(excluded.estimated_max_usd, queue_cost_ledger.estimated_max_usd),"
-                    " reserved_usd = 0.0,"
+                    " reserved_usd = excluded.reserved_usd,"
                     " actual_usd = excluded.actual_usd,"
                     " input_tokens = COALESCE(excluded.input_tokens, queue_cost_ledger.input_tokens),"
                     " output_tokens = COALESCE(excluded.output_tokens, queue_cost_ledger.output_tokens),"
@@ -1009,6 +1032,7 @@ class QueueStore:
                         str(rec.get("currency") or "USD").upper(),
                         rec.get("estimated_min_usd"),
                         rec.get("estimated_max_usd"),
+                        rec.get("reserved_usd") or 0.0,
                         rec.get("actual_usd"),
                         rec.get("input_tokens"),
                         rec.get("output_tokens"),

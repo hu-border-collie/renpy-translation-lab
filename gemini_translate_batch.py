@@ -24377,7 +24377,9 @@ def build_arg_parser():
 
     queue_translate_parser = subparsers.add_parser(
         'queue-translate',
-        help='Run isolated P4 Durable Sync translation (or adopt/resume existing run) without writeback.',
+        help='Run isolated Durable Sync translation or adopt/resume an existing run without writeback.',
+        description='New queue runs require scoped RenPy templates (QUEUE_TEMPLATE_MISSING). '
+                    'Attempt and time limits scale with the plan. Missing charges remain unknown.',
     )
     queue_translate_parser.add_argument('--client-token', default='', metavar='TOKEN', help='Deterministic Durable Sync client token (e.g. queue:<job_id>:<item_id>).')
     queue_translate_parser.add_argument('--profile', default='', metavar='PROFILE', help='Optional model/profile override forwarded to translate-preflight and sync-start.')
@@ -25288,6 +25290,9 @@ def run_durable_sync_command(args):
             if getattr(args, 'queue_limit', None) is not None:
                 from execution.queue_execution import bind_queue_budget
                 bind_queue_budget(service, context.plan_build.plan, args.queue_limit)
+            if getattr(args, 'queue_run', False):
+                from execution.queue_execution import size_queue_policy
+                size_queue_policy(service, len(context.plan_build.requests))
             snapshot = service.start(
                 context.plan_build,
                 client_token=getattr(args, 'client_token', '') or None,
