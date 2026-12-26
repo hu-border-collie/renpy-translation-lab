@@ -323,6 +323,18 @@ class BootstrapStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bootstrap_run(self.root, requests=[request])
 
+    def test_parent_lookup_index_is_created_and_restored_for_existing_runs(self):
+        store, _ = bootstrap_run(self.root, build_run_id())
+        for existing in (False, True):
+            with self.subTest(existing=existing), store._conn() as conn:
+                columns = conn.execute('PRAGMA index_info(idx_requests_run_parent)')
+                self.assertEqual(
+                    [row['name'] for row in columns], ['run_id', 'parent_request_id']
+                )
+                if not existing:
+                    conn.execute('DROP INDEX idx_requests_run_parent')
+        self.assertEqual(store.verify_integrity(), [])
+
     def test_schema_newer_version_rejected(self):
         run_id = build_run_id()
         store, _ = bootstrap_run(self.root, run_id)

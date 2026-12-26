@@ -198,7 +198,6 @@ class SyncRunStore:
         ).fetchone()
         if exists is None:
             SyncRunStore._create_schema(conn)
-            return
         row = conn.execute(
             'SELECT version FROM schema_meta ORDER BY version DESC LIMIT 1'
         ).fetchone()
@@ -223,6 +222,12 @@ class SyncRunStore:
                     'supported_version': contracts.SYNC_RUN_SCHEMA_VERSION,
                 },
             )
+        # Integrity checks look up ordered children for every split request.
+        # Existing runs need the same covering prefix as newly created runs.
+        conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_requests_run_parent '
+            'ON requests(run_id, parent_request_id)'
+        )
 
     @staticmethod
     def _create_schema(conn: sqlite3.Connection) -> None:
