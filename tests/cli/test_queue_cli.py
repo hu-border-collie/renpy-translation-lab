@@ -32,6 +32,31 @@ def _seed_renpy_project(project_root: Path, *, text: str = "Hello.") -> Path:
 
 
 class QueueCliTests(unittest.TestCase):
+    def test_translate_only_budget_prices_real_isolated_plan_before_claim(self):
+        from execution.queue_worker import QueueService, QueueWorker, SubprocessStageRunner
+        from execution.queue_worker import StageExecutionResult, AttemptStatus
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config.json"
+            cfg.write_text('{"engine":"renpy"}', encoding="utf-8")
+            keys = root / "keys.json"
+            keys.write_text('{"api_keys":[]}', encoding="utf-8")
+            service = QueueService(root / "queue.db")
+            job = service.create_job(
+                mode="translate_only", project_roots=[_seed_renpy_project(root / "Game_Test")],
+                isolation_root=root / "iso", base_config_path=cfg, api_keys_file=keys,
+                options={"budget_usd": 1},
+            )
+            runner = SubprocessStageRunner(service.store.db_path)
+            with mock.patch.object(runner, "run", return_value=StageExecutionResult(
+                status=AttemptStatus.BLOCKED, error_code="TEST_NO_PROVIDER",
+            )) as dispatch:
+                QueueWorker(service.store, stage_runner=runner).run_job(job["job_id"])
+            dispatch.assert_called_once()
+            self.assertEqual(dispatch.call_args.args[0]["remaining_usd"], 1)
+
+
     def _run_json(self, argv: list[str]) -> tuple[int, dict]:
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):

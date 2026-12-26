@@ -395,6 +395,27 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, ErrorCode.SYNC_RUN_FRESHNESS_MISMATCH)
         self.assertEqual(self.backend.calls, 0)
 
+    def test_queue_reserves_next_request_against_reported_spend(self):
+        from execution.queue_execution import bind_queue_budget
+
+        build = plan_build()
+        build["plan"]["model_profile_snapshot"]["model"] = "gemini-3.1-flash-lite"
+        first = build["requests"][0]
+        first["generation_config"]["max_output_tokens"] = 24576
+        build["requests"].append(dict(first, request_id="req-2", chunk_id="chunk-2",
+                                      request_fingerprint="request-2", expected_ids=["item-2"]))
+        self.service.default_policy = ExecutorPolicy.from_mapping({"max_in_flight": 1})
+        from providers import batch_cost_estimate
+        self.service.pricing_config = batch_cost_estimate.load_pricing_config({})
+        bind_queue_budget(self.service, build["plan"], 1)
+        with mock.patch.object(self.backend, "send", return_value=ProviderOutcome(
+            accepted_items={"item-1": {"translation": "一"}}, usage_metadata={"actual_cost": 0.99},
+        )) as send:
+            snap = self.service.start(build)
+        self.assertEqual(send.call_count, 1)
+        self.assertTrue(snap["queue_cost_stop"])
+        self.assertEqual(snap["progress"]["usage"]["actual_cost"], 0.99)
+
     def test_hard_cost_cap_requires_preflight_pricing(self):
         with self.assertRaises(SyncRunError) as ctx:
             self.service.start(

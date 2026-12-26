@@ -183,6 +183,22 @@ class QueuePrepareTests(unittest.TestCase):
             self.assertEqual(res["readiness"], ReadinessStatus.BLOCKED.value)
             self.assertEqual(res["error_code"], PREPARE_WORK_MISSING_NO_ORIGINAL)
 
+    def test_prepare_prices_selected_sync_profile_and_reads_cli_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = _seed_work_with_tl(root / "Game_Profile", tl_content='translate schinese strings:\n    old "Yes"\n    new ""\n')
+            rc = self._resolve_rc(root, proj, self._make_base_cfg(root, sdk_dir=None), keys=[])
+            cost = {"status": "known", "estimated_cost_max": 0.3}
+            with (
+                mock.patch.dict(os.environ, {"REN_QUEUE_PROFILE": "selected"}),
+                mock.patch("gemini_translate_batch.run_translate_preflight", return_value={
+                    "counts": {"pending_items": 1}, "cost": cost,
+                }) as preflight,
+            ):
+                result = run_project_prepare(rc, options=PrepareOptions(local_only=True))
+            self.assertEqual(preflight.call_args.args[0].profile, "selected")
+            self.assertEqual(result["billing_summary"]["translation_estimate"], cost)
+
     def test_existing_tl_reused_when_sdk_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

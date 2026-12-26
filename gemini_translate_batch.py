@@ -24362,8 +24362,8 @@ def build_arg_parser():
     queue_create_parser.add_argument('--run-config', action='append', default=[], metavar='PATH', help='Frozen ProjectRunConfig JSON path (repeatable).')
     queue_create_parser.add_argument('--bound-run-id', action='append', default=[], metavar='RUN_ID', help='Bind an explicit durable Sync run ID for check_only jobs (repeatable, one per project).')
     queue_create_parser.add_argument('--isolation-root', default='', metavar='DIR', help='Override root directory for isolated per-project logs and stores.')
-    queue_create_parser.add_argument('--model', default='', metavar='PROFILE', help='Optional model/profile override for translate stages.')
-    queue_create_parser.add_argument('--max-cost', type=float, default=None, metavar='USD', help='Optional positive USD budget ceiling recorded on the queue job.')
+    queue_create_parser.add_argument('--model', default='', metavar='PROFILE', help='Profile for queue preparation estimates, Sync preflight, start and resume.')
+    queue_create_parser.add_argument('--max-cost', type=float, default=None, metavar='USD', help='Positive USD dispatch budget. Checks isolated Sync estimates and request reservations. In-flight charges may exceed it.')
     _add_queue_prepare_args(queue_create_parser)
     _add_queue_db_arg(queue_create_parser)
     add_machine_output_argument(queue_create_parser)
@@ -25285,6 +25285,9 @@ def run_durable_sync_command(args):
                 finally:
                     _emit_durable_run_id(run_id, path=getattr(args, 'run_id_file', ''))
 
+            if getattr(args, 'queue_limit', None) is not None:
+                from execution.queue_execution import bind_queue_budget
+                bind_queue_budget(service, context.plan_build.plan, args.queue_limit)
             snapshot = service.start(
                 context.plan_build,
                 client_token=getattr(args, 'client_token', '') or None,
@@ -25308,6 +25311,9 @@ def run_durable_sync_command(args):
                 )
             else:
                 service, _context = _durable_sync_production_service(require_provider=True)
+            if getattr(args, 'queue_limit', None) is not None:
+                from execution.queue_execution import bind_queue_budget
+                bind_queue_budget(service, store.get_plan()['plan'], args.queue_limit)
         _emit_durable_run_id(run_id)
         snapshot = service.resume(run_id)
     elif command == 'sync-cancel':

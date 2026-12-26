@@ -1335,7 +1335,7 @@ class QueueStore:
                 )
             return self._build_job_snapshot(conn, job_id)
 
-    def claim_next_stage(self, job_id: str, worker_id: str) -> dict[str, Any] | None:
+    def claim_next_stage(self, job_id: str, worker_id: str, *, expected_item_id: str | None = None) -> dict[str, Any] | None:
         """Atomically claim the next pending stage for *job_id*.
 
         Enforces:
@@ -1393,6 +1393,9 @@ class QueueStore:
                     continue
 
                 stage_name = str(stage_row["stage_name"])
+                if expected_item_id is not None and item_id != expected_item_id:
+                    # The user skipped/reordered while offline pricing was running.
+                    return None
                 ordinal = int(stage_row["attempt_count"]) + 1
                 attempt_id = build_attempt_id()
                 conn.execute(
@@ -1658,6 +1661,23 @@ class QueueStore:
                 },
                 now=now,
             )
+            # Settle before finalization, including the last item and recovered attempts.
+            job = self._require_job_row(conn, job_id)
+            opts = _json_load_obj(job["options_json"])
+            if opts.get("budget_usd") and job["status"] == JobStatus.RUNNING.value:
+                from execution.queue_policy import QueuePauseCode
+
+                ledger = self._build_budget_summary(conn, job_id, opts)
+                limit = ledger["budget_usd"]
+                spent = ledger["actual_usd"] or 0.0
+                if limit is not None and (
+                    spent > limit + 1e-9 or error_code == "SYNC_RUN_BUDGET_EXHAUSTED"
+                ):
+                    reason = f"预算不足，已发生 ${spent:.6f}，上限 ${limit:.6f}。已停止后续派发。"
+                    conn.execute(
+                        "UPDATE jobs SET status = ?, error_code = ?, pause_reason = ? WHERE job_id = ?",
+                        (JobStatus.PAUSE_REQUESTED.value, QueuePauseCode.BUDGET_EXCEEDED.value, reason, job_id),
+                    )
             self._finalize_job_if_idle(conn, job_id, now)
             return self._build_job_snapshot(conn, job_id)
 

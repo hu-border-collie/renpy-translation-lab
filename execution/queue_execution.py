@@ -22,6 +22,7 @@ Key invariants:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
@@ -45,6 +46,53 @@ QUEUE_CHECK_WRITEBACK_VIOLATION = "QUEUE_CHECK_WRITEBACK_VIOLATION"
 QUEUE_CHECK_FAILED = "QUEUE_CHECK_FAILED"
 
 _IMPLICIT_LATEST_TOKENS = frozenset({"latest", "--latest"})
+
+
+class QueueCostReservations:
+    """Price each frozen Sync request, including retries and split descendants."""
+
+    def __init__(self, model, pricing, limit):
+        self.model = model
+        self.pricing = pricing
+        self.limit = limit
+
+    def preflight(self, request):
+        from providers import batch_cost_estimate
+
+        max_output = int((request.get("generation_config") or {}).get("max_output_tokens") or 0)
+        if max_output <= 0:
+            return {}
+        cost = batch_cost_estimate.estimate_requests_cost(
+            self.model,
+            request_texts=[str(request.get("system_instruction") or "") + str(request.get("user_prompt") or "")],
+            max_output_tokens_per_request=max_output,
+            pricing_config=self.pricing,
+            strategy="sync",
+        )
+        if cost["status"] != "known" or cost["currency"].upper() != "USD":
+            return {}
+        return {"estimated_cost": cost["estimated_cost_max"], "queue_limit_usd": self.limit}
+
+    def __call__(self, store):
+        return self.preflight
+
+
+def bind_queue_budget(service, plan, remaining_usd):
+    """Freeze a new run's caps and reattach per-request pricing on queue resume."""
+    from dataclasses import replace
+    import math
+
+    limit = float(remaining_usd)
+    if not math.isfinite(limit) or limit <= 0:
+        raise sync_run_contracts.SyncRunError(
+            sync_run_contracts.ErrorCode.SYNC_RUN_BUDGET_EXHAUSTED, "No queue budget remaining."
+        )
+    payload = plan.to_dict() if hasattr(plan, "to_dict") else plan
+    profile = payload["model_profile_snapshot"]
+    service.reservation_factory = QueueCostReservations(
+        profile.get("model") or profile.get("model_name"), service.pricing_config, limit,
+    )
+    service.default_policy = replace(service.default_policy, max_estimated_cost=limit, max_actual_cost=limit)
 
 
 def build_queue_client_token(job_id: str, item_id: str) -> str:
@@ -284,6 +332,10 @@ def _classify_sync_snapshot(
             f"Durable Sync run '{run_id}' has {in_flight_reqs} in-flight request(s); "
             "refusing automatic re-dispatch."
         )
+    elif snapshot.get("queue_cost_stop"):
+        status = "blocked"
+        error_code = "SYNC_RUN_BUDGET_EXHAUSTED"
+        error_message = "剩余预算不足以派发下一次正文请求，已保留本次运行结果。"
     elif run_status == "completed":
         status = "completed"
     elif run_status == "completed_with_errors":
@@ -437,12 +489,15 @@ def _execute_translate_in_scope(
             else:
                 import gemini_translate_batch as batch
 
-                resumed = dict(
-                    batch.run_durable_sync_command(
-                        SimpleNamespace(command="sync-resume", run=found_run_id)
+                from providers.model_routing_reader import primary_profile_override
+
+                with primary_profile_override(profile):
+                    resumed = dict(
+                        batch.run_durable_sync_command(SimpleNamespace(
+                            command="sync-resume", run=found_run_id,
+                            queue_limit=os.getenv("REN_QUEUE_REMAINING_USD"),
+                        )) or {}
                     )
-                    or {}
-                )
         except Exception as exc:
             err_code = str(
                 getattr(exc, "code_name", None)
@@ -578,6 +633,7 @@ def _execute_translate_in_scope(
                     batch.run_durable_sync_command(
                         SimpleNamespace(
                             command="sync-start",
+                            queue_limit=os.getenv("REN_QUEUE_REMAINING_USD"),
                             client_token=token,
                             run_id_file=run_id_file,
                             profile=str(profile or ""),
@@ -622,8 +678,9 @@ def _execute_translate_in_scope(
             model_calls_dispatched=True,
             run_id_fallback=_read_run_id_file(run_id_file),
         )
-        if isinstance(preflight.get("cost_estimate"), Mapping):
-            result["cost_estimate"] = dict(preflight["cost_estimate"])
+        estimate = preflight.get("cost") or preflight.get("cost_estimate")
+        if isinstance(estimate, Mapping):
+            result["cost_estimate"] = dict(estimate)
 
     # Attach separated translation billing summary (never equates estimate to actual).
     _prog_usage = (

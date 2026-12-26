@@ -1480,6 +1480,7 @@ class SyncRunStore:
         ).fetchall()
         estimated_total = 0.0
         actual_total = 0.0
+        queue_committed = 0.0
         for attempt in attempt_rows:
             reservation_payload = json.loads(attempt['reservation_json'] or '{}')
             usage_payload = json.loads(attempt['usage_metadata_json'] or '{}')
@@ -1489,11 +1490,18 @@ class SyncRunStore:
             actual = self._numeric_cost(
                 usage_payload, 'actual_cost', 'cost', 'estimated_cost'
             )
+            # Unknown or in-flight charges retain their reservation. Never add
+            # both the reservation and the settled cost for the same attempt.
+            queue_committed += max(actual or 0.0, estimated or 0.0)
             if estimated is not None:
                 estimated_total += estimated
             if actual is not None:
                 actual_total += actual
 
+        if 'queue_limit_usd' in reservation:
+            next_cost = self._numeric_cost(reservation, 'estimated_cost')
+            if next_cost is None or queue_committed + next_cost > float(reservation['queue_limit_usd']):
+                return contracts.REASON_RUN_BUDGET_EXHAUSTED_COST
         max_estimated = policy.get('max_estimated_cost')
         if max_estimated is not None:
             next_estimated = self._numeric_cost(

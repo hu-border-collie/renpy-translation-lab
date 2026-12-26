@@ -578,6 +578,8 @@ python gemini_translate_batch.py queue-create --mode check_only --project-root <
 队列状态库已升级为 schema v2（自动将 v1 平滑迁移至 v2），新增幂等 `queue_cost_ledger` 账本，并由 `execution.queue_policy` 统一约束 Worker、CLI 与任务中心：
 
 - **四类分项记账**：覆盖正文翻译（`translation`）、术语提取（`keywords`）、项目分析（`project_analysis`）与 Embedding（`embedding`）。估算与实际用量严格分离，缺失实付保持 `None`（显示为「未知」），绝不将估算冒充实付。
+- **正文预算**。仅翻译和预处理后翻译都会在领取正文阶段前，使用项目隔离配置和所选 Profile 离线预检。无需手填项目估价。预处理估价、启动和续跑使用同一 Profile。只有下限、币种非 USD 或价格未知时，不能据此派发。
+- 设置预算后，Durable Sync 会在每次正文请求（含重试和拆分）前核对剩余额度，把在途预留和已报告费用计入。请求已发出时无法撤销收费，实际费用仍可能超过估算。即使最后一个项目超支，队列也会暂停并保留运行记录。预算耗尽而关闭的请求按 Durable Sync 的未完成项处理，恢复队列不会自动重发这些请求。
 - **派发前预算门禁与在途预留**：设置 `--max-cost <USD>` 后，每次计费派发前按 `剩余预算 = 预算上限 - (已发生实付 + 在途预留)` 校验；遇到预算不足（`QUEUE_PAUSED_BUDGET_EXCEEDED`）、价格未知（`QUEUE_PAUSED_PRICING_UNKNOWN`）、既有费用未知（`QUEUE_PAUSED_COST_UNKNOWN`）、未确认结果未知（`QUEUE_PAUSED_OUTCOME_UNKNOWN`）或余额/配额不足（`QUEUE_PAUSED_INSUFFICIENT_BALANCE`）时暂停全队列并记录明确原因。
 - **失败分级与退避**：单项目准备失败或快照变化隔离该项目并继续其余项目；仅对未发生不可逆计费的网络/限流瞬态错误做有界指数退避重试，超限后隔离。
 - **未知结果证据与确认门禁**：发生 `outcome_unknown` 时保留证据并阻止普通重试（返回 `QUEUE_OUTCOME_UNKNOWN_ACK_REQUIRED`）。仅在核对证据并显式传入 `--ack-unknown-billing`（或在 GUI 任务中心弹窗确认）后才允许重试：

@@ -54,6 +54,8 @@ def _sanitized_child_env() -> dict[str, str]:
     env = dict(os.environ)
     env.pop("GAME_ROOT", None)
     env.pop("SA_GAME_ROOT", None)
+    env.pop("REN_QUEUE_PROFILE", None)
+    env.pop("REN_QUEUE_REMAINING_USD", None)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     return env
@@ -401,6 +403,10 @@ class SubprocessStageRunner:
 
         argv = [self.python_exe, str(self.script_path), command, *args]
         env = _sanitized_child_env()
+        if command == "queue-prepare":
+            env["REN_QUEUE_PROFILE"] = str((claim.get("options") or {}).get("model_override") or "").strip()
+        if command == "queue-translate" and claim.get("remaining_usd") is not None:
+            env["REN_QUEUE_REMAINING_USD"] = str(claim["remaining_usd"])
         with log_path.open("wb") as log_handle:
             proc = subprocess.Popen(
                 argv,
@@ -442,6 +448,31 @@ class SubprocessStageRunner:
             error_code="STAGE_EXIT_NONZERO",
             error_message=f"Stage subprocess exited with code {exit_code} without result.json.",
         )
+
+
+def _offline_translation_estimate(item: Mapping[str, Any], options: Mapping[str, Any]) -> dict[str, Any]:
+    """Price an isolated Sync plan before claiming a budgeted translation."""
+    from execution import queue_policy
+
+    args = ["--strategy", "sync", "--output", "json", "--non-interactive"]
+    profile = str(options.get("model_override") or "").strip()
+    if profile:
+        args.extend(["--profile", profile])
+    try:
+        cfg = prc.load_project_run_config(item["run_config_path"])
+        response = prc.run_isolated_renpy_command(
+            cfg, "translate-preflight", command_args=args,
+        )
+        envelope = response.envelope or {}
+    except (OSError, ValueError):
+        envelope = {}
+    payload = envelope.get("result") if envelope.get("ok") else None
+    cost = (payload or {}).get("cost") or {}
+    if cost.get("reason") == "no_requests" and (payload.get("counts") or {}).get("pending_items") == 0:
+        cost = {"status": "known", "estimated_cost_max": 0.0}
+    return queue_policy.estimate_stage_dispatch(
+        {"stage_name": "translate"}, {}, job_options={"stage_estimates": {"translate": cost}},
+    )
 
 
 class QueueWorker:
@@ -839,12 +870,22 @@ class QueueWorker:
                             job_options=job_opts,
                         )
                     ledger_summary = self.store.get_job_budget_summary(job_id)
+                    if (
+                        ledger_summary.get("budget_usd") is not None
+                        and preview_claim["stage_name"] == "translate"
+                        and self.budget_estimator is None
+                        and isinstance(self.stage_runner, SubprocessStageRunner)
+                    ):
+                        stage_estimate = _offline_translation_estimate(item_snap, job_opts)
                     decision = queue_policy.evaluate_dispatch_budget(
                         budget_usd=ledger_summary.get("budget_usd"),
                         ledger_summary=ledger_summary,
                         stage_estimate=stage_estimate,
                     )
                     if not decision.allow:
+                        current = self.store.peek_next_stage(job_id)
+                        if current is None or current[0]["item_id"] != preview_claim["item_id"]:
+                            continue
                         self.store.request_pause(
                             job_id,
                             reason=decision.pause_reason,
@@ -852,9 +893,16 @@ class QueueWorker:
                         )
                         break
 
-                claim = self.store.claim_next_stage(job_id, self.worker_id)
+                claim = self.store.claim_next_stage(
+                    job_id, self.worker_id, expected_item_id=preview_claim["item_id"] if peek else "",
+                )
                 if claim is None:
+                    if peek and self.store.peek_next_stage(job_id) is not None:
+                        continue
                     break
+
+                if peek and ledger_summary.get("budget_usd") is not None:
+                    claim["remaining_usd"] = decision.remaining_budget_usd
 
                 # Reserve in-flight budget before launching any billable stage.
                 if stage_estimate.get("billable"):
