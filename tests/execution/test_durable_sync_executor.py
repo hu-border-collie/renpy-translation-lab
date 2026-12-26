@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from execution import sync_run_contracts as contracts
@@ -401,6 +402,76 @@ class ExecutorTests(unittest.TestCase):
         self.assertEqual(snapshot['progress']['items']['accepted'], 1)
         self.assertEqual(store.verify_integrity(), [])
 
+    def test_exhausted_split_children_share_one_integrity_check(self):
+        policy = ExecutorPolicy.from_mapping({
+            'max_in_flight': 1,
+            'max_attempts_per_request': 1,
+            'max_attempts_per_root': 1,
+        })
+        roots = [make_request(f'req-{i}', [f'{i}-a', f'{i}-b']) for i in range(8)]
+        store, _ = self.bootstrap(policy=policy, requests=roots)
+        backend = ScriptedBackend(default=ProviderFailure(
+            ErrorCategory.INVALID_STRUCTURED_RESPONSE, 'invalid_json',
+        ))
+        with patch.object(store, 'verify_integrity', wraps=store.verify_integrity) as verify:
+            snapshot = self.executor(store, backend, policy).run()
+        self.assertEqual(snapshot['run_status'], RunStatus.FAILED.value)
+        self.assertEqual([call[0] for call in backend.calls], [r['request_id'] for r in roots])
+        failed = [event for event in store.list_events() if event['new_status'] == 'terminal_failed']
+        self.assertEqual(
+            [event['entity_id'] for event in failed],
+            [r['request_id'] + suffix for r in roots for suffix in ('--L', '--R')],
+        )
+        for event in failed:
+            self.assertIn(contracts.REASON_ROOT_ATTEMPTS_EXHAUSTED, event['safe_details_json'])
+        self.assertEqual(store.verify_integrity(), [])
+        # Startup, each actual dispatch, then one batch of exhausted leaves.
+        self.assertLessEqual(verify.call_count, len(roots) + 2)
+
+    def test_exhausted_batch_rechecks_freshness_before_continuing_and_resumes(self):
+        policy = ExecutorPolicy.from_mapping({
+            'max_in_flight': 1,
+            'max_attempts_per_request': 1,
+            'max_attempts_per_root': 1,
+        })
+        roots = [make_request(f'req-{i}', [f'{i}-a', f'{i}-b']) for i in range(2)]
+        store, _ = self.bootstrap(policy=policy, requests=roots)
+        backend = ScriptedBackend(default=ProviderFailure(
+            ErrorCategory.INVALID_STRUCTURED_RESPONSE, 'invalid_json',
+        ))
+
+        def fresh(current):
+            return not current.list_requests(status=RequestStatus.TERMINAL_FAILED.value)
+
+        executor = self.executor(store, backend, policy, freshness_check=fresh)
+        with patch('execution.sync_run_store._EXHAUSTED_BATCH_SIZE', 2):
+            with self.assertRaises(SyncRunError) as caught:
+                executor.run()
+        self.assertEqual(caught.exception.code, ErrorCode.SYNC_RUN_FRESHNESS_MISMATCH)
+        self.assertEqual(len(store.list_requests(status='terminal_failed')), 2)
+        self.assertEqual(len(store.list_eligible_requests()), 2)
+        self.executor(store, backend, policy).run()
+        self.assertEqual(len(store.list_requests(status='terminal_failed')), 4)
+        self.assertEqual(len(backend.calls), 2)
+        self.assertEqual(store.verify_integrity(), [])
+
+    def test_exhausted_prefix_stops_at_dispatchable_child_of_next_root(self):
+        policy = ExecutorPolicy.from_mapping({
+            'max_attempts_per_request': 1,
+            'max_attempts_per_root': 2,
+        })
+        roots = [make_request(f'req-{i}', [f'{i}-a', f'{i}-b']) for i in range(2)]
+        store, _ = self.bootstrap(policy=policy, requests=roots)
+        invalid = ProviderFailure(ErrorCategory.INVALID_STRUCTURED_RESPONSE, 'invalid_json')
+        backend = ScriptedBackend({'req-0': [invalid], 'req-1': [invalid]})
+        snapshot = self.executor(store, backend, policy).run()
+        self.assertEqual(
+            [call[0] for call in backend.calls], ['req-0', 'req-1', 'req-0--L', 'req-1--L']
+        )
+        self.assertEqual(snapshot['progress']['items']['accepted'], 2)
+        self.assertEqual(snapshot['progress']['items']['unresolved'], 2)
+        self.assertEqual(store.verify_integrity(), [])
+
     def test_cost_cap_requires_trustworthy_reservation(self):
         policy = ExecutorPolicy.from_mapping({'max_estimated_cost': 1.0})
         store, _ = self.bootstrap(policy=policy)
@@ -584,9 +655,12 @@ class ExecutorTests(unittest.TestCase):
         releaser = threading.Thread(target=release_later)
         releaser.start()
         try:
-            snapshot = self.executor(
-                store, backend, policy, lease_ttl_seconds=lease_ttl_seconds
-            ).run()
+            with patch.object(store, 'verify_integrity', wraps=store.verify_integrity) as verify:
+                snapshot = self.executor(
+                    store, backend, policy, lease_ttl_seconds=lease_ttl_seconds
+                ).run()
+            # Polling a full worker pool renews the lease without rescanning the run.
+            self.assertLessEqual(verify.call_count, 3)
         finally:
             backend.release.set()
             releaser.join(timeout=2.0)

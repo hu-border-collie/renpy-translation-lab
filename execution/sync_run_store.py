@@ -40,6 +40,11 @@ from execution.sync_run_contracts import (
 from execution.sync_retry_policy import ExecutorPolicy
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
+_EXHAUSTED_BATCH_SIZE = 256
+_ELIGIBLE_REQUESTS = (
+    ' FROM requests WHERE run_id = ? AND '
+    '(status = ? OR (status = ? AND next_eligible_at <= ?)) ORDER BY rowid'
+)
 DEFAULT_LEASE_TTL_SECONDS = 300.0
 DEFAULT_START_LOCK_TIMEOUT_SECONDS = 30.0
 
@@ -227,6 +232,10 @@ class SyncRunStore:
         conn.execute(
             'CREATE INDEX IF NOT EXISTS idx_requests_run_parent '
             'ON requests(run_id, parent_request_id)'
+        )
+        conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_requests_run_root '
+            'ON requests(run_id, root_request_id, request_id)'
         )
 
     @staticmethod
@@ -876,11 +885,7 @@ class SyncRunStore:
         if row_limit is not None and row_limit < 1:
             return []
         with self._conn() as conn:
-            sql = (
-                'SELECT * FROM requests WHERE run_id = ? AND '
-                '(status = ? OR (status = ? AND next_eligible_at <= ?)) '
-                'ORDER BY rowid'
-            )
+            sql = 'SELECT *' + _ELIGIBLE_REQUESTS
             params: list[Any] = [
                 self.run_id,
                 RequestStatus.PENDING.value,
@@ -1346,12 +1351,15 @@ class SyncRunStore:
         profile_digest: str = '',
         credential_identity: str = '',
         reservation: Mapping[str, Any] | None = None,
+        batch_exhausted: bool = False,
     ) -> dict[str, Any]:
         """T1 with atomic request/root/run/time/cost budget enforcement.
 
         The return value has ``prepared=True`` and an ``attempt_id`` when a
         Provider call may proceed.  A request-scoped limit terminalizes only
-        that leaf.  A run-scoped limit closes every not-yet-dispatched leaf
+        that leaf by default. With batch_exhausted the scheduler also closes
+        consecutive exhausted pending leaves, then discards its candidate list.
+        A run-scoped limit closes every not-yet-dispatched leaf
         in the same transaction and returns ``scope='run'``.
         """
         limits = dict(policy or {})
@@ -1367,6 +1375,8 @@ class SyncRunStore:
                 self._terminalize_request_tx(
                     conn, request=request, reason_code=request_reason
                 )
+                if batch_exhausted and run['status'] == RunStatus.RUNNING.value:
+                    self._close_exhausted_prefix_tx(conn, limits)
                 self._touch_run_tx(conn)
                 return {
                     'prepared': False,
@@ -1411,6 +1421,26 @@ class SyncRunStore:
                 'request_id': str(request_id),
                 'attempt_id': attempt_id,
             }
+
+    def _close_exhausted_prefix_tx(
+        self, conn: sqlite3.Connection, policy: Mapping[str, Any]
+    ) -> None:
+        """Bound the write transaction and leave dispatch and retry recovery to the scheduler."""
+        rows = conn.execute(
+            'SELECT request_id, status, root_request_id, attempt_count, lineage_depth'
+            + _ELIGIBLE_REQUESTS + ' LIMIT ?',
+            (
+                self.run_id, RequestStatus.PENDING.value,
+                RequestStatus.RETRYABLE_FAILED.value, _now_iso(), _EXHAUSTED_BATCH_SIZE - 1,
+            ),
+        ).fetchall()
+        for row in rows:
+            if row['status'] != RequestStatus.PENDING.value:
+                break
+            reason = self._request_budget_reason_tx(conn, request=row, policy=policy)
+            if not reason:
+                break
+            self._terminalize_request_tx(conn, request=row, reason_code=reason)
 
     def _request_budget_reason_tx(
         self,

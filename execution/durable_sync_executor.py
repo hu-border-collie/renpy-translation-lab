@@ -261,6 +261,9 @@ class DurableSyncExecutor:
                         )
                         continue
 
+                    if len(futures) >= self.policy.max_in_flight:
+                        self._wait_for_worker(futures)
+                        continue
                     self._verify_before_dispatch()
                     if not recovered and not futures and self._derive_failed_parents():
                         continue
@@ -273,9 +276,7 @@ class DurableSyncExecutor:
                     if self.store.list_active_attempts():
                         recovered.extend(self._recover_active_attempts())
                         continue
-                    # Admission may terminalize only the selected request
-                    # when its attempt/root budget is exhausted. Later local
-                    # leaves still need their own admission before T8.
+                    # An exhausted batch can leave more work for the next admission.
                     if self.store.list_eligible_requests(limit=1):
                         continue
                     future_deadline = self._next_backoff_deadline()
@@ -368,8 +369,12 @@ class DurableSyncExecutor:
                 profile_digest=self.profile_digest,
                 credential_identity=self.credential_identity,
                 reservation=reservation,
+                batch_exhausted=not futures,
             )
             if not prepared['prepared']:
+                if not futures or prepared['scope'] == 'run':
+                    # A batch may have closed other candidates in this list.
+                    return
                 continue
             self._dispatch_to_pool(
                 pool,
