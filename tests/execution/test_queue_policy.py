@@ -51,6 +51,15 @@ class _ScriptedRunner:
 
 
 class QueuePolicyUnitTests(unittest.TestCase):
+    def test_non_usd_or_minimum_only_does_not_authorize_dispatch(self):
+        for cost in ({"estimated_cost_max": 1, "currency": "EUR"}, {"estimated_cost_min": 1}):
+            estimate = qp.estimate_stage_dispatch(
+                {"stage_name": "translate"}, job_options={"stage_estimates": {"translate": cost}},
+            )
+            decision = qp.evaluate_dispatch_budget(budget_usd=10, ledger_summary={}, stage_estimate=estimate)
+            self.assertFalse(decision.allow)
+            self.assertEqual(decision.pause_code, qp.QueuePauseCode.PRICING_UNKNOWN.value)
+
     def test_four_categories_estimation_and_actual_separation(self):
         self.assertEqual(qp.category_for_prepare_step("glossary_keywords"), qp.BillingCategory.KEYWORDS)
         self.assertEqual(qp.category_for_prepare_step("project_analysis_generate"), qp.BillingCategory.PROJECT_ANALYSIS)
@@ -214,6 +223,24 @@ class QueuePolicyUnitTests(unittest.TestCase):
 
 
 class QueueBudgetAndRecoveryIntegrationTests(unittest.TestCase):
+    def test_final_translation_overspend_pauses_before_completion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = QueueStore(Path(tmp) / "queue.sqlite3")
+            job = store.create_job(QueueMode.PREPARE_AND_TRANSLATE, _items(1), options={"budget_usd": 1})
+            runner = _ScriptedRunner(lambda c: StageExecutionResult(
+                status=AttemptStatus.SUCCEEDED,
+                result=({"preflight": {"cost": {"status": "known", "estimated_cost_max": 0.1}}}
+                        if c["stage_name"] == "prepare"
+                        else {"progress": {"usage": {"actual_cost": 2}}, "model_calls_dispatched": True}),
+            ))
+            snap = QueueWorker(store, stage_runner=runner).run_job(job["job_id"])
+            self.assertEqual([c["stage_name"] for c in runner.calls], ["prepare", "translate"])
+            self.assertEqual(runner.calls[-1]["remaining_usd"], 1)
+            self.assertEqual(snap["status"], "paused")
+            self.assertEqual(snap["pause_code"], qp.QueuePauseCode.BUDGET_EXCEEDED.value)
+            self.assertEqual(snap["budget"]["actual_usd"], 2)
+
+
     def test_schema_v1_migrates_seamlessly_to_v2(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "v1.sqlite3"

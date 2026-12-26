@@ -2898,7 +2898,7 @@ QUEUE_CREATE_COPY = {
     "mode_label": "执行模式",
     "model_label": "模型 / Profile（可选）",
     "budget_label": "预算上限（USD，可选）",
-    "budget_placeholder": "留空表示不限制，例如 5.0",
+    "budget_placeholder": "例如 5.0，留空不限。已发送请求可能超支",
     "start_immediately": "创建后立即启动后台 Worker",
     "submit": "创建任务",
     "invalid_budget": "预算上限必须是大于 0 的有限数值（或留空）。",

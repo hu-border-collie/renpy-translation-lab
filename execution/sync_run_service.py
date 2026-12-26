@@ -670,6 +670,11 @@ class SyncRunService:
 
     def _snapshot(self, store: SyncRunStore) -> dict[str, Any]:
         snapshot = store.build_snapshot()
+        if snapshot["run_status"] == RunStatus.COMPLETED_WITH_ERRORS.value and any(
+            contracts.REASON_RUN_BUDGET_EXHAUSTED_COST in event["safe_details_json"]
+            for event in store.list_events()
+        ):
+            snapshot["queue_cost_stop"] = True
         snapshot['freshness'] = dict(self.freshness_reporter(store) or {})
         snapshot['artifacts'] = {
             'run_dir': str(store.run_dir),

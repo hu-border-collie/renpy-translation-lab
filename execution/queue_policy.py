@@ -197,8 +197,6 @@ def _extract_cost_estimate_bounds(cost_est: Mapping[str, Any]) -> tuple[float | 
     if est_max is not None and est_max >= 0:
         lo = est_min if (est_min is not None and est_min >= 0) else est_max
         return lo, est_max, "known", currency
-    if est_min is not None and est_min >= 0:
-        return est_min, est_min, "known", currency
     return None, None, "unknown", currency
 
 
@@ -309,6 +307,7 @@ def estimate_stage_dispatch(
         candidates = (
             _as_dict(item_estimates.get(item_key)),
             explicit_stage,
+            _as_dict(preflight.get("cost")),
             _as_dict(preflight.get("cost_estimate")),
             _as_dict(billing_sum.get("translation_estimate")),
             _as_dict(prep_res.get("cost_estimate")),
@@ -433,7 +432,10 @@ def evaluate_dispatch_budget(
         )
 
     remaining = float(budget_usd) - (actual_usd + reserved_usd)
-    if pricing_status != "known" or est_max is None:
+    if (
+        pricing_status != "known" or est_max is None
+        or str(stage_estimate.get("currency") or "USD").upper() != "USD"
+    ):
         return DispatchBudgetDecision(
             allow=False,
             reserve_usd=0.0,
@@ -485,6 +487,7 @@ _INSUFFICIENT_BALANCE_CODES = frozenset(
         "BILLING_DISABLED",
         "BUDGET_EXCEEDED",
         "SYNC_BUDGET_EXCEEDED",
+        "SYNC_RUN_BUDGET_EXHAUSTED",
         "QUEUE_PAUSED_BUDGET_EXCEEDED",
         "QUEUE_PAUSED_INSUFFICIENT_BALANCE",
         "HTTP_402",

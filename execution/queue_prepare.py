@@ -1393,7 +1393,7 @@ def _execute_prepare_in_scope(
             import gemini_translate_batch as batch
 
             preflight_payload = dict(
-                batch.run_translate_preflight(SimpleNamespace(strategy=options.strategy, profile="")) or {}
+                batch.run_translate_preflight(SimpleNamespace(strategy=options.strategy, profile=os.getenv("REN_QUEUE_PROFILE", ""))) or {}
             )
     except Exception as exc:
         msg = f"translate-preflight failed: {exc}"
@@ -1417,6 +1417,8 @@ def _execute_prepare_in_scope(
             receipt_path=receipt_file,
         )
 
+    if isinstance(preflight_payload.get("cost"), Mapping):
+        preflight_payload["cost_estimate"] = preflight_payload["cost"]
     counts = dict(preflight_payload.get("counts") or {})
     coverage = dict(preflight_payload.get("coverage") or {})
     risks = list(preflight_payload.get("risks") or ())
