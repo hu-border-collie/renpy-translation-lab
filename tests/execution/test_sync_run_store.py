@@ -773,6 +773,25 @@ class ProjectionAndIntegrityTests(unittest.TestCase):
         )
         self.assertEqual(total, bucket_sum)
 
+    def test_snapshot_separates_missing_cost_from_unknown_outcome(self):
+        requests = [make_request(request_id=f'req-{i}', expected_ids=[f'item-{i}']) for i in range(2)]
+        store, _ = bootstrap_run(self.root / 'mixed-cost', requests=requests)
+        store.acquire_lease(owner_token='owner-1')
+        for i, usage in enumerate(({'cost': 0.01}, {'total_tokens': 20})):
+            attempt = store.prepare_attempt(
+                request_id=f'req-{i}', owner_token='owner-1', reservation={'estimated_cost': 0.025},
+            )
+            store.dispatch_attempt(attempt_id=attempt, owner_token='owner-1')
+            store.record_success(
+                attempt_id=attempt, owner_token='owner-1',
+                accepted_items=[f'item-{i}'], usage_metadata=usage,
+            )
+        usage = store.build_snapshot()['progress']['usage']
+        self.assertEqual(usage['missing_cost_attempts'], 1)
+        self.assertEqual(usage['billing_unknown_attempts'], 0)
+        self.assertAlmostEqual(usage['actual_cost'], 0.01)
+        self.assertAlmostEqual(usage['missing_cost_reserved'], 0.025)
+
     def test_snapshot_normalizes_provider_token_counters(self):
         cases = (
             ({'total_tokens': 515}, 515),

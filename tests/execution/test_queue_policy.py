@@ -51,6 +51,34 @@ class _ScriptedRunner:
 
 
 class QueuePolicyUnitTests(unittest.TestCase):
+    def test_cumulative_run_ledger_survives_adoption_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = QueueStore(Path(tmp) / "queue.sqlite3")
+            job = store.create_job(QueueMode.TRANSLATE_ONLY, _items(1), options={"budget_usd": 1})
+            jid, iid = job["job_id"], job["items"][0]["item_id"]
+
+            def record(attempt, run, amount, missing=0):
+                usage = {"actual_cost": amount, "total_tokens": 100, "missing_cost_attempts": missing,
+                         "missing_cost_reserved": 0.25 if missing else 0.0}
+                records = qp.extract_attempt_cost_records(
+                    "translate", attempt, {"run_id": run, "progress": {"usage": usage}},
+                    attempt_status=AttemptStatus.FAILED,
+                )
+                store.settle_attempt_budget(jid, iid, "translate", attempt, records)
+                return store.get_job_budget_summary(jid)
+
+            record("a", "run1", 0.1)
+            adopted = record("b", "run1", 0.1)
+            self.assertAlmostEqual(adopted["actual_usd"], 0.1)
+            self.assertEqual(adopted["actual_known_entries"], 1)
+            self.assertAlmostEqual(record("c", "run1", 0.2)["actual_usd"], 0.2)
+            self.assertAlmostEqual(record("a", "run1", 0.1)["actual_usd"], 0.2)
+            mixed = record("d", "run2", 0.1, missing=1)
+            self.assertAlmostEqual(mixed["actual_usd"], 0.3)
+            self.assertEqual(mixed["unknown_cost_entries"], 1)
+            self.assertAlmostEqual(mixed["reserved_usd"], 0.25)
+            self.assertIsNone(mixed["remaining_budget_usd"])
+
     def test_non_usd_or_minimum_only_does_not_authorize_dispatch(self):
         for cost in ({"estimated_cost_max": 1, "currency": "EUR"}, {"estimated_cost_min": 1}):
             estimate = qp.estimate_stage_dispatch(

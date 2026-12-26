@@ -3003,6 +3003,8 @@ class SyncRunStore:
             estimated_cost_known = 0
             actual_cost = 0.0
             actual_cost_known = 0
+            missing_cost_attempts = 0
+            missing_cost_reserved = 0.0
             currencies: set[str] = set()
             for attempt in attempts:
                 usage = json.loads(attempt['usage_metadata_json'] or '{}')
@@ -3025,6 +3027,9 @@ class SyncRunStore:
                 if actual is not None:
                     actual_cost += actual
                     actual_cost_known += 1
+                elif attempt['dispatch_time']:
+                    missing_cost_attempts += 1
+                    missing_cost_reserved += estimated or 0.0
                 currency = str(
                     usage.get('actual_cost_currency')
                     or usage.get('estimated_cost_currency')
@@ -3092,6 +3097,8 @@ class SyncRunStore:
                     },
                     'usage': {
                         'known_calls': len(usage_rows),
+                        'missing_cost_attempts': missing_cost_attempts,
+                        'missing_cost_reserved': missing_cost_reserved,
                         'billing_unknown_attempts': sum(
                             1 for a in attempts
                             if str(a['status']) == AttemptStatus.OUTCOME_UNKNOWN.value

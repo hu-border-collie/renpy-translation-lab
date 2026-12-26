@@ -724,6 +724,8 @@ def extract_attempt_cost_records(
             or "OUTCOME_UNKNOWN" in str(error_code or "").upper()
         ):
             rec_status = "outcome_unknown"
+        elif usage.get("missing_cost_attempts"):
+            rec_status = "unknown_cost"
         elif action in {"skipped_no_pending_work"} or (
             dispatched is False
             and not action.startswith("adopted_existing_")
@@ -746,7 +748,7 @@ def extract_attempt_cost_records(
                 "currency": currency,
                 "estimated_min_usd": lo,
                 "estimated_max_usd": hi,
-                "reserved_usd": 0.0,
+                "reserved_usd": _as_float(usage.get("missing_cost_reserved")) or 0.0,
                 "actual_usd": actual_usd,
                 "input_tokens": _as_int(usage.get("input_tokens")) or _as_int(bill.get("input_tokens")),
                 "output_tokens": _as_int(usage.get("output_tokens")) or _as_int(bill.get("output_tokens")),
