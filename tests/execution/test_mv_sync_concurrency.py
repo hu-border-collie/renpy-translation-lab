@@ -305,5 +305,42 @@ class DurableExecutorConcurrencyGateTests(unittest.TestCase):
                 )
 
 
+class SyncStartCliConcurrencyWiringTests(unittest.TestCase):
+    def test_sync_start_passes_max_in_flight_override_only_when_explicit(self) -> None:
+        from types import SimpleNamespace
+        from unittest import mock
+        import gemini_translate_batch as batch
+
+        parser = batch.build_arg_parser()
+
+        for argv, expected_kwargs in (
+            (['sync-start', '--output', 'json'], {}),
+            (['sync-start', '--max-in-flight', '3', '--output', 'json'], {'max_in_flight_override': 3}),
+        ):
+            captured: dict[str, object] = {}
+
+            def fake_service(**kwargs):
+                captured.update(kwargs)
+                service = mock.Mock()
+                service.start.return_value = {'run_id': 'sync-run-v1-demo', 'run_status': 'completed'}
+                context = SimpleNamespace(plan_build=SimpleNamespace(requests=[object()]))
+                return service, context
+
+            args = parser.parse_args(argv)
+            with (
+                mock.patch.object(batch, '_durable_sync_production_service', side_effect=fake_service),
+                mock.patch.object(batch, '_print_durable_sync_snapshot'),
+            ):
+                snapshot = batch.run_durable_sync_command(args)
+
+            self.assertEqual(snapshot['run_id'], 'sync-run-v1-demo')
+            self.assertIn('require_provider', captured)
+            self.assertIn('query_preparation', captured)
+            if expected_kwargs:
+                self.assertEqual(captured.get('max_in_flight_override'), expected_kwargs['max_in_flight_override'])
+            else:
+                self.assertNotIn('max_in_flight_override', captured)
+
+
 if __name__ == '__main__':
     unittest.main()

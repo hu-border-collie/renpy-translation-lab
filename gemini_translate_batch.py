@@ -25428,11 +25428,14 @@ def run_durable_sync_command(args):
                 locks, client_token=getattr(args, 'client_token', '') or '',
                 retry_token=getattr(args, 'retry_unknown_embedding', '') or '',
             )
-            service, context = _durable_sync_production_service(
-                require_provider=True,
-                query_preparation=preparation,
-                max_in_flight_override=int(getattr(args, 'max_in_flight', 0) or 0),
-            )
+            service_kwargs = {
+                'require_provider': True,
+                'query_preparation': preparation,
+            }
+            max_in_flight_override = int(getattr(args, 'max_in_flight', 0) or 0)
+            if max_in_flight_override != 0:
+                service_kwargs['max_in_flight_override'] = max_in_flight_override
+            service, context = _durable_sync_production_service(**service_kwargs)
             preparation.require_confirmation_used()
             if not context.plan_build.requests:
                 raise cli_contract.MachineContractError(
