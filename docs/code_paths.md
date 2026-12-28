@@ -255,8 +255,10 @@
   保留未知字段；`profiles-list-models` 例外，需要凭据并只读拉取 Gemini / OpenAI-compatible 模型目录，不写配置），
   与 GUI 页共用同一 editor 核心。
 - 直连 adapter：`providers/openai_compatible_sync_backend.py` 调用 Chat Completions；
+  `providers/openai_compatible_contract.py` 统一结构化输出、`reasoning_effort` 能力校验与响应核对；
   `providers/openai_compatible_connection.py` 统一生成/目录路径的凭据、headers、URL 与脱敏；
-  `providers/openai_compatible_model_catalog.py` 提供只读模型目录发现。
+  `providers/openai_compatible_model_catalog.py` 提供只读模型目录发现；
+  `scripts/benchmark_reasoning_effort_keywords.py` 提供固定原创样本的本地模拟对照。
 - `providers/profile_model_catalog.py` 为 CLI / GUI 共用的目录分派与 Gemini `models.list` 读取入口；Gemini 按方案用途筛选并在同一超时预算内读取有界分页。内置静态候选仍由 `providers/gemini_model_catalog.py` 维护。
 - 测试：`tests.providers.test_model_profiles_editor`、`tests.gui.settings.test_settings_profiles_page`、
   `tests.gui.settings.test_settings_registry`、`tests.gui.settings.test_settings_save_apply`、

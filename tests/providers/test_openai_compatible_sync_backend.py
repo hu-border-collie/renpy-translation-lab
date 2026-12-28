@@ -837,5 +837,167 @@ class AsyncWrapperTests(unittest.TestCase):
         self.assertEqual(len(transport.calls), 1)
 
 
+class ReasoningEffortMockServerTests(unittest.TestCase):
+    """End-to-end local HTTP assertions for optional reasoning_effort (#735)."""
+
+    def _start_server(self, handler_fn):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        captured: list[dict] = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format, *_args):
+                return
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                captured.append(body)
+                status, content_type, data = handler_fn(body)
+                raw = data.encode("utf-8") if isinstance(data, str) else json.dumps(data).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}/v1", captured
+
+    def test_omitted_low_high_and_stream_sse_request_bodies_and_diagnostics(self) -> None:
+        def handler(body):
+            effort = body.get("reasoning_effort")
+            if body.get("stream"):
+                chunks = [
+                    {
+                        "id": "sse-1",
+                        "reasoning_effort": effort,
+                        "choices": [{"delta": {"content": '{"translations": []}', "reasoning_content": "SECRET_TRACE"}}],
+                    },
+                    {
+                        "id": "sse-1",
+                        "choices": [{"delta": {}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 9, "total_tokens": 14},
+                    },
+                ]
+                sse = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+                return 200, "text/event-stream", sse
+            payload = chat_payload(reasoning="PRIVATE_REASONING_BODY")
+            if effort == "high":
+                payload["reasoning_effort"] = "high"
+            return 200, "application/json", payload
+
+        base_url, captured = self._start_server(handler)
+
+        # 1. Omitted (legacy default) must NOT add reasoning_effort.
+        omitted = OpenAICompatibleSyncBackend(
+            provider="custom",
+            base_url=base_url,
+            credential_ref={"kind": "none"},
+            api_key="sk-secret-value-never-logged",
+        )
+        res_default = omitted.generate(SyncGenerationRequest(model="gpt-5-mini", contents="hi"))
+        self.assertNotIn("reasoning_effort", captured[-1])
+        self.assertEqual(res_default.request_metadata["reasoning_effort_requested"], None)
+        self.assertEqual(res_default.request_metadata["reasoning_effort_verification_status"], "server_default_unreported")
+        self.assertNotIn("PRIVATE_REASONING_BODY", json.dumps(res_default.output_diagnostics))
+        self.assertNotIn("PRIVATE_REASONING_BODY", json.dumps(res_default.request_metadata))
+        self.assertNotIn("sk-secret-value-never-logged", json.dumps(res_default.request_metadata))
+
+        # 2. Low sent, server does not echo -> unverified_by_server.
+        low = OpenAICompatibleSyncBackend(
+            provider="custom",
+            base_url=base_url,
+            credential_ref={"kind": "none"},
+            params={"reasoning_effort": "low"},
+        )
+        res_low = low.generate(SyncGenerationRequest(model="gpt-5-mini", contents="hi"))
+        self.assertEqual(captured[-1]["reasoning_effort"], "low")
+        self.assertEqual(res_low.request_metadata["reasoning_effort_requested"], "low")
+        self.assertIsNone(res_low.request_metadata["reasoning_effort_verified"])
+        self.assertEqual(res_low.request_metadata["reasoning_effort_verification_status"], "unverified_by_server")
+
+        # 3. High sent, server echoes -> verified.
+        high = OpenAICompatibleSyncBackend(
+            provider="custom",
+            base_url=base_url,
+            credential_ref={"kind": "none"},
+            params={"reasoning_effort": "high"},
+        )
+        res_high = high.generate(SyncGenerationRequest(model="gpt-5-mini", contents="hi"))
+        self.assertEqual(captured[-1]["reasoning_effort"], "high")
+        self.assertEqual(res_high.request_metadata["reasoning_effort_verified"], "high")
+        self.assertEqual(res_high.request_metadata["reasoning_effort_verification_status"], "verified")
+
+        # 4. Streaming SSE JSON preserves echoed effort and hides reasoning body.
+        stream_backend = OpenAICompatibleSyncBackend(
+            provider="custom",
+            base_url=base_url,
+            credential_ref={"kind": "none"},
+            params={"reasoning_effort": "low", "stream": True},
+        )
+        res_stream = stream_backend.generate(SyncGenerationRequest(model="gpt-5-mini", contents="hi"))
+        self.assertEqual(captured[-1]["reasoning_effort"], "low")
+        self.assertTrue(captured[-1]["stream"])
+        self.assertEqual(res_stream.request_metadata["reasoning_effort_verified"], "low")
+        self.assertEqual(res_stream.request_metadata["reasoning_effort_verification_status"], "verified")
+        self.assertNotIn("SECRET_TRACE", json.dumps(res_stream.output_diagnostics))
+
+    def test_invalid_and_server_rejected_reasoning_effort_fail_closed(self) -> None:
+        base_url, captured = self._start_server(
+            lambda _body: (400, "application/json", {"error": {"message": "Unknown parameter: reasoning_effort"}})
+        )
+
+        # Invalid value rejected before hitting HTTP server.
+        invalid = OpenAICompatibleSyncBackend(
+            provider="custom",
+            base_url=base_url,
+            credential_ref={"kind": "none"},
+            params={"reasoning_effort": "turbo"},
+        )
+        with self.assertRaises(SyncBackendError) as ctx_invalid:
+            invalid.generate(SyncGenerationRequest(model="gpt-5-mini", contents="hi"))
+        self.assertEqual(ctx_invalid.exception.category, "unsupported_capability")
+        self.assertEqual(ctx_invalid.exception.request_metadata["reason"], "invalid_reasoning_effort")
+        self.assertEqual(captured, [])
+
+        # DeepSeek endpoint rejected before hitting HTTP server.
+        deepseek = OpenAICompatibleSyncBackend(
+            provider="deepseek",
+            base_url="https://api.deepseek.com/v1",
+            credential_ref={"kind": "none"},
+            params={"reasoning_effort": "low"},
+        )
+        with self.assertRaises(SyncBackendError) as ctx_ds:
+            deepseek.generate(SyncGenerationRequest(model="deepseek-chat", contents="hi"))
+        self.assertEqual(ctx_ds.exception.request_metadata["reason"], "reasoning_effort_unsupported_endpoint")
+
+        # Server 400 rejecting reasoning_effort is classified without silent retry/downgrade.
+        valid_param = OpenAICompatibleSyncBackend(
+            provider="custom",
+            base_url=base_url,
+            credential_ref={"kind": "none"},
+            params={"reasoning_effort": "low"},
+        )
+        with self.assertRaises(SyncBackendError) as ctx_http:
+            valid_param.generate(SyncGenerationRequest(model="gpt-5-mini", contents="hi"))
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(ctx_http.exception.category, "unsupported_capability")
+        self.assertEqual(ctx_http.exception.request_metadata["reason"], "reasoning_effort_unsupported")
+
+    def test_benchmark_script_runs_offline(self) -> None:
+        from scripts import benchmark_reasoning_effort_keywords as bench
+
+        report = bench.run_comparison()
+        self.assertEqual(report["mode"], "local_mock_simulation")
+        self.assertFalse(report["request_assertions"][0]["has_reasoning_effort"])
+        self.assertEqual(report["request_assertions"][1]["reasoning_effort"], "low")
+        self.assertEqual(report["profiles"]["low"]["missed_terms"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

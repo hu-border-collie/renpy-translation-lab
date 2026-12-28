@@ -20699,7 +20699,41 @@ def collect_doctor_model_routing_status():
         'status': 'attention' if issues else 'ok',
         'issues': issues,
         'plans': plans,
+        'reasoning_effort': _collect_reasoning_effort_summary(plans),
     }
+
+
+def _collect_reasoning_effort_summary(plans):
+    """Return credential-free requested/default/verification info for openai_compatible routes."""
+    from providers.openai_compatible_contract import validate_reasoning_effort
+
+    sync_plan = plans.get(model_profile.ExecutionStrategy.SYNC.value)
+    if not isinstance(sync_plan, dict):
+        return []
+    profiles = sync_plan.get('profiles') or {}
+    routes = sync_plan.get('routes') or {}
+    summary = []
+    for stage, route in sorted(routes.items()):
+        if not isinstance(route, dict):
+            continue
+        profile_id = str(route.get('profile_id') or '')
+        profile = profiles.get(profile_id)
+        if not isinstance(profile, dict) or profile.get('adapter') != model_profile.ADAPTER_OPENAI_COMPATIBLE:
+            continue
+        assessment = validate_reasoning_effort(
+            (profile.get('params') or {}).get('reasoning_effort'),
+            provider=str(profile.get('provider') or ''),
+            base_url=str(profile.get('base_url') or ''),
+            model=str(profile.get('model') or ''),
+            capability_overrides=profile.get('capability_overrides') or {},
+        )
+        summary.append({
+            'stage': stage,
+            'profile_id': profile_id,
+            'model': str(profile.get('model') or ''),
+            **assessment.to_diagnostics(),
+        })
+    return summary
 
 
 _ENGINE_REQUIRED_WRITEBACK_OPERATIONS = ('text_span_replace',)
@@ -22099,6 +22133,14 @@ def print_doctor_report(report):
             "  - "
             f"[{issue.get('code')}] {issue.get('execution_strategy')}/"
             f"{issue.get('stage') or 'profile'}: {issue.get('message')}"
+        )
+    for item in list(routing_status.get('reasoning_effort') or []):
+        requested = item.get('reasoning_effort_requested') or '(server_default)'
+        status = item.get('reasoning_effort_verification_status') or 'unknown'
+        print(
+            "  - "
+            f"reasoning_effort [{item.get('stage')}] {item.get('profile_id')}: "
+            f"requested={requested}, verification={status}"
         )
     engine_status = report.get('engine_status') or {}
     engine_issues = list(engine_status.get('issues') or [])
@@ -25445,9 +25487,15 @@ def run_profile_command(args):
                 f"credential_ref={provider['credential_ref']['kind']}"
             )
         for profile in payload['profiles']:
+            effort_suffix = ''
+            effort_info = profile.get('reasoning_effort')
+            if isinstance(effort_info, dict):
+                requested = effort_info.get('reasoning_effort_requested') or 'server_default'
+                status = effort_info.get('reasoning_effort_verification_status') or 'unknown'
+                effort_suffix = f" reasoning_effort={requested} ({status})"
             print(
                 f"- profile {profile['id']}: {profile['model'] or '(unset)'} "
-                f"strategies={','.join(profile['strategies']) or 'none'}"
+                f"strategies={','.join(profile['strategies']) or 'none'}{effort_suffix}"
             )
         return payload
 

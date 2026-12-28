@@ -339,3 +339,12 @@ GUI 环境检查完整详情会按同一 `coverage` 块显示文本覆盖状态�
 - 正常状态不会为了填充界面强行生成建议。
 - 同一事实不会在摘要和详情中机械重复。
 - CLI、GUI 和自动化测试对建议代码的解释一致。
+
+## OpenAI Compatible `reasoning_effort` 诊断
+
+`doctor` 与 `profiles-show` 会为当前 `openai_compatible` 同步路由输出不含密钥与推理正文的 `reasoning_effort` 状态，明确区分：
+
+- `server_default_unreported`：配置留空，请求体省略 `reasoning_effort`，由服务端默认值决定。
+- `unverified_by_server`：已显式配置并发送请求值，但服务端响应未回显可验证的有效档位。
+- `verified`：服务端响应明确回显了有效档位。
+- 校验失败（`invalid_reasoning_effort` / `reasoning_effort_unsupported_endpoint` / `reasoning_effort_unsupported_model` / `reasoning_effort_unsupported_level` / `reasoning_effort_disabled_by_profile`）：阻断无效配置并提示修正，不会静默忽略或降级。

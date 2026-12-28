@@ -26,6 +26,8 @@ from providers.openai_compatible_contract import (
     DEFAULT_STRUCTURED_OUTPUT_MODE,
     REQUEST_BODY_PARAM_KEYS,
     STRUCTURED_OUTPUT_MODES,
+    inspect_reasoning_effort_response,
+    validate_reasoning_effort,
 )
 from providers.sync_model_backend import (
     SYNC_EXECUTION_MODE,
@@ -57,6 +59,11 @@ _STRUCTURED_OUTPUT_MARKERS = (
     "json schema",
     "structured output",
     "response schema",
+)
+_REASONING_EFFORT_MARKERS = (
+    "reasoning_effort",
+    "reasoning.effort",
+    "reasoning effort",
 )
 
 
@@ -218,6 +225,7 @@ def _classify_http_error(
     body_text: str,
     *,
     structured_output_requested: bool,
+    reasoning_effort_requested: bool = False,
 ) -> tuple[str, str]:
     """Map an HTTP failure to a shared category and stable reason code."""
 
@@ -230,6 +238,11 @@ def _classify_http_error(
     if status in {500, 502, 503, 504}:
         return "service_unavailable", "http_service_unavailable"
     lowered = str(body_text or "").casefold()
+    if reasoning_effort_requested and status in {400, 422} and (
+        any(marker in lowered for marker in _REASONING_EFFORT_MARKERS)
+        or ("unsupported_value" in lowered and "effort" in lowered)
+    ):
+        return "unsupported_capability", "reasoning_effort_unsupported"
     if structured_output_requested and any(
         marker in lowered for marker in _STRUCTURED_OUTPUT_MARKERS
     ):
@@ -291,6 +304,8 @@ def _assemble_sse_payload(
     saw_done = False
     response_id = ""
     finish_reason = ""
+    echoed_effort: str | None = None
+    echoed_reasoning_meta: Mapping[str, Any] | None = None
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
     usage: Mapping[str, Any] | None = None
@@ -338,6 +353,10 @@ def _assemble_sse_payload(
         saw_chunk = True
         if not response_id:
             response_id = str(chunk.get("id") or "").strip()
+        if echoed_effort is None and isinstance(chunk.get("reasoning_effort"), str):
+            echoed_effort = chunk["reasoning_effort"]
+        if echoed_reasoning_meta is None and isinstance(chunk.get("reasoning"), Mapping):
+            echoed_reasoning_meta = chunk["reasoning"]
         chunk_usage = chunk.get("usage")
         if isinstance(chunk_usage, Mapping) and chunk_usage:
             usage = chunk_usage
@@ -401,6 +420,10 @@ def _assemble_sse_payload(
     }
     if usage:
         assembled["usage"] = dict(usage)
+    if echoed_effort is not None:
+        assembled["reasoning_effort"] = echoed_effort
+    elif echoed_reasoning_meta is not None:
+        assembled["reasoning"] = dict(echoed_reasoning_meta)
     return assembled
 
 
@@ -415,6 +438,7 @@ class OpenAICompatibleSyncBackend:
         credential_ref: Mapping[str, Any] | None = None,
         extra_headers: Mapping[str, Any] | None = None,
         params: Mapping[str, Any] | None = None,
+        capability_overrides: Mapping[str, Any] | None = None,
         structured_output_mode: str = DEFAULT_STRUCTURED_OUTPUT_MODE,
         api_key: str | None = None,
         transport: Transport | None = None,
@@ -428,6 +452,7 @@ class OpenAICompatibleSyncBackend:
             api_key=api_key,
         )
         self._params = dict(params or {})
+        self._capability_overrides = dict(capability_overrides or {})
         self._structured_output_mode = str(
             structured_output_mode or DEFAULT_STRUCTURED_OUTPUT_MODE
         ).strip()
@@ -484,6 +509,9 @@ class OpenAICompatibleSyncBackend:
                 body_text,
                 structured_output_requested=(
                     "response_format" in payload
+                ),
+                reasoning_effort_requested=(
+                    "reasoning_effort" in payload
                 ),
             )
             raise SyncBackendError(
@@ -589,6 +617,26 @@ class OpenAICompatibleSyncBackend:
         for key in REQUEST_BODY_PARAM_KEYS:
             if key in config and config[key] is not None:
                 payload[key] = config[key]
+        reasoning_assessment = validate_reasoning_effort(
+            config.get("reasoning_effort"),
+            provider=self.provider,
+            base_url=self._connection.base_url,
+            model=request.model,
+            capability_overrides=self._capability_overrides,
+        )
+        if not reasoning_assessment.valid:
+            raise SyncBackendError(
+                "unsupported_capability",
+                request_metadata={
+                    "provider": self.provider,
+                    "reason": reasoning_assessment.issue_code,
+                    "reasoning_effort_requested": reasoning_assessment.requested,
+                    "reasoning_effort_source": reasoning_assessment.source,
+                    "reasoning_effort_verification_status": reasoning_assessment.verification_status,
+                },
+            )
+        if reasoning_assessment.requested is not None:
+            payload["reasoning_effort"] = reasoning_assessment.requested
         max_output_tokens = config.get("max_output_tokens")
         if max_output_tokens is not None:
             try:
@@ -649,6 +697,10 @@ class OpenAICompatibleSyncBackend:
             "provider": self.provider,
             "structured_output_mode": "text" if plain_text else mode,
             "request_url": self._redacted_request_url(),
+            "reasoning_effort_requested": reasoning_assessment.requested,
+            "reasoning_effort_source": reasoning_assessment.source,
+            "reasoning_effort_capability_basis": reasoning_assessment.capability_basis,
+            "reasoning_effort_verification_status": reasoning_assessment.verification_status,
         }
         if ignored:
             metadata["ignored_provider_options"] = ignored
@@ -732,6 +784,10 @@ class OpenAICompatibleSyncBackend:
         if not isinstance(usage, Mapping):
             usage = payload.get("usage_metadata")
         reasoning = _reasoning_text(message, choice)
+        effort_info = inspect_reasoning_effort_response(
+            payload,
+            requested=(request_metadata or {}).get("reasoning_effort_requested"),
+        )
         response_id = str(payload.get("id") or "").strip()
         return SyncGenerationResult(
             provider=self.provider,
@@ -745,9 +801,11 @@ class OpenAICompatibleSyncBackend:
             output_diagnostics={
                 "reasoning_present": bool(reasoning),
                 "reasoning_chars": len(reasoning),
+                **effort_info,
             },
             request_metadata={
                 **dict(request_metadata or {}),
+                **effort_info,
                 "status_code": status_code,
                 "response_id": response_id,
             },

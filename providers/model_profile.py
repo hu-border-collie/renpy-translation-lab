@@ -194,6 +194,7 @@ CAPABILITY_OVERRIDE_KEYS = frozenset({
     "structured_output",
     "reasoning_request",
     "reasoning_response",
+    "reasoning_effort_levels",
     "usage_stats",
     "remote_batch",
     "embedding",
@@ -1243,6 +1244,25 @@ def validate_routing_plan(
                 "without a provider base_url.",
                 profile_id=profile_id,
             ))
+        if profile.adapter == ADAPTER_OPENAI_COMPATIBLE and (
+            "reasoning_effort" in profile.params
+            or "reasoning_effort_levels" in profile.capability_overrides
+        ):
+            from providers.openai_compatible_contract import validate_reasoning_effort
+
+            assessment = validate_reasoning_effort(
+                profile.params.get("reasoning_effort"),
+                provider=profile.provider,
+                base_url=profile.base_url,
+                model=profile.model,
+                capability_overrides=profile.capability_overrides,
+            )
+            if not assessment.valid:
+                issues.append(RoutingValidationIssue(
+                    assessment.issue_code,
+                    assessment.message,
+                    profile_id=profile_id,
+                ))
         if (
             profile.adapter == ADAPTER_LITELLM
             and not is_provider_prefixed_model_id(profile.model)
@@ -1613,6 +1633,7 @@ def build_sync_backend(
             credential_ref=profile.credential_ref.to_manifest_dict(),
             extra_headers=profile.extra_headers,
             params=profile.params,
+            capability_overrides=profile.capability_overrides,
             structured_output_mode=capabilities.structured_output.mode,
             api_key=str(diagnostic_api_key or "").strip() or None,
         )

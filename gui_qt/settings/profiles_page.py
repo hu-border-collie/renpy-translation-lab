@@ -38,7 +38,11 @@ from PySide6.QtWidgets import (
 from providers import model_profiles_editor as editor
 from providers import profile_model_catalog
 from providers import openai_compatible_provider_config as openai_compatible_presets
-from providers.openai_compatible_contract import STRUCTURED_OUTPUT_MODE_ORDER
+from providers.openai_compatible_contract import (
+    REASONING_EFFORT_ORDER,
+    STRUCTURED_OUTPUT_MODE_ORDER,
+    validate_reasoning_effort,
+)
 from ..user_copy import MODEL_PROFILES_PAGE_COPY
 from gui_qt.widgets.widget_helpers import NoWheelComboBox
 from .page_chrome import (
@@ -525,6 +529,30 @@ class ProfilesSettingsPage(QObject):
             self._on_profile_fields_changed
         )
         layout.addRow(MODEL_PROFILES_PAGE_COPY["embedding_label"], self.profile_embedding_combo)
+
+        self.profile_reasoning_effort_combo = NoWheelComboBox()
+        self.profile_reasoning_effort_combo.setObjectName("profiles_reasoning_effort_combo")
+        self.profile_reasoning_effort_combo.addItem(
+            MODEL_PROFILES_PAGE_COPY["reasoning_effort_default"], ""
+        )
+        for level in REASONING_EFFORT_ORDER:
+            self.profile_reasoning_effort_combo.addItem(level, level)
+        self.profile_reasoning_effort_combo.currentIndexChanged.connect(
+            self._on_profile_reasoning_effort_changed
+        )
+        self.profile_reasoning_effort_label = QLabel(
+            MODEL_PROFILES_PAGE_COPY["reasoning_effort_label"]
+        )
+        layout.addRow(
+            self.profile_reasoning_effort_label,
+            self.profile_reasoning_effort_combo,
+        )
+        self.profile_reasoning_effort_hint = QLabel(
+            MODEL_PROFILES_PAGE_COPY["reasoning_effort_hint"]
+        )
+        self.profile_reasoning_effort_hint.setWordWrap(True)
+        self.profile_reasoning_effort_hint.setObjectName("config_hint_label")
+        layout.addRow(self.profile_reasoning_effort_hint)
 
         tools_row = QHBoxLayout()
         tools_row.addWidget(self.profiles_diagnose_btn)
@@ -1063,6 +1091,10 @@ class ProfilesSettingsPage(QObject):
                 self.profile_model_edit.clear()
                 self.profile_models_edit.clear()
                 self.profile_structured_output_combo.setCurrentIndex(0)
+                self.profile_reasoning_effort_combo.setCurrentIndex(0)
+                self.profile_reasoning_effort_combo.setVisible(False)
+                self.profile_reasoning_effort_label.setVisible(False)
+                self.profile_reasoning_effort_hint.setVisible(False)
                 self._refresh_model_choices()
                 return
             self.profile_label_edit.setText(profile["label"])
@@ -1112,6 +1144,16 @@ class ProfilesSettingsPage(QObject):
             for key, edit in self._context_edits.items():
                 value = overrides.get(key)
                 edit.setText("" if value is None else str(value))
+            is_openai_compatible = profile.get("adapter") == "openai_compatible"
+            self.profile_reasoning_effort_combo.setVisible(is_openai_compatible)
+            self.profile_reasoning_effort_label.setVisible(is_openai_compatible)
+            self.profile_reasoning_effort_hint.setVisible(is_openai_compatible)
+            raw_effort = (profile.get("params") or {}).get("reasoning_effort")
+            effort_value = str(raw_effort).strip() if isinstance(raw_effort, str) else ""
+            effort_index = self.profile_reasoning_effort_combo.findData(effort_value)
+            self.profile_reasoning_effort_combo.setCurrentIndex(
+                effort_index if effort_index >= 0 else 0
+            )
         finally:
             self._loading = False
 
@@ -1510,6 +1552,11 @@ class ProfilesSettingsPage(QObject):
                 lines.append(
                     f"  {label}：{state}（来源 {sources.get(key) or '未知'}）"
                 )
+            if profile.get("adapter") == "openai_compatible":
+                effort_diag = profile.get("reasoning_effort") or {}
+                req = effort_diag.get("reasoning_effort_requested") or "（留空/服务端默认）"
+                status = effort_diag.get("reasoning_effort_verification_status") or "未知"
+                lines.append(f"  推理强度：{req}（状态 {status}）")
         for issue in editor.section_issues(self._section):
             lines.append(f"[{issue['code']}] {issue['path']}")
         self.diagnostics_label.setText(
@@ -1622,6 +1669,51 @@ class ProfilesSettingsPage(QObject):
         except editor.ModelProfilesEditorError as exc:
             self._show_error(exc)
             return
+        self._refresh_defaults()
+        self._refresh_routes()
+
+    def _on_profile_reasoning_effort_changed(self, *_args: object) -> None:
+        if self._loading or self._section is None or not self._selected_profile_id:
+            return
+        view = editor.editor_view(self._section)
+        profile = next(
+            (item for item in view["profiles"] if item["id"] == self._selected_profile_id),
+            None,
+        )
+        if profile is None:
+            return
+        provider = next(
+            (item for item in view["providers"] if item["id"] == profile["provider_id"]),
+            {},
+        )
+        selected = str(self.profile_reasoning_effort_combo.currentData() or "").strip()
+        assessment = validate_reasoning_effort(
+            selected or None,
+            provider=str(provider.get("provider") or ""),
+            base_url=str(provider.get("base_url") or ""),
+            model=str(profile.get("model") or ""),
+            capability_overrides=profile.get("capability_overrides") or {},
+        )
+        params = dict(profile.get("params") or {})
+        if selected:
+            params["reasoning_effort"] = selected
+        else:
+            params.pop("reasoning_effort", None)
+        try:
+            self._section = editor.update_profile(
+                self._section,
+                self._selected_profile_id,
+                params=params,
+            )
+        except editor.ModelProfilesEditorError as exc:
+            self._show_error(exc)
+            return
+        if not assessment.valid:
+            self._show_status(
+                MODEL_PROFILES_PAGE_COPY["reasoning_effort_invalid"].format(
+                    reason=assessment.message
+                )
+            )
         self._refresh_defaults()
         self._refresh_routes()
 

@@ -22,6 +22,7 @@ from providers.openai_compatible_contract import (
     GENERATION_PARAM_KEYS,
     STRUCTURED_OUTPUT_MODES,
     is_sensitive_header,
+    validate_reasoning_effort,
 )
 
 
@@ -327,23 +328,51 @@ def _validate_extra_headers(raw: object, path: str) -> list[ConfigContractIssue]
 def _validate_openai_compatible_params(
     raw: object,
     path: str,
+    *,
+    provider: str = "",
+    base_url: str = "",
+    model: str = "",
+    capability_overrides: Mapping[str, object] | None = None,
 ) -> list[ConfigContractIssue]:
     """Reject generation params outside the S1 whitelist instead of ignoring them."""
 
     if not _is_mapping(raw):
         return []
+    issues: list[ConfigContractIssue] = []
     unknown = sorted(
         str(key)
         for key in raw
         if str(key) not in OPENAI_COMPATIBLE_GENERATION_PARAM_KEYS
     )
-    if not unknown:
-        return []
-    return [_issue(
-        path,
-        "unsupported_generation_param",
-        "Unsupported openai_compatible generation params: " + ", ".join(unknown),
-    )]
+    if unknown:
+        issues.append(_issue(
+            path,
+            "unsupported_generation_param",
+            "Unsupported openai_compatible generation params: " + ", ".join(unknown),
+        ))
+    if "reasoning_effort" in raw or (
+        isinstance(capability_overrides, Mapping)
+        and "reasoning_effort_levels" in capability_overrides
+    ):
+        assessment = validate_reasoning_effort(
+            raw.get("reasoning_effort"),
+            provider=provider,
+            base_url=base_url,
+            model=model,
+            capability_overrides=capability_overrides,
+        )
+        if not assessment.valid:
+            issue_path = (
+                path.replace(".params", ".capability_overrides.reasoning_effort_levels")
+                if assessment.issue_code == "invalid_reasoning_effort_override"
+                else f"{path}.reasoning_effort"
+            )
+            issues.append(_issue(
+                issue_path,
+                assessment.issue_code,
+                assessment.message,
+            ))
+    return issues
 
 
 def _validate_structured_output_override(
@@ -375,12 +404,15 @@ def _validate_structured_output_override(
     return []
 
 
-def _validate_providers(raw: object) -> tuple[list[ConfigContractIssue], dict[str, str]]:
+def _validate_providers(
+    raw: object,
+) -> tuple[list[ConfigContractIssue], dict[str, str], dict[str, Mapping[str, object]]]:
     path = f"{MODEL_ROUTING_SECTION}.providers"
     if not _is_mapping(raw) or not raw:
-        return ([_issue(path, "missing_providers", "providers must be a non-empty object.")], {})
+        return ([_issue(path, "missing_providers", "providers must be a non-empty object.")], {}, {})
     issues: list[ConfigContractIssue] = []
     adapters: dict[str, str] = {}
+    provider_map: dict[str, Mapping[str, object]] = {}
     for provider_id, provider in raw.items():
         provider_path = f"{path}.{provider_id}"
         if not _valid_id(provider_id):
@@ -412,6 +444,7 @@ def _validate_providers(raw: object) -> tuple[list[ConfigContractIssue], dict[st
             ))
         else:
             adapters[str(provider_id)] = str(adapter)
+            provider_map[str(provider_id)] = provider
         upstream = provider.get("provider")
         if not isinstance(upstream, str) or not upstream.strip():
             issues.append(_issue(
@@ -455,12 +488,13 @@ def _validate_providers(raw: object) -> tuple[list[ConfigContractIssue], dict[st
                     "unsupported_credential_kind_for_adapter",
                     "openai_compatible credentials must use none, env, or keyring.",
                 ))
-    return issues, adapters
+    return issues, adapters, provider_map
 
 
 def _validate_profiles(
     raw: object,
     provider_adapters: Mapping[str, str],
+    provider_map: Mapping[str, Mapping[str, object]] | None = None,
 ) -> tuple[list[ConfigContractIssue], dict[str, str]]:
     path = f"{MODEL_ROUTING_SECTION}.profiles"
     if not _is_mapping(raw) or not raw:
@@ -541,9 +575,18 @@ def _validate_profiles(
             else None
         )
         if provider_adapter == ADAPTER_OPENAI_COMPATIBLE:
+            provider_entry = (provider_map or {}).get(str(provider_id_value or ""), {})
             issues.extend(_validate_openai_compatible_params(
                 profile.get("params", {}),
                 f"{profile_path}.params",
+                provider=str(provider_entry.get("provider") or ""),
+                base_url=str(provider_entry.get("base_url") or ""),
+                model=str(profile.get("model") or ""),
+                capability_overrides=(
+                    profile.get("capability_overrides")
+                    if _is_mapping(profile.get("capability_overrides"))
+                    else None
+                ),
             ))
             issues.extend(_validate_structured_output_override(
                 profile.get("capability_overrides", {}),
@@ -600,11 +643,12 @@ def validate_model_routing_section(section: object) -> tuple[ConfigContractIssue
             f"schema_version must be {MODEL_ROUTING_CONFIG_SCHEMA_VERSION}.",
         ))
 
-    provider_issues, provider_adapters = _validate_providers(section.get("providers"))
+    provider_issues, provider_adapters, provider_map = _validate_providers(section.get("providers"))
     issues.extend(provider_issues)
     profile_issues, profile_providers = _validate_profiles(
         section.get("profiles"),
         provider_adapters,
+        provider_map,
     )
     issues.extend(profile_issues)
 
