@@ -292,3 +292,72 @@ class SyncKeywordResumeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'old runs'):
                 batch.sync_keyword_candidates(resume=self.manifest)
         dispatch.assert_not_called()
+
+    def test_single_quarantined_path_candidate_does_not_trigger_whole_chunk_retry(self):
+        def response_with_path(request, *_args, **_kwargs):
+            item_id = request['contents'][0]['parts'][0]['text']
+            text = json.dumps({
+                'candidates': [
+                    {
+                        'source': 'data/Map901.json',
+                        'suggested_target': '误填路径',
+                        'category': 'item',
+                        'confidence': 0.9,
+                        'evidence': item_id,
+                        'source_item_ids': [item_id],
+                    },
+                    {
+                        'source': 'Fixture',
+                        'suggested_target': '样本词',
+                        'category': 'term',
+                        'confidence': 0.95,
+                        'evidence': item_id,
+                        'source_item_ids': [item_id],
+                    },
+                ],
+                'chunk_summary': '保留有效概要。',
+                'summary_evidence_item_ids': [item_id],
+            }, ensure_ascii=False)
+            return {
+                'response_text': text,
+                'response_payload': {'candidates': [{'content': {'parts': [{'text': text}]}}]},
+                'finish_reason': 'STOP',
+                'usage_metadata': {'totalTokenCount': 9},
+            }
+
+        with mock.patch.object(batch, 'run_sync_request', side_effect=response_with_path) as dispatch:
+            manifest = batch.execute_sync_request_rows(self.manifest, self.rows)
+        self.assertEqual(dispatch.call_count, 2)
+        self.assertEqual(manifest['job_state'], 'SYNC_COMPLETED')
+        self.assertEqual(manifest['sync_summary']['whole_chunk_retry_requests'], 0)
+        self.assertEqual(manifest['sync_summary']['quarantined_candidate_count'], 2)
+
+        with mock.patch.object(batch, 'run_sync_request') as dispatch:
+            exported = batch.sync_keyword_candidates(resume=self.manifest)
+        dispatch.assert_not_called()
+        self.assertEqual(exported['summary']['candidate_count_deduped'], 1)
+        self.assertEqual(exported['summary']['quarantined_candidate_count'], 1)
+        self.assertEqual(exported['summary']['chunk_summary_count'], 2)
+        review_rows = [
+            json.loads(line)
+            for line in Path(exported['review_jsonl_path']).read_text(encoding='utf-8').splitlines()
+        ]
+        self.assertEqual(review_rows[0]['source'], 'data/Map901.json')
+        self.assertIn('source_is_file_path', review_rows[0]['quarantine_reasons'])
+
+    def test_unparseable_chunk_triggers_whole_chunk_retry_with_reason_and_dedupes_on_resume(self):
+        unparseable = {'response_text': 'not-json', 'response_payload': {}, 'finish_reason': 'STOP'}
+        with mock.patch.object(batch, 'run_sync_request', side_effect=[
+            unparseable,
+            self.response(self.rows[0]['request']),
+            self.response(self.rows[1]['request']),
+        ]) as dispatch:
+            manifest = batch.execute_sync_request_rows(self.manifest, self.rows)
+        self.assertEqual(dispatch.call_count, 3)
+        self.assertEqual(manifest['job_state'], 'SYNC_COMPLETED')
+        self.assertEqual(manifest['sync_summary']['whole_chunk_retry_requests'], 1)
+        self.assertTrue(manifest['sync_summary']['retry_reason_counts'])
+
+        with mock.patch.object(batch, 'run_sync_request') as dispatch:
+            batch.sync_keyword_candidates(resume=self.manifest)
+        dispatch.assert_not_called()

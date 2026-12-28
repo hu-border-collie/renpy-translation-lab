@@ -64,10 +64,23 @@ def summarize_sync_keyword_manifest(manifest: dict[str, object]) -> WorkflowUpda
     export = manifest.get('keyword_export')
     counts = export.get('summary') if isinstance(export, dict) else None
     if isinstance(counts, dict):
-        for key, label in (('candidate_count_deduped', 'candidates'), ('chunk_summary_count', 'summaries')):
+        parsed = _count(counts.get('parsed_chunks'))
+        expected = _count(counts.get('expected_chunks'))
+        if parsed is not None and expected is not None:
+            facts.append(SYNC_KEYWORD_COPY['processed_chunks'].format(parsed=parsed, expected=expected))
+        for key, label in (
+            ('candidate_count_deduped', 'candidates'),
+            ('quarantined_candidate_count', 'quarantined_candidates'),
+            ('chunk_summary_count', 'summaries'),
+        ):
             count = _count(counts.get(key))
             if count is not None:
                 facts.append(SYNC_KEYWORD_COPY[label].format(count=count))
+    retries = _count(summary.get('whole_chunk_retry_requests'))
+    if retries is None:
+        retries = _count(summary.get('targeted_retry_requests'))
+    if retries is not None and retries > 0:
+        facts.append(SYNC_KEYWORD_COPY['whole_chunk_retries'].format(count=retries))
     return WorkflowUpdate(
         status='warning' if partial else 'done' if completed else 'ready',
         heading=SYNC_KEYWORD_COPY[f'{prefix}_heading'],
@@ -213,10 +226,24 @@ def summarize_keyword_result_from_manifest(manifest: dict[str, object]) -> Write
 
     summary = export.get("summary")
     if isinstance(summary, dict):
+        parsed = summary.get("parsed_chunks")
+        expected = summary.get("expected_chunks")
+        if isinstance(parsed, int) and isinstance(expected, int):
+            facts.append(f"已处理请求块：{parsed}/{expected}")
         deduped = summary.get("candidate_count_deduped")
         raw = summary.get("candidate_count_raw")
         if isinstance(deduped, int) and isinstance(raw, int):
             facts.append(f"关键词候选：{deduped} 个去重 / {raw} 个原始")
+        quarantined = summary.get("quarantined_candidate_count")
+        quarantined_raw = summary.get("quarantined_candidate_count_raw")
+        if isinstance(quarantined, int):
+            if isinstance(quarantined_raw, int):
+                facts.append(f"待复核隔离候选：{quarantined} 个去重 / {quarantined_raw} 个原始")
+            else:
+                facts.append(f"待复核隔离候选：{quarantined} 个")
+        retries = summary.get("whole_chunk_retry_requests")
+        if isinstance(retries, int) and retries > 0:
+            facts.append(f"整块重试：{retries} 次")
         chunk_summary_count = summary.get("chunk_summary_count")
         if isinstance(chunk_summary_count, int):
             facts.append(f"剧情概要：{chunk_summary_count} 条")
@@ -227,6 +254,8 @@ def summarize_keyword_result_from_manifest(manifest: dict[str, object]) -> Write
     for key, label in (
         ("markdown_path", "候选 Markdown"),
         ("jsonl_path", "候选 JSONL"),
+        ("review_markdown_path", "待复核 Markdown"),
+        ("review_jsonl_path", "待复核 JSONL"),
         ("summary_markdown_path", "概要 Markdown"),
         ("summary_jsonl_path", "概要 JSONL"),
     ):
@@ -309,10 +338,14 @@ def _sync_failure_message(output: str) -> str:
 def _collect_export_facts(output: str) -> list[str]:
     facts: list[str] = []
     for pattern, label in (
+        (r"^Processed chunks:\s*(\d+/\d+)\s*$", "已处理请求块"),
         (r"^Keyword candidates:\s*(\d+)\s+deduped from\s+(\d+)\s+raw\s*$", "关键词候选"),
+        (r"^Quarantined candidates:\s*(\d+)\s+pending review from\s+(\d+)\s+raw\s*$", "待复核隔离候选"),
         (r"^Chunk summaries:\s*(\d+)\s*$", "剧情概要"),
         (r"^JSONL:\s*(.+?)\s*$", "候选 JSONL"),
         (r"^Markdown:\s*(.+?)\s*$", "候选 Markdown"),
+        (r"^Review JSONL:\s*(.+?)\s*$", "待复核 JSONL"),
+        (r"^Review Markdown:\s*(.+?)\s*$", "待复核 Markdown"),
         (r"^Summary JSONL:\s*(.+?)\s*$", "概要 JSONL"),
         (r"^Summary Markdown:\s*(.+?)\s*$", "概要 Markdown"),
         (r"^Historical evidence:\s*(.+?)\s*$", "历史首次译法证据"),
@@ -320,7 +353,7 @@ def _collect_export_facts(output: str) -> list[str]:
         match = re.search(pattern, output, re.MULTILINE)
         if not match:
             continue
-        if label == "关键词候选":
+        if label in {"关键词候选", "待复核隔离候选"}:
             facts.append(f"{label}：{match.group(1)} 个去重 / {match.group(2)} 个原始")
         elif label == "剧情概要":
             facts.append(f"{label}：{match.group(1)} 条")
@@ -361,6 +394,13 @@ def _collect_sync_facts(output: str) -> list[str]:
             f"{MODEL_CONTRACT_COPY['targeted_retries']}："
             f"{retries.group(1)} 次请求 / {retries.group(2)} 项"
         )
+    whole_retries = re.search(
+        r"^Whole-chunk retries:\s*(\d+) requests\s*$",
+        output,
+        re.MULTILINE,
+    )
+    if whole_retries:
+        facts.append(SYNC_KEYWORD_COPY['whole_chunk_retries'].format(count=int(whole_retries.group(1))))
     unresolved = _contract_unresolved_count(output)
     if unresolved >= 0:
         facts.append(f"{MODEL_CONTRACT_COPY['unresolved_items']}：{unresolved} 个")

@@ -16967,6 +16967,8 @@ class MainWindow(QMainWindow):
         files_to_copy = [
             "keyword_candidates.jsonl",
             "keyword_candidates.md",
+            "keyword_candidates_review.jsonl",
+            "keyword_candidates_review.md",
             "keyword_chunk_summaries.jsonl",
             "keyword_chunk_summaries.md",
         ]
