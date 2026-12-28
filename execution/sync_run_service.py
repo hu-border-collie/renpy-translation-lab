@@ -670,6 +670,13 @@ class SyncRunService:
 
     def _snapshot(self, store: SyncRunStore) -> dict[str, Any]:
         snapshot = store.build_snapshot()
+        try:
+            policy_payload = json.loads(store.get_run()['policy_json'] or '{}')
+            snapshot['policy'] = {
+                'max_in_flight': ExecutorPolicy.from_mapping(policy_payload).max_in_flight,
+            }
+        except (KeyError, TypeError, ValueError):
+            pass
         if snapshot["run_status"] == RunStatus.COMPLETED_WITH_ERRORS.value and any(
             contracts.REASON_RUN_BUDGET_EXHAUSTED_COST in event["safe_details_json"]
             for event in store.list_events()
@@ -853,6 +860,7 @@ def build_production_sync_run_service(
     game_root: str | Path | None = None,
     pricing_config: Mapping[str, Any] | None = None,
     reservation_factory: ReservationFactory | None = None,
+    max_in_flight: int | None = None,
 ) -> SyncRunService:
     """Bind a current-project runtime context to the pure service facade.
 
@@ -942,6 +950,16 @@ def build_production_sync_run_service(
             'schema_version': 1,
         }]
 
+    default_policy_payload: dict[str, Any] = {
+        'attempt_timeout_seconds': request_runtime.timeout_seconds,
+    }
+    if max_in_flight is not None:
+        from execution.sync_concurrency import validate_concurrency_limit
+
+        default_policy_payload['max_in_flight'] = validate_concurrency_limit(
+            max_in_flight,
+            field_name='max_in_flight',
+        )
     return SyncRunService(
         root_dir,
         backend_factory=backend_factory,
@@ -953,7 +971,5 @@ def build_production_sync_run_service(
         reuse_validator=execution_context.validate_reused_translation,
         run_artifact_provider=run_artifact_provider,
         run_artifact_kinds=('targets_json',),
-        default_policy=ExecutorPolicy.from_mapping({
-            'attempt_timeout_seconds': request_runtime.timeout_seconds,
-        }),
+        default_policy=ExecutorPolicy.from_mapping(default_policy_payload),
     )

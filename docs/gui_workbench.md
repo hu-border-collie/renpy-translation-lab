@@ -595,7 +595,8 @@ build-keywords -> submit -> status -> download -> export-keywords
 
 如果 build 已生成 package 但还没有 job，恢复会从 submit 继续，而不是错误地直接跑 status。
 
-`export-keywords` 完成后，界面会摘要候选数量、历史首次译法证据统计与 JSONL / Markdown 报告路径，并把四个关键词报告复制到当前 `work` 目录上级的 `extracted_keywords/`；完整原始路径仍可在诊断与运行日志复制。候选表会展示首次 occurrence、现译和冲突原因；这只是人工提示，不会自动改写脚本或 glossary。诊断与运行日志对关键词任务记录会显示 `export-keywords` 等命令，而不是翻译的 `check/apply`。
+- `export-keywords` / `sync-keywords` 完成后，界面会摘要候选数量、历史首次译法证据统计、有效/冻结并发上限（`max_in_flight` / 峰值 / 限流次数）与 JSONL / Markdown 报告路径；MV 耐久翻译与关键词均默认串行（1），仅新任务可选开启有限并发（1–32）。
+- 并发调度共用 `execution/sync_concurrency.py`；本地模拟对照脚本：`scripts/benchmark_sync_concurrency.py`。
 
 ### 同步关键词
 

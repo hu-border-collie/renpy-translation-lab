@@ -158,7 +158,9 @@ def build_snapshot(config: Mapping[str, Any], config_file: str | Path, *,
     scope = (bind_occurrence_scope(settings.occurrence_scope_file, project, occurrences)
              if settings.occurrence_scope_file is not None else None)
     history_digest = reviewed_history_digest(settings.reviewed_history_file)
-    snapshot = MvSyncSnapshot(project, inventory, report, occurrences, adapter, review_error, digest_json(config),
+    from execution.sync_concurrency import strip_mv_concurrency_for_digest
+    snapshot = MvSyncSnapshot(project, inventory, report, occurrences, adapter, review_error,
+                              digest_json(strip_mv_concurrency_for_digest(config)),
                               include_files, include_prefixes, scope, history_digest,
                               str(settings.reviewed_history_file) if settings.reviewed_history_file is not None else '',
                               reuse_duplicate_events=settings.reuse_duplicate_events)
@@ -218,8 +220,10 @@ def live_material_identity(snapshot: MvSyncSnapshot, config: Mapping[str, Any], 
     """Hash current material before each dispatch without reinterpreting events."""
     settings = read_mv_project_config(config, config_file)
     current = material_identity(snapshot)
+    from execution.sync_concurrency import strip_mv_concurrency_for_digest
     current.update(source_root=str(settings.source_root), target_root=str(settings.target_root),
-                   support_window_digest=settings.window.digest, config_digest=digest_json(config),
+                   support_window_digest=settings.window.digest,
+                   config_digest=digest_json(strip_mv_concurrency_for_digest(config)),
                    display_fields=list(settings.display_fields),
                    reviewed_history_digest=reviewed_history_digest(settings.reviewed_history_file),
                    adapter_version=RpgMakerMvAdapter.adapter_version,

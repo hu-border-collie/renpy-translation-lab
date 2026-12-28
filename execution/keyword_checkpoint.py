@@ -136,44 +136,48 @@ class KeywordCheckpoint(SyncResponseCheckpoint):
         instead of creating another request after its response was already saved.
         Unknown attempts stay in the same round and retain the acknowledgement gate.
         """
-        result = self.completed_results.get(key)
-        if result is None or result.get('error') or result.get('error_category'):
-            return
-        generation = self.generations.get(key, 0)
-        if generation > result.get('keyword_checkpoint_generation', 0):
-            return
-        if any(record['key'] == key and record['state'] == 'inflight'
-               for record in self.attempts.values()):
-            return
-        generation += 1
-        _write(self.root / 'repairs' / f'{digest_json(key)}.json', {
-            'binding': self.binding, 'key': key, 'generation': generation,
-        })
-        self.generations[key] = generation
+        with self._lock:
+            result = self.completed_results.get(key)
+            if result is None or result.get('error') or result.get('error_category'):
+                return
+            generation = self.generations.get(key, 0)
+            if generation > result.get('keyword_checkpoint_generation', 0):
+                return
+            if any(record['key'] == key and record['state'] == 'inflight'
+                   for record in self.attempts.values()):
+                return
+            generation += 1
+            _write(self.root / 'repairs' / f'{digest_json(key)}.json', {
+                'binding': self.binding, 'key': key, 'generation': generation,
+            })
+            self.generations[key] = generation
 
     def restore(self, key: str) -> dict:
         """Return a validated completed row without rewriting its checkpoint."""
-        result = self.completed_results[key]
-        generation = result.get('keyword_checkpoint_generation', 0)
-        phases = ['first_pass']
-        if (result.get('contract_diagnostics') or {}).get('targeted_retry_count'):
-            phases.append('targeted_retry')
-        for phase in phases:
-            record = self.attempts[digest_json([key, self._phase(phase, generation)])]
-            if record['state'] == 'returned':
-                self.reused_attempts += 1
-        return result
+        with self._lock:
+            result = self.completed_results[key]
+            generation = result.get('keyword_checkpoint_generation', 0)
+            phases = ['first_pass']
+            if (result.get('contract_diagnostics') or {}).get('targeted_retry_count'):
+                phases.append('targeted_retry')
+            for phase in phases:
+                record = self.attempts[digest_json([key, self._phase(phase, generation)])]
+                if record['state'] == 'returned':
+                    self.reused_attempts += 1
+            return result
 
     def call(self, key: str, phase: str, request: dict, dispatch, *, before_dispatch=None) -> dict:
         """Reuse a saved response or persist both sides of one provider call."""
-        phase = self._phase(phase, self.generations.get(key, 0))
+        with self._lock:
+            phase = self._phase(phase, self.generations.get(key, 0))
         return super().call(key, phase, request, dispatch, before_dispatch=before_dispatch)
 
     def complete(self, key: str, result: dict) -> None:
         """Save the validated row before advancing the displayed saved count."""
-        if generation := self.generations.get(key, 0):
-            result['keyword_checkpoint_generation'] = generation
-        _write(self.root / 'completed' / f'{digest_json(key)}.json',
-               {'binding': self.binding, 'key': key, 'result': result})
-        self.saved_keys.add(key)
-        self.completed_results[key] = result
+        with self._lock:
+            if generation := self.generations.get(key, 0):
+                result['keyword_checkpoint_generation'] = generation
+            _write(self.root / 'completed' / f'{digest_json(key)}.json',
+                   {'binding': self.binding, 'key': key, 'result': result})
+            self.saved_keys.add(key)
+            self.completed_results[key] = result

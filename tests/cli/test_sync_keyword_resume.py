@@ -126,7 +126,7 @@ class SyncKeywordResumeTests(unittest.TestCase):
         manifest = batch.load_manifest(self.manifest)
         self.assertEqual(manifest['sync_summary']['failed_request_count'], 0)
         self.assertEqual(manifest['sync_summary']['reused_response_count'], 1)
-        self.assertIn('total=2; reused=1; pending=1; failed=1; incomplete=0.', output.getvalue())
+        self.assertIn('total=2; reused=1; pending=1; failed=1; incomplete=0; max_in_flight=1.', output.getvalue())
         self.assertIn('[1/1] kw-1', output.getvalue())
         self.assertNotIn('[1/2]', output.getvalue())
         self.assertIn('Sync keyword progress: 1/1 pending blocks processed.', output.getvalue())

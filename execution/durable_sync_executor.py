@@ -27,6 +27,7 @@ from execution.sync_run_contracts import (
     SyncRunError,
     utcnow_iso,
 )
+from execution.sync_concurrency import SharedConcurrencyGate
 from execution.sync_retry_policy import (
     ExecutorPolicy,
     classify_failure,
@@ -173,6 +174,7 @@ class DurableSyncExecutor:
         profile_digest: str = '',
         credential_identity: str = '',
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.store = store
         self.backend = backend
@@ -205,6 +207,12 @@ class DurableSyncExecutor:
         self.profile_digest = str(profile_digest)
         self.credential_identity = str(credential_identity)
         self.sleep = sleep
+        self.concurrency_gate = SharedConcurrencyGate(
+            self.policy.max_in_flight,
+            clock=clock,
+            base_cooldown_seconds=min(0.5, self.policy.backoff_base_seconds),
+            cap_cooldown_seconds=self.policy.backoff_cap_seconds,
+        )
 
     def run(self, *, wait_for_backoff: bool = False) -> dict[str, Any]:
         """Resume safely and return a store-backed snapshot.
@@ -249,6 +257,7 @@ class DurableSyncExecutor:
                             continue
                         return self.store.build_snapshot()
                     if status is RunStatus.CANCEL_REQUESTED:
+                        self.concurrency_gate.request_cancel('cancel_requested')
                         self.store.cancel_closeout(owner_token=self.owner_token)
                         self._request_worker_cancellation(
                             futures, cancel_attempted_ids
@@ -264,10 +273,27 @@ class DurableSyncExecutor:
                     if len(futures) >= self.policy.max_in_flight:
                         self._wait_for_worker(futures)
                         continue
+                    allowed, wait_seconds = self.concurrency_gate.can_dispatch(len(futures))
+                    if not allowed and not self.concurrency_gate.cancelled:
+                        if futures:
+                            self._wait_for_worker(futures)
+                            continue
+                        if recovered or self.store.list_eligible_requests(limit=1):
+                            if wait_seconds > 0:
+                                if not wait_for_backoff:
+                                    return self.store.build_snapshot()
+                                self.sleep(
+                                    min(
+                                        wait_seconds,
+                                        max(0.05, self.lease_ttl_seconds / 3.0),
+                                    )
+                                )
+                                continue
                     self._verify_before_dispatch()
                     if not recovered and not futures and self._derive_failed_parents():
                         continue
                     self._fill_dispatch_slots(pool, futures, recovered)
+                    self.concurrency_gate.record_in_flight(len(futures))
                     if futures:
                         self._wait_for_worker(futures)
                         continue
@@ -345,7 +371,7 @@ class DurableSyncExecutor:
         futures: dict[Future, Mapping[str, Any]],
         recovered: deque[tuple[str, Mapping[str, Any]]],
     ) -> None:
-        while recovered and len(futures) < self.policy.max_in_flight:
+        while recovered and self.concurrency_gate.available_slots(len(futures)) > 0:
             attempt_id, request_payload = recovered.popleft()
             self._dispatch_to_pool(
                 pool,
@@ -354,7 +380,7 @@ class DurableSyncExecutor:
                 request_payload=request_payload,
             )
 
-        slots = self.policy.max_in_flight - len(futures)
+        slots = self.concurrency_gate.available_slots(len(futures))
         if slots <= 0:
             return
         for request in self.store.list_eligible_requests(limit=slots):
@@ -527,6 +553,7 @@ class DurableSyncExecutor:
         children = []
         terminal_reason = None
         if missing:
+            self.concurrency_gate.on_partial_failure()
             terminal_reason = self.store.lineage_budget_reason(
                 request_id=attempt['request_id'],
                 child_count=1,
@@ -541,6 +568,8 @@ class DurableSyncExecutor:
                         contracts.LineageKind.MISSING_IDS,
                     )
                 ]
+        else:
+            self.concurrency_gate.on_success()
         self.store.record_success(
             attempt_id=attempt['attempt_id'],
             owner_token=self.owner_token,
@@ -566,6 +595,10 @@ class DurableSyncExecutor:
             repairable=failure.repairable,
         )
         if disposition.decision is RetryDecision.RETRYABLE:
+            if failure.category in {ErrorCategory.RATE_LIMIT, ErrorCategory.QUOTA_EXHAUSTED}:
+                self.concurrency_gate.on_rate_limit(failure.retry_after_seconds)
+            elif failure.category in {ErrorCategory.TIMEOUT, ErrorCategory.PROVIDER_SERVER}:
+                self.concurrency_gate.on_timeout_or_transient()
             next_eligible_at = compute_next_eligible_at(
                 failure_time=utcnow_iso(),
                 same_request_retry_index=int(attempt['ordinal']),
@@ -588,6 +621,7 @@ class DurableSyncExecutor:
             return
 
         if disposition.decision is RetryDecision.DERIVED:
+            self.concurrency_gate.on_partial_failure()
             accepted = self.store.record_failure(
                 attempt_id=attempt['attempt_id'],
                 owner_token=self.owner_token,
@@ -618,6 +652,7 @@ class DurableSyncExecutor:
             contract_diagnostics=failure.contract_diagnostics,
         )
         if accepted and disposition.decision is RetryDecision.RUN_LEVEL_STOP:
+            self.concurrency_gate.request_cancel(failure.reason_code)
             self.store.stop_run_dispatch(
                 owner_token=self.owner_token,
                 reason_code=failure.reason_code,

@@ -314,6 +314,7 @@
 
 ## 关键词提取与合并
 
+- 同步关键词并发（`batch.keyword_extraction.max_in_flight`）与 MV 耐久同步并发（`rpgmaker_mv.max_in_flight`）均在「设置 → 高级」按各自字段独立配置（默认 `1`，上限 `32`），不会与 `sugarcube.max_in_flight` 混用。恢复任务始终沿用启动时冻结的并发值，并在状态摘要与 CLI 输出中显示 `max_in_flight`（关键词同时报告峰值与限流计数）。
 - Batch 提取：CLI `build-keywords` → `submit` → `status` → `download` → `export-keywords`。
   GUI `KeywordsPage` → `create_workflow(KEYWORD_EXTRACTION)` →
   `gui_qt/workflows/keyword_workflow.py` 的 `KeywordBatchWorkflow`；导出完成后

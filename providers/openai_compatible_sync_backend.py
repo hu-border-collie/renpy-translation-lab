@@ -486,13 +486,24 @@ class OpenAICompatibleSyncBackend:
                     "response_format" in payload
                 ),
             )
+            retry_after_seconds = None
+            if response.status in {429, 503}:
+                from execution.sync_concurrency import parse_retry_after_seconds
+
+                retry_after_seconds = parse_retry_after_seconds(
+                    _header_value(response.headers, "Retry-After")
+                )
+            metadata = {
+                **request_metadata,
+                "status_code": response.status,
+                "reason": reason,
+            }
+            if retry_after_seconds is not None:
+                metadata["retry_after_seconds"] = retry_after_seconds
             raise SyncBackendError(
                 category,
-                request_metadata={
-                    **request_metadata,
-                    "status_code": response.status,
-                    "reason": reason,
-                },
+                request_metadata=metadata,
+                retry_after_seconds=retry_after_seconds,
             )
         return self._build_result(
             request,

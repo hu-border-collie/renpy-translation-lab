@@ -6,7 +6,8 @@
     "reuse_duplicate_events": false,
     "occurrence_scope_file": "",
     "display_fields": [],
-    "reviewed_history_file": ""
+    "reviewed_history_file": "",
+    "max_in_flight": 1
   },
   "sugarcube": {
     "source_html": "",
@@ -201,6 +202,7 @@
     "keyword_extraction": {
       "chunk_size": 40,
       "max_candidates_per_chunk": 12,
+      "max_in_flight": 1,
       "display_name_prefix": "renpy-keywords"
     },
     "revision": {

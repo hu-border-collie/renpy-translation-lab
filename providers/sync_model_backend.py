@@ -45,12 +45,16 @@ class SyncBackendError(RuntimeError):
         category: str = "provider_error",
         *,
         request_metadata: Mapping[str, Any] | None = None,
+        retry_after_seconds: float | None = None,
     ) -> None:
         normalized = str(category or "provider_error").strip().lower()
         if normalized not in SYNC_ERROR_CATEGORIES:
             normalized = "provider_error"
         self.category = normalized
         self.request_metadata = dict(request_metadata or {})
+        self.retry_after_seconds = (
+            None if retry_after_seconds is None else max(0.0, float(retry_after_seconds))
+        )
         super().__init__(_SYNC_SAFE_ERROR_MESSAGES[normalized])
 
 

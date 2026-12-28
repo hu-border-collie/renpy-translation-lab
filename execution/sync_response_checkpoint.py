@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import threading
 from uuid import uuid4
 
 from engine_adapters.coverage import digest_json
@@ -71,6 +72,7 @@ class SyncResponseCheckpoint:
         self.binding = binding
         self.retry_unknown = retry_unknown
         self.reused_attempts = 0
+        self._lock = threading.RLock()
         self.attempts: dict[str, dict] = {}
         self.returned_first_pass: set[str] = set()
         self.dispatch_markers = self.root / 'dispatches' if keep_dispatch_markers else None
@@ -125,39 +127,56 @@ class SyncResponseCheckpoint:
             )
 
     def call(self, key: str, phase: str, request: dict, dispatch, *, before_dispatch=None) -> dict:
-        """Save the dispatch marker and returned data before business validation."""
+        """Save the dispatch marker and returned data before business validation.
+
+        Uses ``self._lock`` for atomic state checks and persistence while
+        releasing the lock across ``dispatch()`` so bounded concurrent workers
+        never block one another on I/O.
+        """
         identity = digest_json([key, phase])
         request_sha = digest_json(request)
-        previous = self.attempts.get(identity)
-        if previous is not None:
-            if previous.get('request_sha256') != request_sha:
-                raise SyncResponseCheckpointError('Frozen sync request changed; start a new run.')
-            if previous['state'] == 'returned':
-                self.reused_attempts += 1
-                return previous['response']
-            if not self.retry_unknown:
-                raise SyncRequestUnknownError('Sync request outcome is unknown; review before retrying.')
+        path = self.root / 'attempts' / f'{identity}.json'
+        with self._lock:
+            previous = self.attempts.get(identity)
+            if previous is not None:
+                if previous.get('request_sha256') != request_sha:
+                    raise SyncResponseCheckpointError('Frozen sync request changed; start a new run.')
+                if previous['state'] == 'returned':
+                    self.reused_attempts += 1
+                    return previous['response']
+                if not self.retry_unknown:
+                    raise SyncRequestUnknownError('Sync request outcome is unknown; review before retrying.')
         if before_dispatch is not None:
             before_dispatch()
-        record = {'binding': self.binding, 'key': key, 'phase': phase,
-                  'request_sha256': request_sha, 'state': 'inflight',
-                  'dispatch_nonce': uuid4().hex}
-        path = self.root / 'attempts' / f'{identity}.json'
-        write_record(path, record)
-        self.attempts[identity] = record
-        if self.dispatch_markers is not None:
-            marker = self.dispatch_markers / path.name
-            if not marker.is_file():
-                write_record(marker, record)
+        with self._lock:
+            previous = self.attempts.get(identity)
+            if previous is not None:
+                if previous.get('request_sha256') != request_sha:
+                    raise SyncResponseCheckpointError('Frozen sync request changed; start a new run.')
+                if previous['state'] == 'returned':
+                    self.reused_attempts += 1
+                    return previous['response']
+                if not self.retry_unknown:
+                    raise SyncRequestUnknownError('Sync request outcome is unknown; review before retrying.')
+            record = {'binding': self.binding, 'key': key, 'phase': phase,
+                      'request_sha256': request_sha, 'state': 'inflight',
+                      'dispatch_nonce': uuid4().hex}
+            write_record(path, record)
+            self.attempts[identity] = record
+            if self.dispatch_markers is not None:
+                marker = self.dispatch_markers / path.name
+                if not marker.is_file():
+                    write_record(marker, record)
         response = dispatch()
         # Save only the fields needed for canonical results and usage.
         response = {name: response[name] for name in (
             'response_payload', 'response_text', 'finish_reason', 'usage_metadata',
             'request_metadata', 'output_diagnostics', 'provider', 'model', 'execution_mode',
         ) if name in response}
-        record = {**record, 'state': 'returned', 'response': response}
-        write_record(path, record)
-        self.attempts[identity] = record
-        if phase == 'first_pass':
-            self.returned_first_pass.add(key)
+        with self._lock:
+            record = {**record, 'state': 'returned', 'response': response}
+            write_record(path, record)
+            self.attempts[identity] = record
+            if phase == 'first_pass':
+                self.returned_first_pass.add(key)
         return response
