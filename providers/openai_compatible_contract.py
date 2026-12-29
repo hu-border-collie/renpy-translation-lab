@@ -28,6 +28,7 @@ REASONING_EFFORT_ORDER: tuple[str, ...] = (
     "medium",
     "high",
     "xhigh",
+    "max",
 )
 REASONING_EFFORT_LEVELS = frozenset(REASONING_EFFORT_ORDER)
 
@@ -256,21 +257,34 @@ def validate_reasoning_effort(
     model_leaf = model_key.rsplit("/", 1)[-1]
 
     if provider_key == "deepseek" or host == "api.deepseek.com":
+        allowed = ("low", "high", "max")
+        supported = level in allowed
         return ReasoningEffortAssessment(
-            valid=False,
+            valid=supported,
             requested=level,
             source="profile_param",
             capability_basis="endpoint_rule",
-            verification_status="unsupported",
-            allowed_levels=(),
-            issue_code="reasoning_effort_unsupported_endpoint",
-            message=(
-                "DeepSeek official Chat Completions endpoint does not use OpenAI "
-                "reasoning_effort; use deepseek-reasoner or clear reasoning_effort."
+            verification_status="unverified_by_server" if supported else "unsupported",
+            allowed_levels=allowed,
+            issue_code="" if supported else "reasoning_effort_unsupported_level",
+            message="" if supported else (
+                "Use a native DeepSeek reasoning_effort level (low, high, max) "
+                "or leave it empty for the server default."
             ),
         )
 
     if provider_key == "openai" or host == "api.openai.com":
+        if level == "max":
+            return ReasoningEffortAssessment(
+                valid=False,
+                requested=level,
+                source="profile_param",
+                capability_basis="endpoint_rule",
+                verification_status="unsupported",
+                allowed_levels=tuple(v for v in REASONING_EFFORT_ORDER if v != "max"),
+                issue_code="reasoning_effort_unsupported_level",
+                message="OpenAI Chat Completions does not accept the DeepSeek max level.",
+            )
         if model_leaf == "gpt-4" or model_leaf.startswith(_OPENAI_NON_REASONING_PREFIXES):
             return ReasoningEffortAssessment(
                 valid=False,

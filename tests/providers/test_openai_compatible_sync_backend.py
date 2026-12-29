@@ -921,6 +921,14 @@ class ReasoningEffortMockServerTests(unittest.TestCase):
         self.assertIsNone(res_low.request_metadata["reasoning_effort_verified"])
         self.assertEqual(res_low.request_metadata["reasoning_effort_verification_status"], "unverified_by_server")
 
+        for level in ("low", "high", "max"):
+            backend = OpenAICompatibleSyncBackend(
+                provider="deepseek", base_url=base_url, credential_ref={"kind": "none"},
+                params={"reasoning_effort": level},
+            )
+            backend.generate(SyncGenerationRequest(model="deepseek-v4.1-flash", contents="hi"))
+            self.assertEqual(captured[-1]["reasoning_effort"], level)
+
         # 3. High sent, server echoes -> verified.
         high = OpenAICompatibleSyncBackend(
             provider="custom",
@@ -965,16 +973,16 @@ class ReasoningEffortMockServerTests(unittest.TestCase):
         self.assertEqual(ctx_invalid.exception.request_metadata["reason"], "invalid_reasoning_effort")
         self.assertEqual(captured, [])
 
-        # DeepSeek endpoint rejected before hitting HTTP server.
-        deepseek = OpenAICompatibleSyncBackend(
-            provider="deepseek",
-            base_url="https://api.deepseek.com/v1",
-            credential_ref={"kind": "none"},
-            params={"reasoning_effort": "low"},
-        )
-        with self.assertRaises(SyncBackendError) as ctx_ds:
-            deepseek.generate(SyncGenerationRequest(model="deepseek-chat", contents="hi"))
-        self.assertEqual(ctx_ds.exception.request_metadata["reason"], "reasoning_effort_unsupported_endpoint")
+        from providers.openai_compatible_contract import validate_reasoning_effort
+
+        for level in ("low", "high", "max"):
+            assessment = validate_reasoning_effort(
+                level, base_url="https://api.deepseek.com/v1", model="deepseek-v4.1-flash",
+            )
+            self.assertTrue(assessment.valid)
+            self.assertEqual(assessment.verification_status, "unverified_by_server")
+        self.assertFalse(validate_reasoning_effort("none", provider="deepseek").valid)
+        self.assertFalse(validate_reasoning_effort("max", provider="openai").valid)
 
         # Server 400 rejecting reasoning_effort is classified without silent retry/downgrade.
         valid_param = OpenAICompatibleSyncBackend(

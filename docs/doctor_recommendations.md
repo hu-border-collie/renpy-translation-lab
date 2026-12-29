@@ -347,4 +347,4 @@ GUI 环境检查完整详情会按同一 `coverage` 块显示文本覆盖状态�
 - `server_default_unreported`：配置留空，请求体省略 `reasoning_effort`，由服务端默认值决定。
 - `unverified_by_server`：已显式配置并发送请求值，但服务端响应未回显可验证的有效档位。
 - `verified`：服务端响应明确回显了有效档位。
-- 校验失败（`invalid_reasoning_effort` / `reasoning_effort_unsupported_endpoint` / `reasoning_effort_unsupported_model` / `reasoning_effort_unsupported_level` / `reasoning_effort_disabled_by_profile`）：阻断无效配置并提示修正，不会静默忽略或降级。
+- 校验失败（`invalid_reasoning_effort` / `reasoning_effort_unsupported_model` / `reasoning_effort_unsupported_level` / `reasoning_effort_disabled_by_profile`）：阻断无效配置并提示修正，不会静默忽略或降级。
