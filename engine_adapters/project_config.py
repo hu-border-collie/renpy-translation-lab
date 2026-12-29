@@ -298,6 +298,10 @@ def _path(value: Any, base: Path, label: str) -> Path:
     return (path if path.is_absolute() else base / path).resolve()
 
 
+DEFAULT_MV_MAX_IN_FLIGHT = 1
+MAX_MV_MAX_IN_FLIGHT = 32
+
+
 @dataclass(frozen=True)
 class MvProjectConfig:
     """Resolved material paths and the strict opt-in display field selection."""
@@ -309,6 +313,7 @@ class MvProjectConfig:
     display_fields: tuple[str, ...] = ()
     reviewed_history_file: Path | None = None
     reuse_duplicate_events: bool = False
+    max_in_flight: int = DEFAULT_MV_MAX_IN_FLIGHT
 
 
 def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -> MvProjectConfig:
@@ -329,6 +334,10 @@ def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -
     reuse = section.get('reuse_duplicate_events', False)
     if not isinstance(reuse, bool):
         raise ValueError('rpgmaker_mv.reuse_duplicate_events must be a boolean.')
+    raw_max_in_flight = section.get('max_in_flight', DEFAULT_MV_MAX_IN_FLIGHT)
+    if isinstance(raw_max_in_flight, bool) or type(raw_max_in_flight) is not int or not 1 <= raw_max_in_flight <= MAX_MV_MAX_IN_FLIGHT:
+        raise ValueError(f'rpgmaker_mv.max_in_flight must be an integer from 1 to {MAX_MV_MAX_IN_FLIGHT}.')
+    max_in_flight = raw_max_in_flight
     scope_value = section.get('occurrence_scope_file', '')
     if not isinstance(scope_value, str):
         raise ValueError('rpgmaker_mv.occurrence_scope_file must be a path string or empty.')
@@ -351,7 +360,7 @@ def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -
             or type(payload.get("message_styles", False)) is not bool):
         raise ValueError("Invalid MV support window schema; expected version 1, material_sha256 and boolean message_styles.")
     return MvProjectConfig(source, target, window_file, MvSupportWindow(
-        payload["material_sha256"], message_styles=payload.get("message_styles", False)), scope_file, display_fields, history_file, reuse)
+        payload["material_sha256"], message_styles=payload.get("message_styles", False)), scope_file, display_fields, history_file, reuse, max_in_flight)
 
 
 _MV_SUPPORTED_OPERATIONS = frozenset({

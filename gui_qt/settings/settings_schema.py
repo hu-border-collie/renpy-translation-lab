@@ -196,6 +196,9 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
                  MV_PROJECT_COPY['window_description'], 'str', '', '项目与资源', allow_empty=True),
     SettingField('mv_reuse_duplicate_events', ('rpgmaker_mv', 'reuse_duplicate_events'),
                  MV_PROJECT_COPY['reuse_label'], MV_PROJECT_COPY['reuse_description'], 'bool', False, '项目与资源'),
+    SettingField('mv_max_in_flight', ('rpgmaker_mv', 'max_in_flight'),
+                 MV_PROJECT_COPY['concurrency_label'], MV_PROJECT_COPY['concurrency_description'],
+                 'int', 1, '项目与资源', minimum=1, maximum=32, inherit_on_null=False),
     SettingField('mv_occurrence_scope_file', ('rpgmaker_mv', 'occurrence_scope_file'), MV_PROJECT_COPY['occurrence_scope_label'],
                  MV_PROJECT_COPY['occurrence_scope_description'], 'str', '', '项目与资源', allow_empty=True),
     SettingField(
@@ -1362,6 +1365,18 @@ FULL_COVERAGE_SETTING_FIELDS: tuple[SettingField, ...] = (
         minimum=1,
     ),
     SettingField(
+        "keyword_max_in_flight",
+        ("batch", "keyword_extraction", "max_in_flight"),
+        "同步关键词并发上限",
+        "控制单次同步关键词提取的最大在途请求数（1–32，默认 1 串行）。仅对新任务生效，恢复任务沿用启动时冻结的并发策略。",
+        "int",
+        1,
+        "关键词提取",
+        minimum=1,
+        maximum=32,
+        inherit_on_null=False,
+    ),
+    SettingField(
         "keyword_display_name_prefix",
         ("batch", "keyword_extraction", "display_name_prefix"),
         "关键词任务名称前缀",
@@ -1646,6 +1661,8 @@ def _existing_raw_accepted_by_runtime(
     if field.key in {"sugarcube_candidate_ids", "sugarcube_codex_index_passages", "sugarcube_codex_entry_passages"}:
         return isinstance(raw, list) and all(isinstance(item, str) for item in raw)
     if field.key in {
+        "mv_max_in_flight",
+        "keyword_max_in_flight",
         "sugarcube_max_total_attempts_per_run", "sugarcube_max_elapsed_seconds", "sugarcube_max_in_flight",
         "sugarcube_glossary_input_budget",
         "sugarcube_macro_setting_input_budget",

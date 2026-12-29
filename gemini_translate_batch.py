@@ -416,6 +416,7 @@ CHECK_SAFETY_BLOCK = 'block'
 KEYWORD_DISPLAY_NAME_PREFIX = 'renpy-keywords'
 KEYWORD_CHUNK_SIZE = 40
 KEYWORD_MAX_CANDIDATES_PER_CHUNK = 12
+KEYWORD_MAX_IN_FLIGHT = 1
 REVISION_DISPLAY_NAME_PREFIX = 'renpy-revise'
 REVISION_CHUNK_SIZE = 6
 
@@ -588,6 +589,7 @@ def load_batch_settings(*, tolerate_routing_errors=False):
     global BATCH_MAX_OUTPUT_TOKENS, BATCH_TEMPERATURE, BATCH_THINKING_LEVEL
     global BATCH_SAFETY_SETTINGS, BATCH_DISPLAY_NAME_PREFIX, BATCH_MACRO_SETTING
     global KEYWORD_DISPLAY_NAME_PREFIX, KEYWORD_CHUNK_SIZE, KEYWORD_MAX_CANDIDATES_PER_CHUNK
+    global KEYWORD_MAX_IN_FLIGHT
     global REVISION_DISPLAY_NAME_PREFIX, REVISION_CHUNK_SIZE
     global RAG_ENABLED, RAG_STORE_DIR, RAG_EMBEDDING_MODEL, RAG_QUERY_TASK_TYPE
     global RAG_EMBEDDING_BACKEND, RAG_EMBEDDING_PROVIDER, RAG_EMBEDDING_ENDPOINT
@@ -761,6 +763,13 @@ def load_batch_settings(*, tolerate_routing_errors=False):
         keyword_config.get('max_candidates_per_chunk'),
         KEYWORD_MAX_CANDIDATES_PER_CHUNK,
     )
+    if 'max_in_flight' in keyword_config:
+        from execution.sync_concurrency import validate_concurrency_limit
+
+        KEYWORD_MAX_IN_FLIGHT = validate_concurrency_limit(
+            keyword_config.get('max_in_flight'),
+            field_name='batch.keyword_extraction.max_in_flight',
+        )
     display_name_prefix = keyword_config.get('display_name_prefix')
     if isinstance(display_name_prefix, str) and display_name_prefix.strip():
         KEYWORD_DISPLAY_NAME_PREFIX = display_name_prefix.strip()
@@ -18973,16 +18982,26 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
     from execution.sync_response_checkpoint import SyncResponseCheckpointError
 
     pending_rows = request_rows
+    effective_max_in_flight = 1
     if keyword_checkpoint is not None:
+        from execution.sync_concurrency import validate_concurrency_limit
+
+        raw_frozen_concurrency = (manifest.get('keyword_settings') or {}).get('max_in_flight', 1)
+        effective_max_in_flight = validate_concurrency_limit(
+            raw_frozen_concurrency,
+            field_name='keyword_settings.max_in_flight',
+        )
         resume_plan = keyword_checkpoint.plan(request_rows)
         for key in resume_plan.restored:
             restored = keyword_checkpoint.restore(key)
             result_rows.append(restored)
             _record_restored_keyword_summary(summary, restored, chunk_map[key])
         pending_rows = resume_plan.pending
+        summary['max_in_flight'] = effective_max_in_flight
         print(f'Sync keyword queue: total={len(request_rows)}; '
               f'reused={len(resume_plan.restored)}; pending={len(pending_rows)}; '
-              f'failed={resume_plan.failed}; incomplete={resume_plan.incomplete}.', flush=True)
+              f'failed={resume_plan.failed}; incomplete={resume_plan.incomplete}; '
+              f'max_in_flight={effective_max_in_flight}.', flush=True)
 
     revision_saved_before = (
         len(revision_checkpoint.returned_first_pass) if revision_checkpoint is not None else 0
@@ -19023,24 +19042,54 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                 raise SyncResponseCheckpointError(str(exc)) from exc
             print(f'Sync keyword phase: waiting {key}', flush=True)
 
-        return keyword_checkpoint.call(key, phase, request, send, before_dispatch=validate_material)
+        # Publish throttling before releasing the slot, even if the coordinator
+        # has not collected this row yet. Never sleep under the checkpoint lock.
+        with concurrency_gate.request_slot() as admitted:
+            if not admitted:
+                raise SyncResponseCheckpointError('Keyword dispatch cancelled.')
+            try:
+                return keyword_checkpoint.call(key, phase, request, send, before_dispatch=validate_material)
+            except SyncResponseCheckpointError as exc:
+                concurrency_gate.request_cancel(type(exc).__name__)
+                raise
+            except Exception as exc:
+                category = sync_error_category(exc)
+                if category == 'rate_limit':
+                    concurrency_gate.on_rate_limit(getattr(exc, 'retry_after_seconds', None))
+                elif category in {'timeout', 'service_unavailable'}:
+                    concurrency_gate.on_timeout_or_transient(
+                        cooldown_seconds=getattr(exc, 'retry_after_seconds', None),
+                    )
+                raise
+            except BaseException as exc:
+                concurrency_gate.request_cancel(type(exc).__name__)
+                raise
+
+    import threading
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
+    from execution.sync_concurrency import SharedConcurrencyGate
+
+    state_lock = threading.RLock()
+    concurrency_gate = SharedConcurrencyGate(effective_max_in_flight)
 
     def print_keyword_progress():
         if keyword_checkpoint is not None:
-            print(f'Sync keyword saved: {len(keyword_checkpoint.saved_keys)}/{len(request_rows)} '
-                  f'requests; resumed={keyword_checkpoint.resumed_chunks}.', flush=True)
+            with state_lock:
+                print(f'Sync keyword saved: {len(keyword_checkpoint.saved_keys)}/{len(request_rows)} '
+                      f'requests; resumed={keyword_checkpoint.resumed_chunks}.', flush=True)
 
-    print_keyword_progress()
-    for index, row in enumerate(pending_rows, start=1):
+    def process_one_row(index, row):
         key = row.get('key', f'sync-{index}')
         chunk = chunk_map[key]
         from execution.mv_preprocessing import require_keyword_material
         if keyword_checkpoint is None:
             require_keyword_material(legacy, manifest)
-        print(f'[{index}/{len(pending_rows)}] {key}', flush=True)
+        with state_lock:
+            print(f'[{index}/{len(pending_rows)}] {key}', flush=True)
         if keyword_checkpoint is not None:
             keyword_checkpoint.begin_repair(key)
         result_row = {'key': key}
+        outcome_kind = 'success'
         try:
             result = dispatch_request(key, 'first_pass', row.get('request') or {})
             result_row['response'] = result.get('response_payload') or {}
@@ -19054,7 +19103,8 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                 result,
                 row.get('request') or {},
             )
-            record_sync_output_summary(summary, result_row['output_diagnostics'])
+            with state_lock:
+                record_sync_output_summary(summary, result_row['output_diagnostics'])
             if result.get('request_metadata'):
                 result_row['request_metadata'] = (
                     model_usage_ledger.normalize_request_metadata(
@@ -19064,7 +19114,8 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             result_row['provider'] = result.get('provider') or SYNC_BACKEND
             result_row['model'] = result.get('model') or effective_model
             result_row['execution_mode'] = result.get('execution_mode') or 'sync'
-            summary['successful_request_count'] += 1
+            with state_lock:
+                summary['successful_request_count'] += 1
             result_row['provider_response_attempts'] = [{
                 'kind': 'first_pass',
                 'finish_reason': result.get('finish_reason', ''),
@@ -19073,11 +19124,14 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                 'request_metadata': result_row.get('request_metadata') or {},
             }]
             if result.get('finish_reason') == 'MAX_TOKENS':
-                summary['max_tokens_count'] += 1
-                bump_counter(summary['reason_counts'], 'max_tokens')
+                with state_lock:
+                    summary['max_tokens_count'] += 1
+                    bump_counter(summary['reason_counts'], 'max_tokens')
             if not result.get('response_text'):
-                summary['missing_text_count'] += 1
-            print(f"  finish_reason: {result.get('finish_reason') or '(none)'}")
+                with state_lock:
+                    summary['missing_text_count'] += 1
+            with state_lock:
+                print(f"  finish_reason: {result.get('finish_reason') or '(none)'}")
 
             first_contract = None
             first_error = None
@@ -19087,15 +19141,16 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                     chunk,
                     contract_mode,
                 )
-                if keyword_contract:
-                    summary['contract_first_pass_complete_chunks'] += int(
-                        first_contract.complete
-                    )
-                else:
-                    summary['contract_first_pass_valid_items'] += len(
-                        first_contract.valid_ids
-                    )
-                record_contract_reasons(summary, first_contract)
+                with state_lock:
+                    if keyword_contract:
+                        summary['contract_first_pass_complete_chunks'] += int(
+                            first_contract.complete
+                        )
+                    else:
+                        summary['contract_first_pass_valid_items'] += len(
+                            first_contract.valid_ids
+                        )
+                    record_contract_reasons(summary, first_contract)
                 result_row['provider_response_attempts'][0][
                     'contract_diagnostics'
                 ] = first_contract.to_diagnostics()
@@ -19106,10 +19161,11 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                         'complete': False,
                         'reason_counts': {contract_error_reason(exc, 'response_contract_error'): 1},
                     }
-                bump_counter(
-                    summary['reason_counts'],
-                    contract_error_reason(exc, 'response_contract_error'),
-                )
+                with state_lock:
+                    bump_counter(
+                        summary['reason_counts'],
+                        contract_error_reason(exc, 'response_contract_error'),
+                    )
 
             retry_ids = (
                 list(first_contract.retry_ids)
@@ -19143,9 +19199,8 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
 
             final_contract = first_contract
             if retry_ids:
+                outcome_kind = 'partial'
                 if keyword_checkpoint is not None:
-                    # Keyword retries cover the whole chunk. Keep the original
-                    # frozen prompt/schema even after a restart or config edit.
                     retry_chunk = {**chunk, 'key': f'{key}-targeted-001'}
                     retry_row = {'key': retry_chunk['key'], 'request': row.get('request') or {}}
                 else:
@@ -19153,22 +19208,23 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                         manifest, chunk, retry_ids, model=effective_model,
                         frozen_revision_row=row if revision_checkpoint is not None else None,
                     )
-                summary['targeted_retry_requests'] += 1
-                summary['targeted_retry_items'] += len(retry_chunk.get('items') or [])
-                if keyword_contract:
-                    summary['whole_chunk_retry_requests'] = summary.get('whole_chunk_retry_requests', 0) + 1
-                    bump_counter(
-                        summary.setdefault('retry_reason_counts', {}),
-                        whole_chunk_retry_reason or 'chunk_contract_incomplete',
-                    )
-                    print(
-                        f"  whole-chunk retry (reason={whole_chunk_retry_reason or 'chunk_contract_incomplete'}): "
-                        f"{len(retry_chunk.get('items') or [])} items"
-                    )
-                else:
-                    print(
-                        f"  targeted retry: {len(retry_chunk.get('items') or [])} items"
-                    )
+                with state_lock:
+                    summary['targeted_retry_requests'] += 1
+                    summary['targeted_retry_items'] += len(retry_chunk.get('items') or [])
+                    if keyword_contract:
+                        summary['whole_chunk_retry_requests'] = summary.get('whole_chunk_retry_requests', 0) + 1
+                        bump_counter(
+                            summary.setdefault('retry_reason_counts', {}),
+                            whole_chunk_retry_reason or 'chunk_contract_incomplete',
+                        )
+                        print(
+                            f"  whole-chunk retry (reason={whole_chunk_retry_reason or 'chunk_contract_incomplete'}): "
+                            f"{len(retry_chunk.get('items') or [])} items"
+                        )
+                    else:
+                        print(
+                            f"  targeted retry: {len(retry_chunk.get('items') or [])} items"
+                        )
                 if keyword_checkpoint is None:
                     require_keyword_material(legacy, manifest)
                 try:
@@ -19191,12 +19247,13 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                             )
                         ),
                     })
-                    record_sync_output_summary(
-                        summary,
-                        result_row['provider_response_attempts'][-1][
-                            'output_diagnostics'
-                        ],
-                    )
+                    with state_lock:
+                        record_sync_output_summary(
+                            summary,
+                            result_row['provider_response_attempts'][-1][
+                                'output_diagnostics'
+                            ],
+                        )
                     retry_contract = _contract_from_sync_result(
                         retry_result,
                         retry_chunk,
@@ -19205,7 +19262,8 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                     result_row['provider_response_attempts'][-1][
                         'contract_diagnostics'
                     ] = retry_contract.to_diagnostics()
-                    record_contract_reasons(summary, retry_contract)
+                    with state_lock:
+                        record_contract_reasons(summary, retry_contract)
                     final_contract = (
                         retry_contract
                         if first_contract is None
@@ -19220,6 +19278,10 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                     raise
                 except Exception as exc:
                     error_category = sync_error_category(exc)
+                    if error_category == 'rate_limit':
+                        outcome_kind = 'rate_limit'
+                    elif error_category in {'timeout', 'service_unavailable'}:
+                        outcome_kind = 'timeout'
                     result_row['provider_response_attempts'].append({
                         'kind': 'targeted_retry',
                         'item_ids': [
@@ -19233,17 +19295,18 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                             )
                         ),
                     })
-                    bump_counter(
-                        summary['error_category_counts'],
-                        error_category,
-                    )
-                    bump_counter(
-                        summary['reason_counts'],
-                        contract_error_reason(
-                            exc,
-                            'targeted_retry_contract_error',
-                        ),
-                    )
+                    with state_lock:
+                        bump_counter(
+                            summary['error_category_counts'],
+                            error_category,
+                        )
+                        bump_counter(
+                            summary['reason_counts'],
+                            contract_error_reason(
+                                exc,
+                                'targeted_retry_contract_error',
+                            ),
+                        )
 
             if final_contract is not None:
                 result_row['normalized_response'] = final_contract.to_envelope()
@@ -19255,23 +19318,26 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                 if keyword_contract:
                     if whole_chunk_retry_reason:
                         diagnostics['whole_chunk_retry_reason'] = whole_chunk_retry_reason
-                    summary['quarantined_candidate_count'] = (
-                        summary.get('quarantined_candidate_count', 0)
-                        + int(diagnostics.get('quarantined_count') or 0)
-                    )
                 result_row['contract_diagnostics'] = diagnostics
-                if keyword_contract:
-                    summary['contract_final_complete_chunks'] += int(
-                        final_contract.complete
-                    )
-                else:
-                    summary['contract_final_valid_items'] += len(
-                        final_contract.valid_ids
-                    )
-                if not final_contract.complete:
-                    summary['contract_partial_requests'] += 1
+                with state_lock:
+                    if keyword_contract:
+                        summary['quarantined_candidate_count'] = (
+                            summary.get('quarantined_candidate_count', 0)
+                            + int(diagnostics.get('quarantined_count') or 0)
+                        )
+                        summary['contract_final_complete_chunks'] += int(
+                            final_contract.complete
+                        )
+                    else:
+                        summary['contract_final_valid_items'] += len(
+                            final_contract.valid_ids
+                        )
+                    if not final_contract.complete:
+                        summary['contract_partial_requests'] += 1
             else:
-                summary['contract_partial_requests'] += 1
+                outcome_kind = 'partial'
+                with state_lock:
+                    summary['contract_partial_requests'] += 1
                 result_row['contract_diagnostics'] = {
                     'mode': contract_mode,
                     'complete': False,
@@ -19289,9 +19355,16 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             raise
         except Exception as exc:
             error_category = sync_error_category(exc)
-            summary['failed_request_count'] += 1
-            bump_counter(summary['reason_counts'], error_category)
-            bump_counter(summary['error_category_counts'], error_category)
+            if error_category == 'rate_limit':
+                outcome_kind = 'rate_limit'
+            elif error_category in {'timeout', 'service_unavailable'}:
+                outcome_kind = 'timeout'
+            else:
+                outcome_kind = 'partial'
+            with state_lock:
+                summary['failed_request_count'] += 1
+                bump_counter(summary['reason_counts'], error_category)
+                bump_counter(summary['error_category_counts'], error_category)
             result_row['error_category'] = error_category
             result_row['error'] = sync_error_summary(exc)
             request_metadata = model_usage_ledger.normalize_request_metadata(
@@ -19299,13 +19372,72 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             )
             if request_metadata:
                 result_row['request_metadata'] = request_metadata
-            print(f"  error: {result_row['error']}")
-        result_rows.append(result_row)
+            with state_lock:
+                print(f"  error: {result_row['error']}")
         if keyword_checkpoint is not None:
             keyword_checkpoint.complete(key, result_row)
             print_keyword_progress()
-            print(f'Sync keyword progress: {index}/{len(pending_rows)} pending blocks processed.',
-                  flush=True)
+            with state_lock:
+                print(f'Sync keyword progress: {index}/{len(pending_rows)} pending blocks processed.',
+                      flush=True)
+        return result_row, outcome_kind
+
+    print_keyword_progress()
+    if keyword_checkpoint is not None and effective_max_in_flight > 1 and len(pending_rows) > 1:
+        queued = list(enumerate(pending_rows, start=1))
+        cursor = 0
+        futures = {}
+        first_fatal = None
+        try:
+            with ThreadPoolExecutor(
+                max_workers=effective_max_in_flight,
+                thread_name_prefix='sync-keywords',
+            ) as pool:
+                while cursor < len(queued) or futures:
+                    while cursor < len(queued) and not concurrency_gate.cancelled:
+                        allowed, wait_seconds = concurrency_gate.can_dispatch(len(futures))
+                        if not allowed:
+                            if not futures and wait_seconds > 0:
+                                time.sleep(min(wait_seconds, 5.0))
+                                continue
+                            break
+                        idx, pending_row = queued[cursor]
+                        cursor += 1
+                        fut = pool.submit(process_one_row, idx, pending_row)
+                        futures[fut] = pending_row.get('key', f'sync-{idx}')
+                    if not futures:
+                        if concurrency_gate.cancelled:
+                            break
+                        continue
+                    done, _not_done = wait_futures(
+                        tuple(futures),
+                        timeout=0.1,
+                        return_when=FIRST_COMPLETED,
+                    )
+                    for fut in done:
+                        futures.pop(fut, None)
+                        try:
+                            row_result, outcome_kind = fut.result()
+                            result_rows.append(row_result)
+                            if outcome_kind == 'partial':
+                                concurrency_gate.on_partial_failure()
+                            elif outcome_kind == 'success':
+                                concurrency_gate.on_success()
+                        except BaseException as exc:
+                            concurrency_gate.request_cancel(type(exc).__name__)
+                            if first_fatal is None:
+                                first_fatal = exc
+        except BaseException as exc:
+            concurrency_gate.request_cancel(type(exc).__name__)
+            if first_fatal is None:
+                first_fatal = exc
+            raise
+        if first_fatal is not None:
+            raise first_fatal
+    else:
+        for index, row in enumerate(pending_rows, start=1):
+            row_result, _outcome_kind = process_one_row(index, row)
+            result_rows.append(row_result)
 
     if revision_checkpoint is not None:
         material_check()
@@ -19317,12 +19449,17 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
 
     manifest['sync_completed_at'] = datetime.now().isoformat(timespec='seconds')
     if keyword_checkpoint is not None:
+        gate_snap = concurrency_gate.snapshot()
         summary['resumed_request_count'] = keyword_checkpoint.resumed_chunks
         summary['checkpointed_request_count'] = len(keyword_checkpoint.saved_keys)
         summary['reused_response_count'] = keyword_checkpoint.reused_attempts
         summary['restored_request_count'] = len(resume_plan.restored)
         summary['pending_request_count'] = len(pending_rows)
         summary['processed_pending_request_count'] = len(pending_rows)
+        summary['max_in_flight'] = gate_snap['max_in_flight']
+        summary['peak_in_flight'] = gate_snap['peak_in_flight']
+        summary['rate_limit_events'] = gate_snap['rate_limit_events']
+        summary['throttle_events'] = gate_snap['throttle_events']
     if revision_checkpoint is not None:
         summary['resumed_request_count'] = revision_saved_before
         summary['checkpointed_request_count'] = len(revision_checkpoint.returned_first_pass)
@@ -19468,6 +19605,7 @@ def sync_keyword_candidates(
     skip_prepare=True,
     chunk_size=None,
     max_candidates_per_chunk=None,
+    max_in_flight=None,
     limit=0,
     offset=0,
     output_jsonl='',
@@ -19481,8 +19619,8 @@ def sync_keyword_candidates(
     """Start a keyword run, or replay saved responses and dispatch missing ones."""
     print('Sync keyword phase: scanning', flush=True)
     if resume:
-        if display_name_override or not skip_prepare or chunk_size or max_candidates_per_chunk or limit or offset:
-            raise ValueError('--resume cannot change prepare, source range or keyword generation settings.')
+        if display_name_override or not skip_prepare or chunk_size or max_candidates_per_chunk or max_in_flight or limit or offset:
+            raise ValueError('--resume cannot change prepare, source range, concurrency or keyword generation settings.')
         manifest = load_manifest(resume)
         if (manifest_mode(manifest) != MANIFEST_MODE_KEYWORD_EXTRACTION
                 or manifest.get('execution') != 'sync'
@@ -19523,8 +19661,14 @@ def sync_keyword_candidates(
         print('No keyword source lines found.')
         return None
 
+    from execution.sync_concurrency import validate_concurrency_limit
+
     chunk_size = max(1, int(chunk_size or KEYWORD_CHUNK_SIZE))
     max_candidates = max(1, int(max_candidates_per_chunk or KEYWORD_MAX_CANDIDATES_PER_CHUNK))
+    effective_max_in_flight = validate_concurrency_limit(
+        int(max_in_flight) if max_in_flight else KEYWORD_MAX_IN_FLIGHT,
+        field_name='batch.keyword_extraction.max_in_flight',
+    )
     chunks = select_chunk_window(build_keyword_chunks(file_jobs, chunk_size=chunk_size), limit=limit, offset=offset)
     if not chunks:
         raise SystemExit('No keyword chunks available for the requested range.')
@@ -19551,6 +19695,7 @@ def sync_keyword_candidates(
         settings={
             'keyword_chunk_size': chunk_size,
             'max_candidates_per_chunk': max_candidates,
+            'keyword_max_in_flight': effective_max_in_flight,
             'max_output_tokens': BATCH_MAX_OUTPUT_TOKENS,
             'temperature': BATCH_TEMPERATURE,
             'thinking_level': BATCH_THINKING_LEVEL,
@@ -19564,6 +19709,7 @@ def sync_keyword_candidates(
             'keyword_settings': {
                 'chunk_size': chunk_size,
                 'max_candidates_per_chunk': max_candidates,
+                'max_in_flight': effective_max_in_flight,
             },
         },
         routing_plan=routing_plan,
@@ -23929,6 +24075,10 @@ def build_arg_parser():
         '--retry-unknown-embedding', default='', metavar='CONFIRMATION_TOKEN',
         help='Explicitly accept possible duplicate charges for the Ren\'Py query checkpoint named in the error.',
     )
+    sync_start_parser.add_argument(
+        '--max-in-flight', type=int, default=0, metavar='N',
+        help='Optional MV durable Sync concurrency override (1-32; defaults to rpgmaker_mv.max_in_flight, default 1).',
+    )
 
     sync_resume_parser = subparsers.add_parser(
         'sync-resume',
@@ -24607,6 +24757,13 @@ def build_arg_parser():
         type=int,
         default=0,
         help='Maximum keyword candidates requested from each sync request.',
+    )
+    sync_keyword_parser.add_argument(
+        '--max-in-flight',
+        type=int,
+        default=0,
+        metavar='N',
+        help='Bounded concurrency for new sync keyword runs (1-32). Defaults to batch.keyword_extraction.max_in_flight (1).',
     )
     sync_keyword_parser.add_argument('--limit', type=int, default=0, help='Maximum request chunks to run. Set 0 for all.')
     sync_keyword_parser.add_argument('--offset', type=int, default=0, help='Start offset within built keyword chunks.')
@@ -25572,13 +25729,21 @@ def _run_sugarcube_revision(args, store, load_snapshot, operation_lock):
     return {'status': status, 'changes': changes, 'count': len(changes), 'requires_check': status == 'revised'}
 
 
-def _durable_sync_production_service(*, require_provider, resume_store=None, query_preparation=None):
+def _durable_sync_production_service(
+    *, require_provider, resume_store=None, query_preparation=None, max_in_flight_override=0,
+):
+    from execution.sync_concurrency import validate_concurrency_limit
     from execution.sync_run_service import build_production_sync_run_service
 
-    if legacy.current_project_engine() == 'sugarcube':
+    engine = legacy.current_project_engine()
+    if engine == 'sugarcube':
+        if max_in_flight_override:
+            raise ValueError('--max-in-flight is only supported for new MV durable Sync runs; use sugarcube.max_in_flight.')
         if resume_store is not None and not _is_sugarcube_run(resume_store):
             raise ValueError('The selected run is not a SugarCube run.')
         return _prepare_sugarcube_sync(require_provider=require_provider, resume_store=resume_store)
+    if max_in_flight_override and (engine != 'rpgmaker_mv' or resume_store is not None):
+        raise ValueError('--max-in-flight is only supported when starting a new MV durable Sync run.')
     if resume_store is not None and _is_sugarcube_run(resume_store):
         raise ValueError('Select the SugarCube project that owns this run.')
     context = legacy.prepare_sync_translation_execution_context(
@@ -25590,6 +25755,21 @@ def _durable_sync_production_service(*, require_provider, resume_store=None, que
     if resume_store is not None:
         context = context.restore_frozen_run(resume_store)
     load_batch_settings()
+    mv_max_in_flight = None
+    if engine == 'rpgmaker_mv' and resume_store is None:
+        if max_in_flight_override:
+            mv_max_in_flight = validate_concurrency_limit(
+                int(max_in_flight_override),
+                field_name='--max-in-flight',
+            )
+        else:
+            from engine_adapters.project_config import read_mv_project_config
+
+            mv_cfg = read_mv_project_config(
+                _read_translator_config_object(),
+                legacy.TRANSLATOR_CONFIG,
+            )
+            mv_max_in_flight = mv_cfg.max_in_flight
     pricing = batch_cost_estimate.load_pricing_config(
         _read_translator_config_object()
     )
@@ -25601,6 +25781,7 @@ def _durable_sync_production_service(*, require_provider, resume_store=None, que
         request_runtime=sync_request.runtime_dependencies(
             timeout_seconds=SYNC_TIMEOUT_SECONDS, create_client=create_batch_client,
         ),
+        max_in_flight=mv_max_in_flight,
     )
     return service, context
 
@@ -25658,11 +25839,17 @@ def _print_durable_sync_snapshot(snapshot):
         f"unresolved={int(items.get('unresolved') or 0)}, "
         f"expected={int(items.get('expected') or 0)}"
     )
+    policy_info = dict((snapshot or {}).get('policy') or {})
+    max_in_flight_suffix = (
+        f", max_in_flight={int(policy_info['max_in_flight'])}"
+        if policy_info.get('max_in_flight') is not None
+        else ''
+    )
     print(
         'Requests: '
         f"total={int(requests.get('total') or 0)}, "
         f"pending={int(requests.get('pending') or 0)}, "
-        f"in_flight={int(requests.get('in_flight') or 0)}"
+        f"in_flight={int(requests.get('in_flight') or 0)}{max_in_flight_suffix}"
     )
     print(f"Next action: {snapshot.get('next_action') or 'none'}")
     run_dir = ((snapshot.get('artifacts') or {}).get('run_dir') or '')
@@ -25704,7 +25891,14 @@ def run_durable_sync_command(args):
                 locks, client_token=getattr(args, 'client_token', '') or '',
                 retry_token=getattr(args, 'retry_unknown_embedding', '') or '',
             )
-            service, context = _durable_sync_production_service(require_provider=True, query_preparation=preparation)
+            service_kwargs = {
+                'require_provider': True,
+                'query_preparation': preparation,
+            }
+            max_in_flight_override = int(getattr(args, 'max_in_flight', 0) or 0)
+            if max_in_flight_override != 0:
+                service_kwargs['max_in_flight_override'] = max_in_flight_override
+            service, context = _durable_sync_production_service(**service_kwargs)
             preparation.require_confirmation_used()
             if not context.plan_build.requests:
                 raise cli_contract.MachineContractError(
@@ -28544,6 +28738,7 @@ def _dispatch_command_scoped(parser, args, command):
             skip_prepare=(not args.prepare) or args.skip_prepare,
             chunk_size=args.chunk_size,
             max_candidates_per_chunk=args.max_candidates_per_chunk,
+            max_in_flight=getattr(args, 'max_in_flight', 0) or None,
             limit=args.limit,
             offset=args.offset,
             output_jsonl=args.jsonl,

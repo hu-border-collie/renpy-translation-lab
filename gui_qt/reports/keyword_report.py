@@ -61,6 +61,15 @@ def summarize_sync_keyword_manifest(manifest: dict[str, object]) -> WorkflowUpda
             current=valid, total=total, percent=100 * valid / total))
     if incomplete:
         facts.append(SYNC_KEYWORD_COPY['incomplete_responses'].format(count=incomplete))
+    max_in_flight = _count(summary.get('max_in_flight'))
+    if max_in_flight is not None:
+        facts.append(SYNC_KEYWORD_COPY['concurrency'].format(max_in_flight=max_in_flight))
+    peak = _count(summary.get('peak_in_flight'))
+    if peak is not None and peak > 0:
+        facts.append(SYNC_KEYWORD_COPY['peak_concurrency'].format(peak_in_flight=peak))
+    rate_limits = _count(summary.get('rate_limit_events'))
+    if rate_limits is not None and rate_limits > 0:
+        facts.append(SYNC_KEYWORD_COPY['rate_limit_events'].format(count=rate_limits))
     export = manifest.get('keyword_export')
     counts = export.get('summary') if isinstance(export, dict) else None
     if isinstance(counts, dict):
@@ -409,6 +418,12 @@ def _collect_sync_facts(output: str) -> list[str]:
         facts.append(
             f"{MODEL_CONTRACT_COPY['partial_requests']}：{partial_requests} 个"
         )
+    concurrency = re.search(r"max_in_flight=(\d+)", output)
+    if concurrency:
+        facts.append(SYNC_KEYWORD_COPY['concurrency'].format(max_in_flight=int(concurrency.group(1))))
+    peak = re.search(r"peak_in_flight=(\d+)", output)
+    if peak and int(peak.group(1)) > 0:
+        facts.append(SYNC_KEYWORD_COPY['peak_concurrency'].format(peak_in_flight=int(peak.group(1))))
     facts.extend(collect_sync_usage_facts(output))
     return facts
 
