@@ -77,20 +77,60 @@ class QueueCostReservations:
         return self.preflight
 
 
-def size_queue_policy(service: SyncRunService, request_count: int) -> None:
-    """Give each planned root its bounded retry allowance before freezing a new queue run."""
-    from dataclasses import replace
-
-    policy = service.default_policy
-    service.default_policy = replace(
-        policy,
-        max_total_attempts_per_run=max(
-            policy.max_total_attempts_per_run, request_count * policy.max_attempts_per_root,
-        ),
-        max_elapsed_seconds=max(
-            policy.max_elapsed_seconds, request_count * policy.attempt_timeout_seconds,
-        ),
+def size_queue_policy(
+    service: SyncRunService,
+    request_count: int,
+    *,
+    resolved_policy=None,
+):
+    """Give each planned root its bounded retry allowance without raising user caps."""
+    from execution.sync_retry_policy import (
+        DEFAULT_ATTEMPT_TIMEOUT_SECONDS,
+        DEFAULT_MAX_ELAPSED_SECONDS,
+        DEFAULT_MAX_IN_FLIGHT,
+        DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN,
     )
+    from execution.sync_run_budget import (
+        ResolvedBudgetField,
+        ResolvedSyncRunPolicy,
+        apply_queue_auto_sizing,
+    )
+
+    if resolved_policy is None:
+        policy = service.default_policy
+        timeout_val = float(policy.attempt_timeout_seconds)
+        elapsed_val = float(policy.max_elapsed_seconds)
+        fields = {
+            "max_total_attempts_per_run": ResolvedBudgetField(
+                default=DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN,
+                effective=policy.max_total_attempts_per_run,
+                source="default" if policy.max_total_attempts_per_run == DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN else "config",
+                user_configured=policy.max_total_attempts_per_run != DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN,
+            ),
+            "max_elapsed_seconds": ResolvedBudgetField(
+                default=int(DEFAULT_MAX_ELAPSED_SECONDS),
+                effective=int(elapsed_val) if elapsed_val.is_integer() else elapsed_val,
+                source="default" if elapsed_val == DEFAULT_MAX_ELAPSED_SECONDS else "config",
+                user_configured=elapsed_val != DEFAULT_MAX_ELAPSED_SECONDS,
+            ),
+            "max_in_flight": ResolvedBudgetField(
+                default=DEFAULT_MAX_IN_FLIGHT,
+                effective=policy.max_in_flight,
+                source="default" if policy.max_in_flight == DEFAULT_MAX_IN_FLIGHT else "config",
+                user_configured=policy.max_in_flight != DEFAULT_MAX_IN_FLIGHT,
+            ),
+            "attempt_timeout_seconds": ResolvedBudgetField(
+                default=int(DEFAULT_ATTEMPT_TIMEOUT_SECONDS),
+                effective=int(timeout_val) if timeout_val.is_integer() else timeout_val,
+                source="default" if timeout_val == DEFAULT_ATTEMPT_TIMEOUT_SECONDS else "config",
+                user_configured=timeout_val != DEFAULT_ATTEMPT_TIMEOUT_SECONDS,
+            ),
+        }
+        resolved_policy = ResolvedSyncRunPolicy(policy=policy, fields=fields)
+
+    sized = apply_queue_auto_sizing(resolved_policy, dispatch_requests=request_count)
+    service.default_policy = sized.policy
+    return sized
 
 
 def bind_queue_budget(service, plan, remaining_usd):
@@ -571,7 +611,9 @@ def _execute_translate_in_scope(
                 import gemini_translate_batch as batch
 
                 preflight = dict(
-                    batch.run_translate_preflight(SimpleNamespace(strategy="sync", profile=str(profile or ""))) or {}
+                    batch.run_translate_preflight(
+                        SimpleNamespace(strategy="sync", profile=str(profile or ""), queue_run=True)
+                    ) or {}
                 )
         except Exception as exc:
             return {

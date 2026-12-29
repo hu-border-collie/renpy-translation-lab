@@ -60,6 +60,7 @@
 - `translator_runtime.py`：生产 Sync plan/build 与 backend 接线。
 - `gemini_translate_batch.py`：Batch build/submit/status/download/check/apply 与阶段请求入口。
 - `execution/sync_run_service.py`：CLI `sync-start` 等命令使用的耐久 Sync start/resume/status/cancel/derive 服务。
+- `execution/sync_run_budget.py`：耐久 Sync（Ren'Py / MV / SugarCube 直启、`sync-derive`、队列、预检与 GUI）共用的运行预算解析、历史延迟估算、复用统计与阻断/分段判定。
 - `gui_qt/workflows/sync_translation_workflow.py` → `gemini_translate_batch.py sync-*`：当前 GUI Sync
   入口；步骤状态机只消费 schema-v1 envelope，运行/恢复/取消均经 #347 服务。
 - `execution/sync_run_contracts.py`：状态、退出码、错误码和合法转换。
@@ -310,7 +311,7 @@
   run/results/targets/check 制品哈希、源快照与预览绑定；重复 apply 为无副作用
   `already_applied`。旧 `gemini_translate.py` 入口仍保留为 CLI 兼容路径，不再是 GUI 主流程。
 - 测试：`tests.gui.workflows.test_gui_sync_translation_workflow`、`tests.gui.workbench.test_gui_durable_sync_page`、
-  `tests.gui.reports.test_gui_sync_translation_report`、`tests.execution.test_sync_run_service`、
+  `tests.gui.reports.test_gui_sync_translation_report`、`tests.execution.test_sync_run_service`、`tests.execution.test_sync_run_budget`、
   `tests.execution.test_durable_sync_workflow`、`tests.execution.test_durable_sync_executor`、
   `tests.execution.test_durable_sync_subprocess_recovery`、`tests.execution.test_sync_translation_preview`。
 

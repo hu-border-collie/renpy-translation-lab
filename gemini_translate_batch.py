@@ -23266,6 +23266,39 @@ def build_arg_parser():
         metavar='PROFILE_ID',
         help='Pin this preflight to one configured ModelProfile.',
     )
+    preflight_parser.add_argument(
+        '--max-total-attempts',
+        type=int,
+        default=0,
+        metavar='N',
+        help='Optional run-level total attempt cap override for durable Sync preflight.',
+    )
+    preflight_parser.add_argument(
+        '--max-elapsed-seconds',
+        type=int,
+        default=0,
+        metavar='SECONDS',
+        help='Optional run-level wall-time limit override (distinct from single-request sync.timeout_seconds).',
+    )
+    preflight_parser.add_argument(
+        '--max-in-flight',
+        type=int,
+        default=0,
+        metavar='N',
+        help='Optional durable Sync concurrency override for duration estimation.',
+    )
+    preflight_parser.add_argument(
+        '--allow-segmented-run',
+        action='store_true',
+        default=False,
+        help='Explicitly acknowledge segmented execution when the run cap is below total demand.',
+    )
+    preflight_parser.add_argument(
+        '--derive-from',
+        default='',
+        metavar='RUN',
+        help='Optional terminal durable Sync run ID to subtract reusable results during preflight.',
+    )
     sugarcube_batch_build = subparsers.add_parser(
         'sugarcube-batch-build', help='Build local-only SugarCube Gemini Batch files.',
     )
@@ -24128,14 +24161,14 @@ def build_arg_parser():
         epilog=(
             'Ren\'Py and RPG Maker MV replay saved query responses with the same startup arguments. '
             'After SYNC_PLAN_QUERY_INVALID_RESPONSE, a new --client-token starts fresh '
-            'and sends new queries. SugarCube uses sugarcube.request_grouping '
-            '(file_order by default, or scene) for new runs. Set '
-            'sugarcube.max_total_attempts_per_run, sugarcube.max_elapsed_seconds, and '
-            'sugarcube.max_in_flight to override the defaults '
-            '(100 attempts, 3600 seconds, one in-flight request). '
-            'SugarCube injects glossary_file matches and the project sync.macro_setting_file. '
-            'Set sugarcube.glossary_input_budget and sugarcube.macro_setting_input_budget '
-            'to change the default of 512 estimated units each.'
+            'and sends new queries. Before paid retrieval or body dispatch, sync-start checks '
+            'run-level budgets (default 100 total attempts, 3600 seconds wall-time; distinct from '
+            'single-request sync.timeout_seconds). Override via sync.max_total_attempts_per_run / '
+            'sync.max_elapsed_seconds, sugarcube.* / rpgmaker_mv.*, or --max-total-attempts / '
+            '--max-elapsed-seconds; pass --allow-segmented-run to explicitly run in segments '
+            'without auto-expanding caps. SugarCube uses sugarcube.request_grouping '
+            '(file_order by default, or scene) for new runs, injects glossary_file matches and '
+            'sync.macro_setting_file (default 512 estimated units each).'
         ),
     )
     add_durable_sync_output_arguments(sync_start_parser)
@@ -24161,6 +24194,18 @@ def build_arg_parser():
     sync_start_parser.add_argument(
         '--max-in-flight', type=int, default=0, metavar='N',
         help='Optional MV durable Sync concurrency override (1-32; defaults to rpgmaker_mv.max_in_flight, default 1).',
+    )
+    sync_start_parser.add_argument(
+        '--max-total-attempts', type=int, default=0, metavar='N',
+        help='Optional run-level total attempt cap override (never auto-expanded).',
+    )
+    sync_start_parser.add_argument(
+        '--max-elapsed-seconds', type=int, default=0, metavar='SECONDS',
+        help='Optional run-level wall-time limit override in seconds (distinct from single-request sync.timeout_seconds).',
+    )
+    sync_start_parser.add_argument(
+        '--allow-segmented-run', action='store_true', default=False,
+        help='Explicitly allow starting within the frozen cap and finishing remaining work via sync-derive.',
     )
 
     sync_resume_parser = subparsers.add_parser(
@@ -24217,6 +24262,22 @@ def build_arg_parser():
         '--ack-duplicate-billing-risk',
         action='store_true',
         help='Acknowledge duplicate execution/billing risk required by --retry-unknown.',
+    )
+    sync_derive_parser.add_argument(
+        '--max-in-flight', type=int, default=0, metavar='N',
+        help='Optional MV durable Sync concurrency override for the derived run (1-32).',
+    )
+    sync_derive_parser.add_argument(
+        '--max-total-attempts', type=int, default=0, metavar='N',
+        help='Optional run-level total attempt cap override for the derived run.',
+    )
+    sync_derive_parser.add_argument(
+        '--max-elapsed-seconds', type=int, default=0, metavar='SECONDS',
+        help='Optional run-level wall-time limit override for the derived run (distinct from sync.timeout_seconds).',
+    )
+    sync_derive_parser.add_argument(
+        '--allow-segmented-run', action='store_true', default=False,
+        help='Explicitly allow deriving within the frozen cap even if remaining work exceeds it.',
     )
     for run_parser in (sync_start_parser, sync_derive_parser):
         run_parser.add_argument(
@@ -25311,35 +25372,146 @@ def _collect_sugarcube_doctor():
     }
 
 
-def _sugarcube_run_budget(request_count, policy):
-    """Describe the shared SugarCube preflight and start budget decision."""
-    attempt_limit = policy.max_total_attempts_per_run
-    headroom = attempt_limit - request_count
-    # Allow one extra attempt per ten initial requests, rounded up.
-    recommended_minimum = request_count + (request_count + 9) // 10
-    budget = {
-        'initial_requests': request_count,
-        'max_total_attempts_per_run': attempt_limit,
-        'retry_headroom': max(0, headroom),
-        'recommended_minimum_attempts': recommended_minimum,
-        'max_elapsed_seconds': int(policy.max_elapsed_seconds),
-        'max_in_flight': policy.max_in_flight,
-    }
-    risk = None
-    if request_count and headroom <= 0:
-        severity = 'error' if headroom < 0 else 'warning'
-        threshold = '超过运行上限' if headroom < 0 else '刚好用满运行上限，没有重试余量'
-        risk = _preflight_risk(
-            'SUGARCUBE_RUN_ATTEMPT_LIMIT', severity,
-            f'{request_count} 个初始请求{threshold}（{attempt_limit} 次）。'
-            f'建议将 sugarcube.max_total_attempts_per_run 至少设为 {recommended_minimum}，'
-            '为重试和拆分后的请求留出余量。',
+def _evaluate_durable_sync_budget(
+    *,
+    config,
+    engine,
+    requests,
+    profile_model='',
+    profile_provider='',
+    sync_runs_dir=None,
+    max_total_attempts_override=0,
+    max_elapsed_seconds_override=0,
+    max_in_flight_override=0,
+    attempt_timeout_seconds_override=None,
+    allow_segmented_run=False,
+    queue_run=False,
+    queue_limit=None,
+    derive_from_run_id='',
+    reuse_validator=None,
+    reuse_request_matcher=None,
+    retry_unknown=False,
+    match_by_id_only=False,
+):
+    """Evaluate durable Sync run budget using the shared policy/latency/reuse core."""
+    from execution import sync_run_budget as srb
+    from execution.sync_run_store import SyncRunStore
+
+    max_cost = None
+    if queue_limit is not None and str(queue_limit).strip() != '':
+        max_cost = float(queue_limit)
+
+    resolved_policy = srb.resolve_sync_run_policy(
+        config,
+        engine=engine,
+        max_total_attempts_override=(max_total_attempts_override or None),
+        max_elapsed_seconds_override=(max_elapsed_seconds_override or None),
+        max_in_flight_override=(max_in_flight_override or None),
+        attempt_timeout_seconds_override=attempt_timeout_seconds_override,
+        max_estimated_cost=max_cost,
+        max_actual_cost=max_cost,
+    )
+
+    req_list = list(requests or ())
+    total_plan_requests = len(req_list)
+    total_plan_items = sum(
+        len(list(req.expected_ids if hasattr(req, 'expected_ids') else (req.get('expected_ids') or ())))
+        for req in req_list
+    )
+
+    reuse_summary = None
+    run_kind = 'initial'
+    source_id = str(derive_from_run_id or '').strip()
+    if source_id and sync_runs_dir:
+        run_kind = 'derive'
+        source_store = SyncRunStore(sync_runs_dir, source_id)
+        if reuse_validator is not None:
+            reuse_summary = srb.summarize_derive_reuse(
+                source_store,
+                req_list,
+                reuse_validator=reuse_validator,
+                reuse_request_matcher=reuse_request_matcher,
+                retry_unknown=bool(retry_unknown),
+                match_by_id_only=bool(match_by_id_only),
+            )
+
+    dispatch_requests = (
+        reuse_summary.dispatch_requests if reuse_summary is not None else total_plan_requests
+    )
+    if queue_run:
+        resolved_policy = srb.apply_queue_auto_sizing(
+            resolved_policy,
+            dispatch_requests=dispatch_requests,
         )
-    return budget, risk
+
+    latency = srb.collect_historical_attempt_latencies(
+        sync_runs_dir,
+        model=profile_model,
+        provider=profile_provider,
+    )
+    return srb.evaluate_sync_run_budget(
+        resolved_policy=resolved_policy,
+        total_plan_requests=total_plan_requests,
+        total_plan_items=total_plan_items,
+        engine=engine,
+        run_kind=run_kind,
+        execution_mode='queue' if queue_run else 'direct',
+        reuse_summary=reuse_summary,
+        latency=latency,
+        allow_segmented_run=bool(allow_segmented_run),
+    )
+
+
+def _sugarcube_run_budget(request_count, policy, *, config=None, profile_model='', profile_provider='',
+                          sync_runs_dir=None, allow_segmented_run=False, max_total_attempts_override=0,
+                          max_elapsed_seconds_override=0, max_in_flight_override=0,
+                          derive_from_run_id='', requests=None, reuse_validator=None,
+                          reuse_request_matcher=None, retry_unknown=False):
+    """Describe the shared SugarCube preflight and start budget decision."""
+    from execution import sync_run_budget as srb
+
+    if config is not None:
+        evaluation = _evaluate_durable_sync_budget(
+            config=config,
+            engine='sugarcube',
+            requests=(requests if requests is not None else [{} for _ in range(request_count)]),
+            profile_model=profile_model,
+            profile_provider=profile_provider,
+            sync_runs_dir=sync_runs_dir,
+            max_total_attempts_override=max_total_attempts_override,
+            max_elapsed_seconds_override=max_elapsed_seconds_override,
+            max_in_flight_override=max_in_flight_override,
+            allow_segmented_run=allow_segmented_run,
+            derive_from_run_id=derive_from_run_id,
+            reuse_validator=reuse_validator,
+            reuse_request_matcher=reuse_request_matcher,
+            retry_unknown=retry_unknown,
+        )
+        return evaluation.to_dict(), (evaluation.primary_blocking_risk or (evaluation.risks[0] if evaluation.risks else None))
+
+    resolved = srb.ResolvedSyncRunPolicy(
+        policy=policy,
+        fields={
+            'max_total_attempts_per_run': srb.ResolvedBudgetField(100, policy.max_total_attempts_per_run, 'config:sugarcube.max_total_attempts_per_run', policy.max_total_attempts_per_run != 100),
+            'max_elapsed_seconds': srb.ResolvedBudgetField(3600, int(policy.max_elapsed_seconds), 'config:sugarcube.max_elapsed_seconds', int(policy.max_elapsed_seconds) != 3600),
+            'max_in_flight': srb.ResolvedBudgetField(1, policy.max_in_flight, 'config:sugarcube.max_in_flight', policy.max_in_flight != 1),
+            'attempt_timeout_seconds': srb.ResolvedBudgetField(120, int(policy.attempt_timeout_seconds), 'default', False),
+        },
+    )
+    evaluation = srb.evaluate_sync_run_budget(
+        resolved_policy=resolved,
+        total_plan_requests=request_count,
+        engine='sugarcube',
+        allow_segmented_run=allow_segmented_run,
+    )
+    return evaluation.to_dict(), (evaluation.primary_blocking_risk or (evaluation.risks[0] if evaluation.risks else None))
 
 
 def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batch=False, snapshot=None,
-                            target_ids=None, retry_of=None, run_root=None, dispatch_guard=None):
+                            target_ids=None, retry_of=None, run_root=None, dispatch_guard=None,
+                            max_total_attempts_override=0, max_elapsed_seconds_override=0,
+                            max_in_flight_override=0, allow_segmented_run=False,
+                            derive_from_run_id='', retry_unknown=False, queue_run=False):
     from types import SimpleNamespace
     from engine_adapters.sugarcube_requests import SugarCubeRequestBudget
     from execution.sync_retry_policy import ExecutorPolicy
@@ -25384,10 +25556,17 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
     glossary = None
     macro_setting, macro_file_status, macro_warning = None, '', ''
     run_budget, budget_risk = None, None
-    policy = ExecutorPolicy.from_mapping({
-        name: value for name in ('max_total_attempts_per_run', 'max_elapsed_seconds', 'max_in_flight')
-        if (value := getattr(snapshot.settings, name)) is not None
-    })
+    budget_evaluation = None
+    from execution import sync_run_budget as _srb
+    resolved_policy = _srb.resolve_sync_run_policy(
+        config,
+        engine='sugarcube',
+        max_total_attempts_override=(max_total_attempts_override or None),
+        max_elapsed_seconds_override=(max_elapsed_seconds_override or None),
+        max_in_flight_override=(max_in_flight_override or None),
+        attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+    )
+    policy = resolved_policy.policy
     if resume_store is None:
         capabilities = routing.capabilities.get(route.profile_id)
         window = getattr(capabilities, 'context_limit_tokens', None) or 32768
@@ -25417,11 +25596,39 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
             macro_setting=macro_setting,
             macro_setting_input_budget=snapshot.settings.macro_setting_input_budget,
         )
-        run_budget, budget_risk = _sugarcube_run_budget(len(plan_build.requests), policy)
+        from execution.sugarcube_sync import _project_context_reuse_match
+
+        def _sc_reuse_valid(item_id, translation):
+            if item_id not in scoped.occurrences or not isinstance(translation, str) or not translation.strip():
+                return False
+            return scoped.adapter.validate_translation(scoped.occurrences[item_id], translation).status == 'pass'
+
+        budget_evaluation = _evaluate_durable_sync_budget(
+            config=config,
+            engine='sugarcube',
+            requests=plan_build.requests,
+            profile_model=str(profile.get('model') or ''),
+            profile_provider=str(profile.get('provider') or ''),
+            sync_runs_dir=(run_root or _durable_sync_root_dir()),
+            max_total_attempts_override=max_total_attempts_override,
+            max_elapsed_seconds_override=max_elapsed_seconds_override,
+            max_in_flight_override=max_in_flight_override,
+            attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+            allow_segmented_run=allow_segmented_run,
+            queue_run=queue_run,
+            derive_from_run_id=derive_from_run_id,
+            reuse_validator=_sc_reuse_valid,
+            reuse_request_matcher=_project_context_reuse_match,
+            retry_unknown=retry_unknown,
+        )
+        policy = budget_evaluation.resolved_policy.policy
+        run_budget = budget_evaluation.to_dict()
+        budget_risk = budget_evaluation.primary_blocking_risk or (budget_evaluation.risks[0] if budget_evaluation.risks else None)
     context = SimpleNamespace(
         plan_build=plan_build, adapter_snapshot=snapshot,
         pending_jobs=[snapshot] if snapshot.sync.occurrences else [],
         routing_plan=routing, run_budget=run_budget, budget_risk=budget_risk,
+        budget_evaluation=budget_evaluation,
         macro_file_status=macro_file_status, macro_warning=macro_warning,
     )
     if offline_batch:
@@ -25813,18 +26020,32 @@ def _run_sugarcube_revision(args, store, load_snapshot, operation_lock):
 
 
 def _durable_sync_production_service(
-    *, require_provider, resume_store=None, query_preparation=None, max_in_flight_override=0,
+    *, require_provider, resume_store=None, query_preparation=None,
+    max_in_flight_override=0, max_total_attempts_override=0,
+    max_elapsed_seconds_override=0, allow_segmented_run=False,
+    queue_run=False, queue_limit=None, derive_from_run_id='',
+    retry_unknown=False,
 ):
     from execution.sync_concurrency import validate_concurrency_limit
     from execution.sync_run_service import build_production_sync_run_service
 
     engine = legacy.current_project_engine()
     if engine == 'sugarcube':
-        if max_in_flight_override:
-            raise ValueError('--max-in-flight is only supported for new MV durable Sync runs; use sugarcube.max_in_flight.')
+        if max_in_flight_override and resume_store is not None:
+            raise ValueError('--max-in-flight is only supported for new SugarCube durable Sync runs.')
         if resume_store is not None and not _is_sugarcube_run(resume_store):
             raise ValueError('The selected run is not a SugarCube run.')
-        return _prepare_sugarcube_sync(require_provider=require_provider, resume_store=resume_store)
+        return _prepare_sugarcube_sync(
+            require_provider=require_provider,
+            resume_store=resume_store,
+            max_total_attempts_override=max_total_attempts_override,
+            max_elapsed_seconds_override=max_elapsed_seconds_override,
+            max_in_flight_override=max_in_flight_override,
+            allow_segmented_run=allow_segmented_run,
+            derive_from_run_id=derive_from_run_id,
+            retry_unknown=retry_unknown,
+            queue_run=queue_run,
+        )
     if max_in_flight_override and (engine != 'rpgmaker_mv' or resume_store is not None):
         raise ValueError('--max-in-flight is only supported when starting a new MV durable Sync run.')
     if resume_store is not None and _is_sugarcube_run(resume_store):
@@ -25832,12 +26053,57 @@ def _durable_sync_production_service(
     from execution.mv_preprocessing import MvPlanPreparationDriftError
     from execution.sync_run_contracts import ErrorCode, SyncRunError
 
+    config = _read_translator_config_object()
+    sync_runs_dir = _durable_sync_root_dir()
+
+    def _raise_if_budget_blocked(evaluation):
+        if evaluation.blocked:
+            primary = evaluation.primary_blocking_risk or {}
+            raise cli_contract.MachineContractError(
+                primary.get('message') or 'Run budget is insufficient for this durable Sync plan.',
+                code_name='SYNC_RUN_BUDGET_EXHAUSTED',
+                suggested_action='configure_sync_run_budget',
+                semantic_exit_code=cli_contract.EXIT_BLOCKED,
+                details=evaluation.to_dict(),
+            )
+
+    def _pre_retrieval_guard(preflight_build):
+        if resume_store is not None:
+            return
+        from execution.sync_run_service import _plan_build_payload
+
+        plan_dict, request_list = _plan_build_payload(preflight_build)
+        if not request_list:
+            return
+        profile_snapshot = dict(plan_dict.get('model_profile_snapshot') or {})
+        evaluation = _evaluate_durable_sync_budget(
+            config=config,
+            engine=engine,
+            requests=request_list,
+            profile_model=str(profile_snapshot.get('model') or ''),
+            profile_provider=str(profile_snapshot.get('provider') or ''),
+            sync_runs_dir=sync_runs_dir,
+            max_total_attempts_override=max_total_attempts_override,
+            max_elapsed_seconds_override=max_elapsed_seconds_override,
+            max_in_flight_override=max_in_flight_override,
+            attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+            allow_segmented_run=allow_segmented_run,
+            queue_run=queue_run,
+            queue_limit=queue_limit,
+            derive_from_run_id=derive_from_run_id,
+            reuse_validator=(lambda _item_id, text: isinstance(text, str) and bool(text.strip())) if derive_from_run_id else None,
+            retry_unknown=retry_unknown,
+            match_by_id_only=bool(derive_from_run_id),
+        )
+        _raise_if_budget_blocked(evaluation)
+
     try:
         context = legacy.prepare_sync_translation_execution_context(
             require_provider=require_provider,
             persist_corrected_game_root=True,
             preflight=resume_store is not None,
             query_preparation=query_preparation,
+            pre_retrieval_guard=(_pre_retrieval_guard if resume_store is None else None),
         )
     except MvPlanPreparationDriftError as exc:
         raise SyncRunError(
@@ -25849,25 +26115,46 @@ def _durable_sync_production_service(
         context = context.restore_frozen_run(resume_store)
     load_batch_settings()
     mv_max_in_flight = None
-    if engine == 'rpgmaker_mv' and resume_store is None:
-        if max_in_flight_override:
+    default_policy = None
+    if resume_store is None:
+        from execution.sync_run_service import _plan_build_payload
+
+        if engine == 'rpgmaker_mv' and max_in_flight_override:
             mv_max_in_flight = validate_concurrency_limit(
                 int(max_in_flight_override),
                 field_name='--max-in-flight',
             )
-        else:
-            from engine_adapters.project_config import read_mv_project_config
-
-            mv_cfg = read_mv_project_config(
-                _read_translator_config_object(),
-                legacy.TRANSLATOR_CONFIG,
-            )
-            mv_max_in_flight = mv_cfg.max_in_flight
-    pricing = batch_cost_estimate.load_pricing_config(
-        _read_translator_config_object()
-    )
+        plan_dict, request_list = _plan_build_payload(context.plan_build)
+        profile_snapshot = dict(plan_dict.get('model_profile_snapshot') or {})
+        budget_evaluation = _evaluate_durable_sync_budget(
+            config=config,
+            engine=engine,
+            requests=request_list,
+            profile_model=str(profile_snapshot.get('model') or ''),
+            profile_provider=str(profile_snapshot.get('provider') or ''),
+            sync_runs_dir=sync_runs_dir,
+            max_total_attempts_override=max_total_attempts_override,
+            max_elapsed_seconds_override=max_elapsed_seconds_override,
+            max_in_flight_override=(mv_max_in_flight or max_in_flight_override or 0),
+            attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+            allow_segmented_run=allow_segmented_run,
+            queue_run=queue_run,
+            queue_limit=queue_limit,
+            derive_from_run_id=derive_from_run_id,
+            reuse_validator=context.validate_reused_translation if derive_from_run_id else None,
+            retry_unknown=retry_unknown,
+            match_by_id_only=False,
+        )
+        default_policy = budget_evaluation.resolved_policy.policy
+        mv_max_in_flight = default_policy.max_in_flight if engine == 'rpgmaker_mv' else None
+        context.budget_evaluation = budget_evaluation
+        context.run_budget = budget_evaluation.to_dict()
+        context.budget_risk = budget_evaluation.primary_blocking_risk or (
+            budget_evaluation.risks[0] if budget_evaluation.risks else None
+        )
+    pricing = batch_cost_estimate.load_pricing_config(config)
     service = build_production_sync_run_service(
-        _durable_sync_root_dir(),
+        sync_runs_dir,
         context,
         game_root=legacy.BASE_DIR or None,
         pricing_config=pricing,
@@ -25875,6 +26162,7 @@ def _durable_sync_production_service(
             timeout_seconds=SYNC_TIMEOUT_SECONDS, create_client=create_batch_client,
         ),
         max_in_flight=mv_max_in_flight,
+        default_policy=default_policy,
     )
     return service, context
 
@@ -25950,17 +26238,27 @@ def _print_durable_sync_snapshot(snapshot):
         f"expected={int(items.get('expected') or 0)}"
     )
     policy_info = dict((snapshot or {}).get('policy') or {})
-    max_in_flight_suffix = (
-        f", max_in_flight={int(policy_info['max_in_flight'])}"
-        if policy_info.get('max_in_flight') is not None
-        else ''
-    )
+    if policy_info:
+        parts = []
+        if policy_info.get('max_total_attempts_per_run') is not None:
+            parts.append(f"attempts={int(policy_info['max_total_attempts_per_run'])}")
+        if policy_info.get('max_elapsed_seconds') is not None:
+            parts.append(f"wall_limit={policy_info['max_elapsed_seconds']}s")
+        if policy_info.get('attempt_timeout_seconds') is not None:
+            parts.append(f"request_timeout={policy_info['attempt_timeout_seconds']}s")
+        if policy_info.get('max_in_flight') is not None:
+            parts.append(f"max_in_flight={int(policy_info['max_in_flight'])}")
+        max_in_flight_suffix = f", {', '.join(parts)}" if parts else ''
+    else:
+        max_in_flight_suffix = ''
     print(
         'Requests: '
         f"total={int(requests.get('total') or 0)}, "
         f"pending={int(requests.get('pending') or 0)}, "
         f"in_flight={int(requests.get('in_flight') or 0)}{max_in_flight_suffix}"
     )
+    if snapshot.get('budget_stop_reason'):
+        print(f"Budget stop reason: {snapshot['budget_stop_reason']}")
     print(f"Next action: {snapshot.get('next_action') or 'none'}")
     run_dir = ((snapshot.get('artifacts') or {}).get('run_dir') or '')
     if run_dir:
@@ -26008,6 +26306,18 @@ def run_durable_sync_command(args):
             max_in_flight_override = int(getattr(args, 'max_in_flight', 0) or 0)
             if max_in_flight_override != 0:
                 service_kwargs['max_in_flight_override'] = max_in_flight_override
+            max_total_attempts_override = int(getattr(args, 'max_total_attempts', 0) or 0)
+            if max_total_attempts_override != 0:
+                service_kwargs['max_total_attempts_override'] = max_total_attempts_override
+            max_elapsed_seconds_override = int(getattr(args, 'max_elapsed_seconds', 0) or 0)
+            if max_elapsed_seconds_override != 0:
+                service_kwargs['max_elapsed_seconds_override'] = max_elapsed_seconds_override
+            if bool(getattr(args, 'allow_segmented_run', False)):
+                service_kwargs['allow_segmented_run'] = True
+            if bool(getattr(args, 'queue_run', False)):
+                service_kwargs['queue_run'] = True
+            if getattr(args, 'queue_limit', None) is not None:
+                service_kwargs['queue_limit'] = args.queue_limit
             service, context = _durable_sync_production_service(**service_kwargs)
             preparation.require_confirmation_used()
             if not context.plan_build.requests:
@@ -26019,9 +26329,10 @@ def run_durable_sync_command(args):
                 )
             budget_risk = getattr(context, 'budget_risk', None)
             if budget_risk and budget_risk['severity'] == 'error':
+                is_sugarcube = legacy.current_project_engine() == 'sugarcube'
                 raise cli_contract.MachineContractError(
                     budget_risk['message'], code_name='SYNC_RUN_BUDGET_EXHAUSTED',
-                    suggested_action='configure_sugarcube_run_budget',
+                    suggested_action=('configure_sugarcube_run_budget' if is_sugarcube else 'configure_sync_run_budget'),
                     semantic_exit_code=cli_contract.EXIT_BLOCKED,
                     details=context.run_budget,
                 )
@@ -26047,7 +26358,12 @@ def run_durable_sync_command(args):
                 bind_queue_budget(service, context.plan_build.plan, args.queue_limit)
             if getattr(args, 'queue_run', False):
                 from execution.queue_execution import size_queue_policy
-                size_queue_policy(service, len(context.plan_build.requests))
+                evaluation = getattr(context, 'budget_evaluation', None)
+                size_queue_policy(
+                    service,
+                    len(context.plan_build.requests),
+                    resolved_policy=(evaluation.resolved_policy if evaluation is not None else None),
+                )
             snapshot = service.start(
                 context.plan_build,
                 client_token=getattr(args, 'client_token', '') or None,
@@ -26058,6 +26374,9 @@ def run_durable_sync_command(args):
             plan_prep_summary = getattr(context, 'plan_preparation_summary', None)
             if isinstance(plan_prep_summary, dict) and plan_prep_summary:
                 snapshot['plan_preparation'] = dict(plan_prep_summary)
+            run_budget = getattr(context, 'run_budget', None)
+            if isinstance(run_budget, dict) and run_budget:
+                snapshot['run_budget'] = dict(run_budget)
     elif command == 'sync-resume':
         run_id = str(args.run)
         store = SyncRunStore(root_dir, run_id)
@@ -26098,7 +26417,32 @@ def run_durable_sync_command(args):
         )
         snapshot = service.cancel(str(args.run))
     elif command == 'sync-derive':
-        service, context = _durable_sync_production_service(require_provider=True)
+        derive_kwargs = {
+            'require_provider': True,
+            'derive_from_run_id': str(args.run),
+            'retry_unknown': bool(getattr(args, 'retry_unknown', False)),
+        }
+        max_in_flight_override = int(getattr(args, 'max_in_flight', 0) or 0)
+        if max_in_flight_override != 0:
+            derive_kwargs['max_in_flight_override'] = max_in_flight_override
+        max_total_attempts_override = int(getattr(args, 'max_total_attempts', 0) or 0)
+        if max_total_attempts_override != 0:
+            derive_kwargs['max_total_attempts_override'] = max_total_attempts_override
+        max_elapsed_seconds_override = int(getattr(args, 'max_elapsed_seconds', 0) or 0)
+        if max_elapsed_seconds_override != 0:
+            derive_kwargs['max_elapsed_seconds_override'] = max_elapsed_seconds_override
+        if bool(getattr(args, 'allow_segmented_run', False)):
+            derive_kwargs['allow_segmented_run'] = True
+        service, context = _durable_sync_production_service(**derive_kwargs)
+        budget_risk = getattr(context, 'budget_risk', None)
+        if budget_risk and budget_risk['severity'] == 'error':
+            is_sugarcube = legacy.current_project_engine() == 'sugarcube'
+            raise cli_contract.MachineContractError(
+                budget_risk['message'], code_name='SYNC_RUN_BUDGET_EXHAUSTED',
+                suggested_action=('configure_sugarcube_run_budget' if is_sugarcube else 'configure_sync_run_budget'),
+                semantic_exit_code=cli_contract.EXIT_BLOCKED,
+                details=context.run_budget,
+            )
         snapshot = service.derive(
             str(args.run),
             context.plan_build,
@@ -26111,6 +26455,9 @@ def run_durable_sync_command(args):
                 run_id, path=getattr(args, 'run_id_file', ''),
             ),
         )
+        run_budget = getattr(context, 'run_budget', None)
+        if isinstance(run_budget, dict) and run_budget:
+            snapshot['run_budget'] = dict(run_budget)
     else:
         raise SystemExit(f'Unknown durable Sync command: {command}')
     _print_durable_sync_snapshot(snapshot)
@@ -26817,9 +27164,18 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
         require_supported_context(story_memory=STORY_MEMORY_ENABLED,
                                   project_analysis=PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF)
 
+    derive_from_run_id = str(getattr(args, 'derive_from', '') or '').strip()
     if sugarcube_mode:
         context = (_prepare_sugarcube_sync(require_provider=False, offline_batch=True)[1]
-                   if sugarcube_batch else _prepare_sugarcube_sync(require_provider=False)[1])
+                   if sugarcube_batch else _prepare_sugarcube_sync(
+                       require_provider=False,
+                       max_total_attempts_override=int(getattr(args, 'max_total_attempts', 0) or 0),
+                       max_elapsed_seconds_override=int(getattr(args, 'max_elapsed_seconds', 0) or 0),
+                       max_in_flight_override=int(getattr(args, 'max_in_flight', 0) or 0),
+                       allow_segmented_run=bool(getattr(args, 'allow_segmented_run', False)),
+                       derive_from_run_id=derive_from_run_id,
+                       queue_run=bool(getattr(args, 'queue_run', False)),
+                   )[1])
     else:
         context = legacy.prepare_sync_translation_execution_context(
             prepare=False, require_provider=False, persist_corrected_game_root=False, preflight=True,
@@ -26965,6 +27321,33 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
         }
 
     risks = []
+    run_budget_payload = None
+    if sugarcube_mode and not sugarcube_batch:
+        run_budget_payload = context.run_budget
+    elif not sugarcube_mode and strategy == model_profile.ExecutionStrategy.SYNC.value:
+        budget_eval = _evaluate_durable_sync_budget(
+            config=config,
+            engine=('rpgmaker_mv' if mv_mode else 'renpy'),
+            requests=requests,
+            profile_model=str(profile.model or ''),
+            profile_provider=str(profile.provider or ''),
+            sync_runs_dir=_durable_sync_root_dir(),
+            max_total_attempts_override=int(getattr(args, 'max_total_attempts', 0) or 0),
+            max_elapsed_seconds_override=int(getattr(args, 'max_elapsed_seconds', 0) or 0),
+            max_in_flight_override=int(getattr(args, 'max_in_flight', 0) or 0),
+            attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+            allow_segmented_run=bool(getattr(args, 'allow_segmented_run', False)),
+            queue_run=bool(getattr(args, 'queue_run', False)),
+            derive_from_run_id=derive_from_run_id,
+            reuse_validator=(
+                context.validate_reused_translation
+                if derive_from_run_id and hasattr(context, 'validate_reused_translation')
+                else None
+            ),
+            match_by_id_only=bool(derive_from_run_id),
+        )
+        run_budget_payload = budget_eval.to_dict()
+        risks.extend(budget_eval.risks)
     if sugarcube_mode:
         from execution.sugarcube_sync import glossary_preflight, macro_setting_preflight
 
@@ -27181,6 +27564,8 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
         }
         if sugarcube_batch:
             payload['offline_batch'] = context.offline_batch.summary()
+    elif run_budget_payload is not None:
+        payload['run_budget'] = run_budget_payload
     if _ACTIVE_ISOLATED_RUN_CONFIG is not None:
         payload['isolated_project'] = _ACTIVE_ISOLATED_RUN_CONFIG.summary_metadata()
     if str(getattr(args, 'output', '') or '') != 'json':
@@ -27195,12 +27580,11 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
             f"chunks={payload['counts']['chunks']}"
         )
         _print_mv_reuse(payload)
-        if sugarcube_mode and context.run_budget:
-            budget = context.run_budget
-            print(f"  Run budget: {budget['initial_requests']} initial requests, "
-                  f"{budget['max_total_attempts_per_run']} total attempts, "
-                  f"{budget['retry_headroom']} spare attempts, {budget['max_elapsed_seconds']} seconds, "
-                  f"{budget['max_in_flight']} concurrent requests")
+        if run_budget_payload:
+            from execution.sync_run_budget import format_run_budget_lines
+
+            for line in format_run_budget_lines(run_budget_payload):
+                print(f'  {line}')
         if sugarcube_batch:
             for part in payload['offline_batch']['parts']:
                 print(f"  {part['file']}: {part['request_count']} requests, {part['jsonl_bytes']} bytes, "

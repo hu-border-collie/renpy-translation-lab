@@ -316,6 +316,34 @@ def durable_sync_facts(
         facts.append(
             f"请求：完成 {succeeded}/{total}，等待 {pending}，进行中 {in_flight}"
         )
+    policy_info = _as_mapping(snapshot.get("policy"))
+    if policy_info:
+        defaults = _as_mapping(policy_info.get("defaults"))
+        policy_bits: list[str] = []
+        if policy_info.get("max_total_attempts_per_run") is not None:
+            default_att = defaults.get("max_total_attempts_per_run")
+            suffix = f"（默认 {default_att}）" if default_att is not None else ""
+            policy_bits.append(f"尝试上限 {policy_info['max_total_attempts_per_run']} 次{suffix}")
+        if policy_info.get("max_elapsed_seconds") is not None:
+            default_time = defaults.get("max_elapsed_seconds")
+            suffix = f"（默认 {default_time} 秒）" if default_time is not None else ""
+            policy_bits.append(f"整轮时限 {policy_info['max_elapsed_seconds']} 秒{suffix}")
+        if policy_info.get("attempt_timeout_seconds") is not None:
+            policy_bits.append(f"单次请求超时 {policy_info['attempt_timeout_seconds']} 秒")
+        if policy_info.get("max_in_flight") is not None:
+            policy_bits.append(f"并发 {policy_info['max_in_flight']}")
+        if policy_bits:
+            facts.append("冻结预算：" + "，".join(policy_bits))
+    budget_stop_reason = str(snapshot.get("budget_stop_reason") or "").strip()
+    if budget_stop_reason:
+        labels = DURABLE_SYNC_RUN_COPY.get("budget_stop_reason_labels") or {}
+        label = labels.get(budget_stop_reason, budget_stop_reason)
+        facts.append(f"预算停止原因：{label}（{budget_stop_reason}）")
+    run_budget = _as_mapping(snapshot.get("run_budget"))
+    if run_budget:
+        from execution.sync_run_budget import format_run_budget_detail_lines
+
+        facts.extend(format_run_budget_detail_lines(run_budget))
     retryable_failed = _as_int(requests.get("retryable_failed"))
     terminal_failed = _as_int(requests.get("terminal_failed"))
     if retryable_failed:
@@ -361,6 +389,7 @@ class SyncTranslationWorkflow:
         retry_unknown: bool = False,
         exclude_unknown: bool = False,
         history_recovery_pending: bool = False,
+        allow_segmented_run: bool = False,
     ) -> None:
         self.manifest_path = ""
         self.run_id = str(run_id or "")
@@ -377,6 +406,9 @@ class SyncTranslationWorkflow:
         self.operation = str(operation or "")
         self._retry_unknown = bool(retry_unknown)
         self._exclude_unknown = bool(exclude_unknown)
+        self._allow_segmented_run = bool(allow_segmented_run)
+        self.segmented_run_budget: dict[str, Any] | None = None
+        self._segmented_retry_step = ""
         self.query_confirmation_token = ""
         self._query_retry_token = ""
         self.rag_confirmation_token = ""
@@ -386,9 +418,19 @@ class SyncTranslationWorkflow:
     # -- constructors -------------------------------------------------
 
     @classmethod
-    def start_new(cls, profile_id: str = "") -> "SyncTranslationWorkflow":
+    def start_new(
+        cls,
+        profile_id: str = "",
+        *,
+        allow_segmented_run: bool = False,
+    ) -> "SyncTranslationWorkflow":
         """Start a fresh durable run and check its results when terminal."""
-        return cls(["sync-start"], operation="start", profile_id=profile_id)
+        return cls(
+            ["sync-start"],
+            operation="start",
+            profile_id=profile_id,
+            allow_segmented_run=allow_segmented_run,
+        )
 
     @classmethod
     def query_latest(cls) -> "SyncTranslationWorkflow":
@@ -415,6 +457,7 @@ class SyncTranslationWorkflow:
         *,
         retry_unknown: bool = False,
         exclude_unknown: bool = False,
+        allow_segmented_run: bool = False,
     ) -> "SyncTranslationWorkflow":
         return cls(
             ["sync-derive"],
@@ -422,6 +465,7 @@ class SyncTranslationWorkflow:
             run_id=run_id,
             retry_unknown=retry_unknown,
             exclude_unknown=exclude_unknown,
+            allow_segmented_run=allow_segmented_run,
         )
 
     @classmethod
@@ -460,6 +504,8 @@ class SyncTranslationWorkflow:
                 args.extend(["--profile", self.profile_id])
             if self._query_retry_token:
                 args.extend(["--retry-unknown-embedding", self._query_retry_token])
+            if self._allow_segmented_run:
+                args.append("--allow-segmented-run")
         elif key == "sync-status":
             args = ["sync-status", "--run-id", self.run_id] if self.run_id else [
                 "sync-status",
@@ -475,6 +521,8 @@ class SyncTranslationWorkflow:
                 args.append("--exclude-unknown")
             elif self._retry_unknown:
                 args.extend(["--retry-unknown", "--ack-duplicate-billing-risk"])
+            if self._allow_segmented_run:
+                args.append("--allow-segmented-run")
         elif key == "check":
             args = ["check", self.run_id]
         elif key == "apply":
@@ -552,10 +600,21 @@ class SyncTranslationWorkflow:
             token = _as_mapping(error.get("details")).get("confirmation_token")
             if isinstance(token, str) and re.fullmatch(r"[0-9a-f]{64}", token):
                 self.query_confirmation_token = token
+        details = _as_mapping(error.get("details"))
+        if key in {"sync-start", "sync-derive"} and code == "SYNC_RUN_BUDGET_EXHAUSTED":
+            if details.get("segmented_execution_supported"):
+                self.segmented_run_budget = dict(details)
+                self._segmented_retry_step = key
         message = DURABLE_SYNC_RUN_COPY["error_messages"].get(code)
+        if code == "SYNC_RUN_BUDGET_EXHAUSTED" and str(error.get("message") or "").strip():
+            message = str(error.get("message")).strip()
         if not message:
             message = DURABLE_SYNC_RUN_COPY["error_fallback"].format(code=code or "UNKNOWN")
         facts = [f"错误码：{code}"] if code else []
+        if code == "SYNC_RUN_BUDGET_EXHAUSTED" and details:
+            from execution.sync_run_budget import format_run_budget_detail_lines
+
+            facts.extend(format_run_budget_detail_lines(details))
         if key == "sync-status" and code == "SYNC_RUN_NOT_FOUND":
             return WorkflowUpdate(
                 status="warning",
@@ -568,6 +627,24 @@ class SyncTranslationWorkflow:
             heading=DURABLE_SYNC_RUN_COPY["failed_heading"],
             message=message,
             facts=facts,
+        )
+
+    def confirm_segmented_run(self) -> WorkflowUpdate:
+        """Queue one segmented retry after explicit user confirmation."""
+        if not self.segmented_run_budget or not self._segmented_retry_step:
+            raise ValueError("No segmented run confirmation is pending.")
+        step_key = self._segmented_retry_step
+        self.segmented_run_budget = None
+        self._segmented_retry_step = ""
+        self._allow_segmented_run = True
+        self._pending_steps.append(step_key)
+        return WorkflowUpdate(
+            status="running",
+            heading=DURABLE_SYNC_RUN_COPY["segmented_retry_heading"],
+            message=DURABLE_SYNC_RUN_COPY["segmented_retry_continue"],
+            facts=[],
+            should_continue=True,
+            timeline_step_key=step_key,
         )
 
     def confirm_query_retry(self) -> WorkflowUpdate:

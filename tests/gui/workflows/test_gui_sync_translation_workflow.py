@@ -539,6 +539,68 @@ class DurableSyncRecoveryTests(unittest.TestCase):
             machine_args("check", "sync-run-v1-new"),
         )
 
+    def test_allow_segmented_run_and_confirm_segmented_retry(self) -> None:
+        workflow = SyncTranslationWorkflow.start_new(allow_segmented_run=True)
+        self.assertEqual(
+            workflow.current_step().args,
+            machine_args("sync-start", "--allow-segmented-run"),
+        )
+
+        derive_wf = SyncTranslationWorkflow.derive_run(RUN_ID)
+        budget_details = {
+            "run_kind": "derive",
+            "execution_mode": "direct",
+            "source_run_id": RUN_ID,
+            "minimum_requests": 420,
+            "max_total_attempts_per_run": 100,
+            "recommended_minimum_attempts": 462,
+            "max_elapsed_seconds": 3600,
+            "attempt_timeout_seconds": 120,
+            "max_in_flight": 1,
+            "segmented_execution_supported": True,
+            "blocked": True,
+        }
+        error_env = cli_contract.error_envelope(
+            "sync-derive",
+            code="SYNC_RUN_BUDGET_EXHAUSTED",
+            message="预算不足",
+            suggested_action="configure_sync_run_budget",
+            details=budget_details,
+        )
+        update = derive_wf.complete_current_step(1, json.dumps(error_env, ensure_ascii=False))
+        self.assertEqual(update.status, "failed")
+        self.assertIsNotNone(derive_wf.segmented_run_budget)
+        self.assertIn("预算不足", update.message)
+
+        retry_update = derive_wf.confirm_segmented_run()
+        self.assertTrue(retry_update.should_continue)
+        self.assertIsNone(derive_wf.segmented_run_budget)
+        self.assertEqual(
+            derive_wf.current_step().args,
+            machine_args("sync-derive", RUN_ID, "--allow-segmented-run"),
+        )
+
+    def test_facts_include_frozen_budget_and_stop_reason(self) -> None:
+        snap = snapshot(status="completed_with_errors", next_action="derive")
+        snap["policy"] = {
+            "max_total_attempts_per_run": 100,
+            "max_elapsed_seconds": 3600,
+            "attempt_timeout_seconds": 120,
+            "max_in_flight": 2,
+            "defaults": {
+                "max_total_attempts_per_run": 100,
+                "max_elapsed_seconds": 3600,
+                "attempt_timeout_seconds": 120,
+                "max_in_flight": 1,
+            },
+        }
+        snap["budget_stop_reason"] = "run_budget_exhausted.time"
+        joined = "\n".join(durable_sync_facts(snap))
+        self.assertIn("冻结预算", joined)
+        self.assertIn("整轮时限 3600 秒", joined)
+        self.assertIn("单次请求超时 120 秒", joined)
+        self.assertIn("达到整轮运行时限", joined)
+
 
 class DurableSyncFactTests(unittest.TestCase):
     def test_facts_show_stored_gemini_sdk_tokens_and_preserve_unknown(self) -> None:

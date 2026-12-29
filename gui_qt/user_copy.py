@@ -682,6 +682,22 @@ SYNC_TIMEOUT_COPY = {
     ),
 }
 
+SYNC_RUN_ATTEMPT_LIMIT_COPY = {
+    "label": "同步整轮尝试上限",
+    "description": (
+        "耐久同步单次运行允许的最大总请求尝试次数（含初次、重试和拆分）。"
+        "0 表示使用默认值 100；低于待派发最少请求数时预检会阻断并给出建议值。"
+    ),
+}
+
+SYNC_RUN_TIME_LIMIT_COPY = {
+    "label": "同步整轮运行时限（秒）",
+    "description": (
+        "耐久同步单次运行从首次派发开始的墙钟总时限，与「同步单请求超时」独立。"
+        "0 表示使用默认值 3600 秒；不会自动扩大用户设定上限。"
+    ),
+}
+
 SYNC_CONTEXT_BEFORE_COPY = {
     "label": "同步前文条目数",
     "description": (
@@ -2038,6 +2054,14 @@ TRANSLATION_PREFLIGHT_COPY = {
         "gemini_batch": "Gemini Batch",
     },
     "blocked_message": "预检发现阻塞项，已取消启动：\n\n{facts}",
+    "segmented_title": "运行预算不足，是否分段执行？",
+    "segmented_message": (
+        "当前配置不足以在单次运行内完成全部待派发请求（不会自动扩大上限）：\n\n{facts}\n\n"
+        "你可以选择「取消并调整预算」，或明确选择「按当前上限分段执行」。"
+        "分段执行耗尽上限后会保留已验收结果，后续可使用「复用结果新建任务」续译。"
+    ),
+    "segmented_confirm_yes": "分段执行",
+    "segmented_confirm_no": "取消并调整预算",
     "failed_message": "预检命令没有返回可用的机器结果，已取消启动。请查看诊断与运行日志。",
     "confirm_question": "确认开始任务？",
     "confirm_yes": "开始任务",
@@ -2197,6 +2221,20 @@ DURABLE_SYNC_RUN_COPY = {
     "query_retry_continue": "正在复用已保存的查询向量，并重发已确认的请求。",
     "query_retry_command": "同步翻译·确认重发结果未知的检索请求",
     "query_fresh_start_command": "同步翻译·使用新令牌重新建计划",
+    "segmented_retry_title": "确认按当前上限分段执行",
+    "segmented_retry_message": (
+        "待派发工作量超过当前单次运行上限（不会自动扩大上限）。\n"
+        "{summary}\n\n"
+        "是否明确按当前上限分段执行？耗尽后将保留已验收结果，并可用「复用结果新建任务」续译。"
+    ),
+    "segmented_retry_confirm": "确认分段执行",
+    "segmented_retry_heading": "正在按当前上限分段执行",
+    "segmented_retry_continue": "不会自动扩大预算上限；耗尽后将保留已完成结果。",
+    "budget_stop_reason_labels": {
+        "run_policy.max_attempts": "达到整轮尝试次数上限",
+        "run_budget_exhausted.time": "达到整轮运行时限",
+        "run_budget_exhausted.cost": "达到费用上限",
+    },
     "query_preparation_fact": "检索查询已保存 {saved} 条，复用 {reused} 条，本次新取 {new} 条",
     "plan_preparation_fact": "计划准备耗时：总计 {total:.2f}s（加载 {load:.2f}s · 查询 {query:.2f}s · 检索 {retrieve:.2f}s · 冻结 {freeze:.2f}s；索引加载：原文 {source_loads} 次 / 历史 {history_loads} 次）",
     "log_hint_fact": "原始输出已保留在诊断与运行日志中",
@@ -2215,6 +2253,10 @@ DURABLE_SYNC_RUN_COPY = {
         "SYNC_RAG_RETRY_CONFIRMATION_STALE": "历史库重试确认已失效。请重新点击「继续更新历史库」查看当前状态。",
         "SYNC_RAG_RETRY_REQUIRES_RUN": "历史库重试确认仅适用于原 Ren’Py 同步翻译运行。",
         "SYNC_RUN_ID_FILE_FAILED": "未能写入同步运行 ID 文件，任务尚未执行。请查看诊断日志后重试。",
+        "SYNC_RUN_BUDGET_EXHAUSTED": (
+            "当前运行预算不足以完成本次计划，已在调用模型前拦截（不会自动扩大上限）。"
+            "请按预检建议调整上限，或明确选择分段执行。"
+        ),
         "SYNC_RUN_FRESHNESS_MISMATCH": (
             "项目、源文件或配置已变化，不能继续复用该运行；请重新启动同步翻译。"
         ),

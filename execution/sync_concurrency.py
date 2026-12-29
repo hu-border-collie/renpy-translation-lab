@@ -252,15 +252,21 @@ class SharedConcurrencyGate:
 
 
 def strip_mv_concurrency_for_digest(config: Mapping[str, object]) -> dict[str, object]:
-    """Return a copy of config without ``rpgmaker_mv.max_in_flight`` for freshness digests.
+    """Return a copy of config without runtime-only frozen concurrency/budget fields.
 
-    Runtime concurrency is frozen in SQLite ``policy_json`` at start time, so
-    changing ``rpgmaker_mv.max_in_flight`` later must not invalidate resume
-    freshness for an already-frozen MV run.
+    Runtime concurrency and run-level attempt/time caps are frozen in SQLite
+    ``policy_json`` at start time, so changing them later must not invalidate
+    resume freshness or derive reuse for an already-frozen MV run.
     """
     copied = dict(config or {})
     mv_section = copied.get('rpgmaker_mv')
-    if isinstance(mv_section, Mapping) and 'max_in_flight' in mv_section:
-        cleaned_mv = {k: v for k, v in mv_section.items() if k != 'max_in_flight'}
+    mv_runtime_keys = ('max_in_flight', 'max_total_attempts_per_run', 'max_elapsed_seconds')
+    if isinstance(mv_section, Mapping) and any(key in mv_section for key in mv_runtime_keys):
+        cleaned_mv = {k: v for k, v in mv_section.items() if k not in mv_runtime_keys}
         copied['rpgmaker_mv'] = cleaned_mv
+    sync_section = copied.get('sync')
+    sync_runtime_keys = ('max_total_attempts_per_run', 'max_elapsed_seconds')
+    if isinstance(sync_section, Mapping) and any(key in sync_section for key in sync_runtime_keys):
+        cleaned_sync = {k: v for k, v in sync_section.items() if k not in sync_runtime_keys}
+        copied['sync'] = cleaned_sync
     return copied

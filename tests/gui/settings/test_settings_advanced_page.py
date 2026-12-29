@@ -39,6 +39,8 @@ class AdvancedSettingsPageContractTests(unittest.TestCase):
         self.assertEqual(self.page.nav_label, "高级")
         self.assertEqual(self.page.config_keys, ADVANCED_CONFIG_KEYS)
         self.assertIn("sync_chunk_size", self.page.config_keys)
+        self.assertIn("sync_max_total_attempts_per_run", self.page.config_keys)
+        self.assertIn("sync_max_elapsed_seconds", self.page.config_keys)
         self.assertIn("catalog_gemini_models", self.page.config_keys)
         self.assertIn("model_rotation_models", self.page.config_keys)
         self.assertNotIn("tl_subdir", self.page.config_keys)
