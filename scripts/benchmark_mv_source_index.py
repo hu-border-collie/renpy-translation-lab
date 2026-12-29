@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack, redirect_stdout
 import hashlib
+import importlib
 import io
 import json
 import math
@@ -33,9 +34,8 @@ from execution import mv_preprocessing as mv  # noqa: E402
 from execution.mv_sync import build_snapshot  # noqa: E402
 import translator_runtime as runtime  # noqa: E402
 
-_np: Any
 try:
-    import numpy as _np
+    _np: Any = importlib.import_module('numpy')
 except ImportError:  # pragma: no cover
     _np = None
 
