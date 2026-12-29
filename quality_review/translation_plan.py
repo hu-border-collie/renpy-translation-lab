@@ -653,6 +653,11 @@ def _context_stop_reason(current, neighbor, block_counts):
     current_block = _item_block_name(current)
     neighbor_block = _item_block_name(neighbor)
     if current_block and neighbor_block and current_block != neighbor_block:
+        if (
+            (current or {}).get('mv_context') is not None
+            or (neighbor or {}).get('mv_context') is not None
+        ):
+            return CONTEXT_BOUNDARY_SHARED_BLOCK
         if block_counts.get(current_block, 0) >= 2 or block_counts.get(neighbor_block, 0) >= 2:
             return CONTEXT_BOUNDARY_SHARED_BLOCK
     return ''
@@ -720,11 +725,33 @@ def context_item_from_unit(unit):
         'file_rel_path': str(getattr(unit, 'file_rel_path', '') or ''),
         'line': int(getattr(unit, 'line', 0) or 0),
     }
+    if isinstance(metadata.get('mv_context'), Mapping):
+        item['mv_context'] = dict(metadata['mv_context'])
+    if isinstance(metadata.get('mv_context_evidence'), Mapping):
+        item['mv_context_evidence'] = dict(metadata['mv_context_evidence'])
     for key in EXPLICIT_SCENE_KEYS:
         value = metadata.get(key)
         if isinstance(value, str) and value.strip():
             item[key] = value.strip()
     return item
+
+
+def _unit_sort_key(unit):
+    metadata = getattr(unit, 'metadata', None)
+    mv_ctx = metadata.get('mv_context') if isinstance(metadata, Mapping) else None
+    json_path = mv_ctx.get('json_path') if isinstance(mv_ctx, Mapping) else None
+    if isinstance(json_path, (list, tuple)) and json_path:
+        canonical = tuple(
+            (0, part) if type(part) is int else (1, str(part))
+            for part in json_path
+        )
+        return (0, canonical, str(getattr(unit, 'id', '') or ''))
+    return (
+        1,
+        int(getattr(unit, 'line', 0) or 0),
+        int(getattr(unit, 'start', 0) or 0),
+        str(getattr(unit, 'id', '') or ''),
+    )
 
 
 def units_by_file_from_occurrences(occurrences):
@@ -745,13 +772,7 @@ def attach_context_items_from_units(file_jobs, units_by_file):
     for job in file_jobs or ():
         rel_path = str((job or {}).get('file_rel_path') or '')
         units = list((units_by_file or {}).get(rel_path) or ())
-        units.sort(
-            key=lambda unit: (
-                int(getattr(unit, 'line', 0) or 0),
-                int(getattr(unit, 'start', 0) or 0),
-                str(getattr(unit, 'id', '') or ''),
-            )
-        )
+        units.sort(key=_unit_sort_key)
         if units:
             job['context_items'] = [context_item_from_unit(unit) for unit in units]
         else:

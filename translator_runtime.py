@@ -5881,6 +5881,11 @@ def build_sync_translation_plan(
             'diagnostics': {
                 'source_index': dict(source_index_stats or {}),
                 **(
+                    {'rag': dict(rag_stats or {})}
+                    if (rag_stats or {}).get('mv_context_diagnostics')
+                    else {}
+                ),
+                **(
                     {
                         'embedding_provider': advanced_context.embedding_provider_diagnostics(
                             current_sync_embedding_settings()
@@ -6431,8 +6436,13 @@ def prepare_sync_translation_execution_context(
         load_progress(),
         [document.file_path for document in adapter_snapshot.project.source_documents],
     )
-    units_by_file = translation_plan.units_by_file_from_occurrences(
-        adapter_snapshot.occurrences
+    enriched_fn = getattr(adapter_snapshot, 'enriched_units_by_file', None)
+    units_by_file = (
+        enriched_fn()
+        if callable(enriched_fn)
+        else translation_plan.units_by_file_from_occurrences(
+            adapter_snapshot.occurrences
+        )
     )
     pending_jobs = []
     for document in adapter_snapshot.project.source_documents:

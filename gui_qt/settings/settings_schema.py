@@ -201,6 +201,8 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
                  'int', 1, '项目与资源', minimum=1, maximum=32, inherit_on_null=False),
     SettingField('mv_occurrence_scope_file', ('rpgmaker_mv', 'occurrence_scope_file'), MV_PROJECT_COPY['occurrence_scope_label'],
                  MV_PROJECT_COPY['occurrence_scope_description'], 'str', '', '项目与资源', allow_empty=True),
+    SettingField('mv_context_metadata_file', ('rpgmaker_mv', 'context_metadata_file'), MV_PROJECT_COPY['context_metadata_label'],
+                 MV_PROJECT_COPY['context_metadata_description'], 'str', '', '项目与资源', allow_empty=True),
     SettingField(
         'mv_display_fields',
         ('rpgmaker_mv', 'display_fields'),
@@ -1650,6 +1652,7 @@ def _existing_raw_accepted_by_runtime(
         "mv_source_root",
         "mv_support_window_file",
         "mv_occurrence_scope_file",
+        "mv_context_metadata_file",
         "mv_reviewed_history_file",
         "sugarcube_source_html",
         "sugarcube_output_html",

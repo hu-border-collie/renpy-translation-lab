@@ -20,6 +20,33 @@ def format_glossary_hits_block(hits, empty_label="(none)"):
     return "\n".join(lines) if lines else empty_label
 
 
+def _mv_hit_provenance_lines(hit):
+    if not isinstance(hit, dict):
+        return []
+    if hit.get("engine") != "rpgmaker_mv" and not hit.get("mv_scope") and not hit.get("content_role"):
+        return []
+    scope = str(hit.get("mv_scope") or "timeline_unknown")
+    role = str(hit.get("content_role") or "unknown")
+    act = str(hit.get("act") or "unknown")
+    segment = str(hit.get("segment") or "unknown")
+    route = str(hit.get("route") or "unknown")
+    speaker_name = str(hit.get("speaker_name") or "unknown")
+    speaker_id = str(hit.get("speaker_id") or "unknown")
+    if speaker_name != "unknown" and speaker_id != "unknown":
+        speaker_label = f"{speaker_name} (id={speaker_id})"
+    else:
+        speaker_label = speaker_name if speaker_name != "unknown" else speaker_id
+    evidence = str(hit.get("evidence_source") or "unknown")
+    lines = [
+        f"  Provenance: scope={scope} | role={role} | act={act} | segment={segment} | route={route} | speaker={speaker_label} | evidence={evidence}"
+    ]
+    if hit.get("cross_act_warning") or scope in {"later_act", "cross_act", "other_route"}:
+        lines.append(
+            "  Boundary: cross-scene reference only; do not leak later-act, cross-act, or other-route identity, relationship, or outcome into current target."
+        )
+    return lines
+
+
 def format_history_hits_block(
     hits,
     empty_label="(none)",
@@ -45,6 +72,7 @@ def format_history_hits_block(
             lines.append(f"{prefix} Source: {source_text} -> Translation: {translated_text}")
         else:
             lines.append(f"{prefix} Translation: {translated_text}")
+        lines.extend(_mv_hit_provenance_lines(hit))
     return "\n".join(lines) if lines else empty_label
 
 
@@ -61,6 +89,7 @@ def format_source_hits_block(hits, empty_label="(none)"):
         location = json_source_location(hit) or f"{file_rel_path}:{line_start}-{line_end}"
         prefix = f"- [{location} score={score:.3f}]"
         lines.append(f"{prefix} Source excerpt: {source_text}")
+        lines.extend(_mv_hit_provenance_lines(hit))
     return "\n".join(lines) if lines else empty_label
 
 

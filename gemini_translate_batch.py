@@ -3481,8 +3481,13 @@ def collect_pending_file_jobs(
     )
     units_by_file = {}
     if include_occurrences:
-        units_by_file = translation_plan.units_by_file_from_occurrences(
-            adapter_snapshot.occurrences
+        enriched_fn = getattr(adapter_snapshot, 'enriched_units_by_file', None)
+        units_by_file = (
+            enriched_fn()
+            if callable(enriched_fn)
+            else translation_plan.units_by_file_from_occurrences(
+                adapter_snapshot.occurrences
+            )
         )
 
     for document in adapter_snapshot.project.source_documents:
@@ -14138,9 +14143,19 @@ def _build_durable_sync_check_manifest(store):
             suggested_action='inspect_durable_sync_run',
         )
     chunks = []
+    plan_chunk_diag = {}
+    for req in (plan.get('requests') or ()):
+        if isinstance(req, dict) and req.get('chunk_id'):
+            plan_chunk_diag[str(req['chunk_id'])] = req.get('retrieval_diagnostics') or req.get('context_diagnostics') or {}
     for raw_chunk in targets.get('chunks') or []:
         chunk = dict(raw_chunk)
         chunk['mode'] = MANIFEST_MODE_TRANSLATION
+        diag = plan_chunk_diag.get(str(chunk.get('chunk_id') or chunk.get('key') or ''))
+        if isinstance(diag, dict):
+            if isinstance(diag.get('source_index'), dict) and not chunk.get('source_index_stats'):
+                chunk['source_index_stats'] = dict(diag['source_index'])
+            if isinstance(diag.get('rag'), dict) and not chunk.get('rag_stats'):
+                chunk['rag_stats'] = dict(diag['rag'])
         chunks.append(chunk)
     profile = dict(plan.get('model_profile_snapshot') or {})
     manifest_path = store.run_dir / 'check_manifest.json'
@@ -14628,6 +14643,43 @@ def check_translation_results(manifest):
         policy=BATCH_QUALITY_POLICY,
         glossary_map=quality_glossary_map,
     )
+    if _is_mv_sync_manifest(manifest):
+        from engine_adapters.mv_context_evidence import audit_mv_epistemic_leakage
+
+        mv_snapshot = manifest.get('_mv_snapshot')
+        mv_leak_findings = audit_mv_epistemic_leakage(
+            quality_subjects,
+            snapshot=mv_snapshot,
+            manifest=manifest,
+            policy=BATCH_QUALITY_POLICY,
+        )
+        if mv_leak_findings:
+            quality_findings.extend(mv_leak_findings)
+        mv_ctx_summary = {
+            'menu_hits_filtered_count': 0,
+            'dedup_dropped_count': 0,
+            'cross_act_hit_count': 0,
+            'later_act_hit_count': 0,
+            'other_route_hit_count': 0,
+            'epistemic_leak_findings': len(mv_leak_findings),
+        }
+        for chunk in manifest.get('chunks') or []:
+            if not isinstance(chunk, dict):
+                continue
+            for stats_key in ('source_index_stats', 'rag_stats'):
+                raw_stats = chunk.get(stats_key) or {}
+                mv_diag = raw_stats.get('mv_context_diagnostics') if isinstance(raw_stats, dict) else None
+                if not isinstance(mv_diag, dict):
+                    continue
+                for counter_key in (
+                    'menu_hits_filtered_count',
+                    'dedup_dropped_count',
+                    'cross_act_hit_count',
+                    'later_act_hit_count',
+                    'other_route_hit_count',
+                ):
+                    mv_ctx_summary[counter_key] += int(mv_diag.get(counter_key) or 0)
+        summary['mv_context_summary'] = mv_ctx_summary
     quality_coverage_complete = not int(
         quality_collection_stats.get('quality_unmatched_items') or 0
     )

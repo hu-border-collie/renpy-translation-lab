@@ -19,7 +19,7 @@ from quality_review import translation_plan
 def file_jobs(snapshot, *, include_complete_files=False, include_task_payloads=True):
     """Project the reviewed occurrences into Batch's shared job shape."""
     pending = snapshot.pending_tasks_by_file
-    units_by_file = translation_plan.units_by_file_from_occurrences(snapshot.selected_occurrences)
+    units_by_file = snapshot.enriched_units_by_file()
     jobs = []
     for document in snapshot.project.target_documents:
         relative = document.file_rel_path

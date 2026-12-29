@@ -32,6 +32,7 @@
     "source_root": "C:/Games/Original/www",
     "support_window_file": "C:/TranslationProject/approved-window.json",
     "occurrence_scope_file": "",
+    "context_metadata_file": "",
     "reuse_duplicate_events": false,
     "display_fields": [],
     "reviewed_history_file": ""
@@ -80,6 +81,26 @@ Sync 风格文件可位于目标内容目录，或可识别为同一目标的游
 耐久计划；改动清单会使派发、检查和写回失效，GUI 旧检查结果也会失效。
 该清单仅缩小请求，全部源／目标和核心／插件仍参加覆盖审计及漂移校验；样本外的
 未知控制码或结构阻断仍会阻止执行，不能用清单隐藏问题。
+
+### 章节、路线与说话者证据文件（可选）
+
+为区分本地上下文、跨场景／跨幕检索证据与角色归属，可在 CLI 配置或 GUI「设置 → 项目」的
+「MV 章节／说话者证据文件（可选）」填写 `rpgmaker_mv.context_metadata_file`。未配置或未覆盖的字段一律标记为
+`unknown`；工具**严禁**仅凭地图编号（`Map001.json`）、事件编号、头像索引（`message_settings`）或弹窗气泡 ID（`\pop[N]`）推断时间线或说话者身份。
+
+格式为 `schema_version: 1` 的 JSON（私有游戏映射须保留在仓库外）：
+
+- `engine`: `"rpgmaker_mv"`；
+- `source_files`: 相对路径到 64 位 SHA-256 摘要的映射（绑定当前原始材料，变更即失效）；
+- `act_order`（可选）: 章节先后顺序数组（不含 `unknown`），用于标注跨幕命中为 `later_act` / `earlier_act`；未提供时跨幕仅标 `cross_act`；
+- `entries`: 按 `occurrence_id` / `json_path` / `event_id`（可选 `page_index`、`command_index_range`）/ `common_event_id` 精确匹配，提供 `act`、`segment`、`route`、`content_role`、`speaker`（含 `speaker_id`、`name`、`role`）及必填 `evidence.source`（拒绝 `map_number_only`、`face_id_only`、`popup_id_only`、`bubble_id_only`、`heuristic_guess` 等仅凭启发式的来源）；
+- `epistemic_guards`（可选）: 针对 `identity` / `relationship` / `outcome` 的提前剧透守卫词表，在 `check` 阶段按 `quality.mv.epistemic_leak` 输出 findings（默认 `warning`，可在项目质量策略 `rules.mv_epistemic_leak` 中提升为 `blocker`）。
+
+检索与提示词约束：
+
+- **本地排序与边界**：MV 本地 `CONTEXT BEFORE / BETWEEN / AFTER` 按 `json_path` 真实事件顺序排列，并在事件页、`act`、`route`、`segment` 边界停止，每条邻近行标注 `[LOCAL neighbor | role=... | speaker=... | act=... | segment=... | route=... | evidence=...]`。
+- **菜单噪声隔离与可见文本去重**：逐条区分 `narrative` / `choice` / `menu` / `title` / `display`。纯菜单和标题分块跳过向量查询，仍正常翻译。混合分块保留剧情和剧情选项，检索时过滤 `menu`/`title` 噪声命中。原文索引排除与待译项可见文本相同的参考，保留可复用的双语历史。去重时只剥离展示控制码（`\C[n]`、`\I[n]`、`\pop[n]`、`\{`/`\}`、等待/速度码、`\ `），保留语义占位符（`\V[n]`、`\N[n]`、`\P[n]`、`\G`、`%N`、`\\`）及原始控制码文本。
+- **保留跨幕检索与防剧透**：跨幕、后幕与跨路线命中保留在 `RELATED PROJECT CONTEXT` / `RETRIEVED MEMORY` 中并附带 `Provenance:` 与 `Boundary:` 提示；`check` 仅根据字符预算裁剪后保留的检索证据汇总 `mv_context_summary` 并执行 `quality.mv.epistemic_leak` 审计。
 
 ### 重复点击事件复用（可选）
 

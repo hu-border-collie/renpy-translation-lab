@@ -563,13 +563,39 @@ def partition_prompt_rows(rows, expected_ids, *, output_id_key):
     return [targets[item_id] for item_id in expected_ids], context
 
 
+def _format_mv_context_attribution(mv_context):
+    if not isinstance(mv_context, dict):
+        return ''
+    ev = mv_context.get('narrative_evidence') if isinstance(mv_context.get('narrative_evidence'), dict) else {}
+    role = str(mv_context.get('content_role') or 'unknown')
+    act = str(ev.get('act') or 'unknown')
+    segment = str(ev.get('segment') or 'unknown')
+    route = str(ev.get('route') or 'unknown')
+    sp_name = str(ev.get('speaker_name') or 'unknown')
+    sp_id = str(ev.get('speaker_id') or 'unknown')
+    if sp_name != 'unknown' and sp_id != 'unknown':
+        speaker_label = f'{sp_name} (id={sp_id})'
+    else:
+        speaker_label = sp_name if sp_name != 'unknown' else sp_id
+    evidence = str(ev.get('evidence_source') or 'unknown')
+    return (
+        f'[LOCAL neighbor | role={role} | speaker={speaker_label} | '
+        f'act={act} | segment={segment} | route={route} | evidence={evidence}]'
+    )
+
+
 def _format_context_line(line):
     speaker_id = ''
     speaker_name = ''
+    mv_context = None
     if isinstance(line, TranslationUnit):
         text = line.source_text
         speaker_id = line.speaker_id
         speaker_name = line.speaker_name
+        if isinstance(line.metadata.get('mv_context_evidence'), dict):
+            mv_context = line.metadata['mv_context_evidence']
+        elif isinstance(line.metadata.get('mv_context'), dict):
+            mv_context = line.metadata['mv_context']
     elif isinstance(line, dict):
         text = line.get('text') or line.get('source') or ''
         speaker_id = line.get('speaker_id') or line.get('speaker') or ''
@@ -579,6 +605,10 @@ def _format_context_line(line):
             or line.get('character_name')
             or ''
         )
+        if isinstance(line.get('mv_context_evidence'), dict):
+            mv_context = line['mv_context_evidence']
+        elif isinstance(line.get('mv_context'), dict):
+            mv_context = line['mv_context']
     else:
         text = str(line)
     current_translation = ''
@@ -588,6 +618,10 @@ def _format_context_line(line):
         current_translation = str(line.get('current_translation') or '')
     label = _speaker_label(speaker_id, speaker_name)
     rendered = f'{label}: {text}' if label and text else text
+    if mv_context is not None and rendered:
+        attr = _format_mv_context_attribution(mv_context)
+        if attr:
+            rendered = f'{attr} {rendered}'
     if rendered and current_translation and current_translation not in {text, rendered}:
         rendered = f'{rendered} [translated: {current_translation}]'
     return rendered
@@ -694,6 +728,8 @@ def translation_target_payload_item(unit):
     item = {'id': unit.id, 'text': unit.text}
     if 'mv_context' in unit.metadata:
         item['mv_context'] = unit.metadata['mv_context']
+    if 'mv_context_evidence' in unit.metadata:
+        item['mv_context_evidence'] = unit.metadata['mv_context_evidence']
     if unit.speaker_id:
         item['speaker_id'] = unit.speaker_id
     if unit.speaker_name:
@@ -940,7 +976,14 @@ def build_canonical_translation_system_instruction(preserve_terms, macro_setting
             'linked choice labels are updated by the tool. '
             'Display fields are UI labels or map display names, not dialogue. '
             'Numbered display parameters such as %1 must keep their exact spelling and multiplicity, '
-            'but may move with language order.')
+            'but may move with language order.\n'
+            'Context boundaries and epistemic rules:\n'
+            '- Strictly distinguish TARGET (lines to translate), CONTEXT BEFORE / BETWEEN / AFTER (same-event local neighbors with neighbor attribution), '
+            'and RELATED PROJECT CONTEXT / RETRIEVED MEMORY (cross-scene or cross-act retrieval references).\n'
+            '- Cross-act, later-act, or other-route references are kept only for terminology and phrasing consistency. '
+            'Strictly respect the current character knowledge and source information boundaries: NEVER leak future plot outcomes, hidden identities, or unrevealed relationships early.\n'
+            '- Fields marked unknown (act, segment, route, speaker) are unverified. NEVER infer timeline or speaker identity from map filenames, event IDs, face indices, or \\pop[N] codes.\n'
+            '- Same-name characters with different speaker_id values or acts may be distinct individuals or personas; do not conflate them unless local context explicitly proves they are the same.')
     return instruction
 
 

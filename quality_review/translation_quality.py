@@ -87,6 +87,7 @@ REASON_KNOWN_GARBLED_PHRASE = 'quality.garbled.known_bad_phrase'
 # cannot be mapped back to a manifest item for mechanical inspection.
 REASON_UNMATCHED_QUALITY_SUBJECT = 'quality.collection.unmatched_subject'
 REASON_SUGARCUBE_BODY_MISMATCH = 'quality.sugarcube.body_mismatch'
+REASON_MV_EPISTEMIC_LEAK = 'quality.mv.epistemic_leak'
 
 # Final-review findings keep their LLM semantic fields, but are adapted into the
 # common quality-finding data model with stable ``quality.llm.*`` reason codes.
@@ -145,6 +146,7 @@ RULE_KEYS: dict[str, str] = {
     'choice_label_paragraph': REASON_CHOICE_LABEL_PARAGRAPH,
     'interjection_untranslated': REASON_INTERJECTION_UNTRANSLATED,
     'known_garbled_phrase': REASON_KNOWN_GARBLED_PHRASE,
+    'mv_epistemic_leak': REASON_MV_EPISTEMIC_LEAK,
 }
 REASON_TO_RULE_KEY = {reason: key for key, reason in RULE_KEYS.items()}
 
@@ -383,9 +385,14 @@ def policy_digest(policy: Mapping[str, Any] | None) -> str:
         else dict(policy or normalize_policy(None))
     )
     rules = source.get('rules')
-    if isinstance(rules, Mapping) and rules.get('choice_label_paragraph') == DISPOSITION_WARNING:
-        # The implicit warning adds no change to a legacy policy's digest.
-        rules = {key: value for key, value in rules.items() if key != 'choice_label_paragraph'}
+    if isinstance(rules, Mapping):
+        # Implicit default warnings add no change to legacy policy digests.
+        implicit_defaults = {
+            key for key in ('choice_label_paragraph', 'mv_epistemic_leak')
+            if rules.get(key) == DISPOSITION_WARNING
+        }
+        if implicit_defaults:
+            rules = {key: value for key, value in rules.items() if key not in implicit_defaults}
     payload = {
         'schema_version': source.get('schema_version'),
         'enabled': source.get('enabled'),
@@ -999,6 +1006,9 @@ SUGGESTIONS: dict[str, str] = {
     REASON_CHOICE_LABEL_PARAGRAPH: 'Check whether destination prose was used as the choice label.',
     REASON_INTERJECTION_UNTRANSLATED: 'Translate the short interjection or onomatopoeia.',
     REASON_KNOWN_GARBLED_PHRASE: 'Repair or retranslate the known garbled phrase.',
+    REASON_MV_EPISTEMIC_LEAK: (
+        'Remove early-revealed identity, relationship, or outcome terms absent from the target and local context.'
+    ),
 }
 
 
@@ -1111,6 +1121,23 @@ def make_sugarcube_body_mismatch_finding(
         {}, REASON_SUGARCUBE_BODY_MISMATCH, subject,
         evidence=json.dumps(dict(evidence), ensure_ascii=False, sort_keys=True),
         suggestion='Compare both source occurrences before revising either translation.',
+    )
+
+
+def make_mv_epistemic_leak_finding(
+    subject: Mapping[str, Any],
+    *,
+    details: Mapping[str, Any],
+    policy: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a policy-governed finding for early MV identity/relationship/outcome leakage."""
+    effective = normalize_policy(policy)
+    return _make_finding(
+        effective,
+        REASON_MV_EPISTEMIC_LEAK,
+        subject,
+        evidence=json.dumps(dict(details), ensure_ascii=False, sort_keys=True),
+        suggestion=SUGGESTIONS[REASON_MV_EPISTEMIC_LEAK],
     )
 
 
@@ -1474,6 +1501,7 @@ def validate_finding(
         *ALL_REASON_CODES,
         REASON_UNMATCHED_QUALITY_SUBJECT,
         REASON_SUGARCUBE_BODY_MISMATCH,
+        REASON_MV_EPISTEMIC_LEAK,
         *FINAL_REVIEW_REASON_TO_FINDING_TYPE,
     }:
         errors.append(f'unknown reason_code: {reason_code}')

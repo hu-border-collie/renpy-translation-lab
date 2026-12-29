@@ -131,6 +131,29 @@ class QualityFindingsReportTests(unittest.TestCase):
         self.assertIn('同序佐证 ID later ↔ earlier', details)
         self.assertNotIn('互斥分支', details)
 
+    def test_mv_epistemic_leak_uses_localized_reason_and_details(self):
+        from quality_review import translation_quality
+
+        item = translation_quality.make_mv_epistemic_leak_finding(
+            {'item_id': 'mv-1', 'file': 'data/Map001.json', 'line': 0,
+             'source': 'Stranger?', 'translation': '赛德里克王子？'},
+            details={
+                'leak_kind': 'identity',
+                'guard_id': 'stranger_identity',
+                'matched_terms': ['赛德里克王子'],
+                'target_act': 'act1',
+                'target_route': 'main',
+                'source_act': 'act3',
+                'source_route': 'main',
+            },
+        )
+        self.assertEqual(translation_quality.validate_finding(item, require_known_reason_code=True), [])
+        details = '\n'.join(build_quality_findings_report({}, report_text=json.dumps(item)).detail_lines)
+        self.assertIn('RPG Maker MV 疑似提前剧透或跨幕信息泄露', details)
+        self.assertIn('身份提前泄露', details)
+        self.assertIn('命中词：赛德里克王子', details)
+        self.assertIn('守卫 ID stranger_identity', details)
+
     def test_quality_issues_report_ready_uses_manifest_gate(self):
         self.assertTrue(
             quality_issues_report_ready(

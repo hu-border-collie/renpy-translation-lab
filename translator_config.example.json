@@ -5,6 +5,7 @@
     "support_window_file": "",
     "reuse_duplicate_events": false,
     "occurrence_scope_file": "",
+    "context_metadata_file": "",
     "display_fields": [],
     "reviewed_history_file": "",
     "max_in_flight": 1
@@ -247,7 +248,8 @@
         "speaker_label_untranslated": "warning",
         "choice_label_paragraph": "warning",
         "interjection_untranslated": "warning",
-        "known_garbled_phrase": "warning"
+        "known_garbled_phrase": "warning",
+        "mv_epistemic_leak": "warning"
       },
       "allowed_latin_tokens": [],
       "language_allowed_latin_tokens": [],

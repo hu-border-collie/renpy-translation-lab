@@ -310,6 +310,7 @@ class MvProjectConfig:
     window_file: Path
     window: MvSupportWindow
     occurrence_scope_file: Path | None = None
+    context_metadata_file: Path | None = None
     display_fields: tuple[str, ...] = ()
     reviewed_history_file: Path | None = None
     reuse_duplicate_events: bool = False
@@ -342,6 +343,14 @@ def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -
     if not isinstance(scope_value, str):
         raise ValueError('rpgmaker_mv.occurrence_scope_file must be a path string or empty.')
     scope_file = _path(scope_value, base, 'rpgmaker_mv.occurrence_scope_file') if scope_value.strip() else None
+    context_meta_value = section.get('context_metadata_file', '')
+    if not isinstance(context_meta_value, str):
+        raise ValueError('rpgmaker_mv.context_metadata_file must be a path string or empty.')
+    context_meta_file = (
+        _path(context_meta_value, base, 'rpgmaker_mv.context_metadata_file')
+        if context_meta_value.strip()
+        else None
+    )
     fields_value = section.get('display_fields', [])
     if not isinstance(fields_value, list):
         raise ValueError('rpgmaker_mv.display_fields must be a list.')
@@ -360,7 +369,7 @@ def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -
             or type(payload.get("message_styles", False)) is not bool):
         raise ValueError("Invalid MV support window schema; expected version 1, material_sha256 and boolean message_styles.")
     return MvProjectConfig(source, target, window_file, MvSupportWindow(
-        payload["material_sha256"], message_styles=payload.get("message_styles", False)), scope_file, display_fields, history_file, reuse, max_in_flight)
+        payload["material_sha256"], message_styles=payload.get("message_styles", False)), scope_file, context_meta_file, display_fields, history_file, reuse, max_in_flight)
 
 
 _MV_SUPPORTED_OPERATIONS = frozenset({
@@ -492,6 +501,8 @@ def mv_material_revision(config: Mapping[str, Any], config_file: str | Path) -> 
                  settings.target_root / 'translation_context' / 'coverage_review.json'}
         if settings.occurrence_scope_file is not None:
             paths.add(settings.occurrence_scope_file)
+        if settings.context_metadata_file is not None:
+            paths.add(settings.context_metadata_file)
         if settings.reviewed_history_file is not None:
             paths.add(settings.reviewed_history_file)
         for root in (settings.source_root, settings.target_root):

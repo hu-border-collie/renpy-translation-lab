@@ -87,6 +87,14 @@ def _compatibility_payload(diagnostics: Mapping[str, Any] | None) -> dict[str, A
     return dict(raw)
 
 
+_MV_PASSTHROUGH_KEYS = (
+    'engine', 'json_path', 'occurrence_id', 'source_id',
+    'content_role', 'visible_text', 'visible_dedup_key', 'block_name',
+    'act', 'segment', 'route', 'speaker_id', 'speaker_name', 'speaker_role',
+    'evidence_source', 'mv_scope', 'cross_act_warning', 'mv_text_role',
+)
+
+
 def shape_history_hits(matches: Sequence[Mapping[str, Any]] | None, char_limit: int) -> list[dict[str, Any]]:
     hits = []
     for match in matches or []:
@@ -100,7 +108,7 @@ def shape_history_hits(matches: Sequence[Mapping[str, Any]] | None, char_limit: 
                 'translated_text': truncate_text(match.get('translated_text', ''), char_limit),
                 'quality_state': match.get('quality_state', ''),
                 'score': float(match.get('score', 0.0)),
-                **({key: match[key] for key in ('engine', 'json_path', 'occurrence_id', 'source_id') if key in match}
+                **({key: match[key] for key in _MV_PASSTHROUGH_KEYS if key in match}
                    if match.get('engine') == 'rpgmaker_mv' else {}),
             }
         )
@@ -156,7 +164,7 @@ def shape_source_hits(
                 'source_text': truncated_source_text,
                 'source_text_truncated': was_truncated,
                 'score': float(match.get('score', 0.0)),
-                **({key: match[key] for key in ('engine', 'json_path', 'occurrence_id', 'source_id') if key in match}
+                **({key: match[key] for key in _MV_PASSTHROUGH_KEYS if key in match}
                    if match.get('engine') == 'rpgmaker_mv' else {}),
             }
         )

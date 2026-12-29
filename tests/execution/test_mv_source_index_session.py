@@ -178,8 +178,13 @@ class MvSourceIndexSessionTests(unittest.TestCase):
                 load_calls[kind] += 1
             return real_loader(snapshot, directory, settings, kind, **kwargs)
 
-        with mock.patch.object(mv, '_load_and_validate_store', side_effect=count_loader), redirect_stdout(output):
+        with (
+            mock.patch.object(mv, '_load_and_validate_store', side_effect=count_loader),
+            mock.patch.object(mv, '_enriched_occurrence_map', wraps=mv._enriched_occurrence_map) as project,
+            redirect_stdout(output),
+        ):
             context = runtime.prepare_sync_translation_execution_context(require_provider=False)
+        self.assertEqual(project.call_count, 1)
 
         chunk_count = len(context.plan_build.requests)
         self.assertGreater(chunk_count, 2)

@@ -29,6 +29,7 @@ Sync 仍可加载同一游戏外壳／标准项目根下的风格文件，无关
 从 MV 切回 Ren'Py 时，也识别标准 `original/game` 与 `work/game` 布局，恢复 Ren'Py 引擎并定位 `work/`；目标尚未准备时可依据原始目录中的 Ren'Py 标记识别。
 
 「MV 附加显示字段」默认留空，可逐行启用 `system_terms`、`map_display_name`；
+「MV 章节／说话者证据文件（可选）」可绑定已核实的 `act`／`segment`／`route`／`speaker` 证据与剧透守卫 JSON（未覆盖字段保持 `unknown`，私有映射保留在仓库外），质量报告会以「RPG Maker MV 疑似提前剧透或跨幕信息泄露」展示 `quality.mv.epistemic_leak` findings。
 使用同一核心白名单与精确位置文件，选择变化后旧审阅、预检及任务不可沿用。
 仅翻译现存非空字符串，不开放数据库、MapInfos 回退、插件、字体或图片操作。
 
