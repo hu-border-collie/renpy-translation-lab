@@ -1,6 +1,7 @@
 # Keyword Candidates
 
 - Candidate count: 3
+- Quarantined candidates pending review: 0
 - Parsed chunks: 2/2
 - Missing chunk rows: 0
 - Ambiguous provenance candidates: 0

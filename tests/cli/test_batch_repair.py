@@ -1040,7 +1040,7 @@ class BatchRepairRegressionTests(unittest.TestCase):
                                     {
                                         'id': 'script.rpy:3:keyword:1',
                                         'line_number': 3,
-                                        'text': 'Other Term',
+                                        'text': 'Void Gate again',
                                     },
                                 ],
                             },
@@ -1909,8 +1909,12 @@ class BatchRepairRegressionTests(unittest.TestCase):
             ['Void Gate', 'Moon Key'],
         )
         self.assertEqual(
-            merged.reason_counts()['result_unknown_source_id'],
-            1,
+            [item['source'] for item in merged.metadata['quarantined_candidates']],
+            ['Injected invalid candidate'],
+        )
+        self.assertIn(
+            'unknown_source_item_id',
+            merged.diagnostic_counts(),
         )
         self.assertEqual(merged.retry_ids, ['a', 'b'])
 
@@ -1959,14 +1963,15 @@ class BatchRepairRegressionTests(unittest.TestCase):
             translation_core.MODE_KEYWORD_EXTRACTION,
         )
 
-        self.assertFalse(merged.complete)
+        self.assertTrue(merged.complete)
         self.assertEqual([item['source'] for item in merged.items], ['Void Gate'])
-        self.assertEqual(merged.metadata['chunk_summary'], 'first summary')
-        self.assertEqual(merged.retry_ids, ['a'])
         self.assertEqual(
-            merged.reason_counts()['result_unknown_source_id'],
-            1,
+            [item['source'] for item in merged.metadata['quarantined_candidates']],
+            ['Broken'],
         )
+        self.assertEqual(merged.metadata['chunk_summary'], 'first summary')
+        self.assertEqual(merged.retry_ids, [])
+        self.assertIn('unknown_source_item_id', merged.diagnostic_counts())
 
     def test_translation_retry_cannot_replace_non_retry_first_pass_ids(self):
         items = [
@@ -2257,8 +2262,11 @@ class BatchRepairRegressionTests(unittest.TestCase):
             [item['source'] for item in merged.items],
             ['Void Gate', 'Moon Key'],
         )
-        self.assertNotIn('result_unknown_source_id', merged.reason_counts())
-        self.assertEqual(merged.reason_counts()['result_missing_field'], 1)
+        self.assertEqual(
+            [item['source'] for item in merged.metadata['quarantined_candidates']],
+            ['Broken first', 'Broken retry'],
+        )
+        self.assertEqual(merged.diagnostic_counts()['unknown_source_item_id'], 1)
         self.assertEqual(merged.retry_ids, ['a', 'b'])
 
     def test_sync_keyword_summary_uses_chunk_completeness(self):

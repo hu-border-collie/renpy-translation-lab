@@ -3,6 +3,7 @@ import unittest
 from gui_qt.reports.keyword_report import (
     summarize_keyword_export_output,
     summarize_keyword_result_from_manifest,
+    summarize_sync_keyword_manifest,
     summarize_sync_keyword_output,
 )
 
@@ -118,6 +119,71 @@ class GuiKeywordReportTests(unittest.TestCase):
         self.assertTrue(any("候选 Markdown" in fact for fact in summary.facts))
         self.assertTrue(any("候选 Markdown：\n  C:\\package" in fact for fact in summary.facts))
         self.assertTrue(any("概要 JSONL" in fact for fact in summary.facts))
+
+    def test_reports_show_processed_quarantined_and_retry_stats(self):
+        output = (
+            "Sync keyword run: C:\\package\\sync_keywords\n"
+            "Processed chunks: 2/2\n"
+            "Keyword candidates: 3 deduped from 4 raw\n"
+            "Quarantined candidates: 2 pending review from 2 raw\n"
+            "Chunk summaries: 2\n"
+            "JSONL: C:\\package\\keyword_candidates.jsonl\n"
+            "Markdown: C:\\package\\keyword_candidates.md\n"
+            "Review JSONL: C:\\package\\keyword_candidates_review.jsonl\n"
+            "Review Markdown: C:\\package\\keyword_candidates_review.md\n"
+            "Summary JSONL: C:\\package\\keyword_chunk_summaries.jsonl\n"
+            "Summary Markdown: C:\\package\\keyword_chunk_summaries.md\n"
+            "Whole-chunk retries: 1 requests\n"
+        )
+        sync_update = summarize_sync_keyword_output(output, 0)
+        self.assertIn("已处理请求块：2/2", sync_update.facts)
+        self.assertIn("待复核隔离候选：2 个去重 / 2 个原始", sync_update.facts)
+        self.assertIn("整块重试：1 次", sync_update.facts)
+        self.assertTrue(any("待复核 JSONL" in fact for fact in sync_update.facts))
+
+        export_update = summarize_keyword_export_output(output, 0)
+        self.assertIn("已处理请求块：2/2", export_update.facts)
+        self.assertIn("待复核隔离候选：2 个去重 / 2 个原始", export_update.facts)
+        self.assertTrue(any("待复核 Markdown" in fact for fact in export_update.facts))
+
+        manifest = {
+            "_manifest_path": "C:\\package\\manifest.json",
+            "job_state": "SYNC_COMPLETED",
+            "sync_summary": {
+                "request_count": 2,
+                "successful_request_count": 2,
+                "failed_request_count": 0,
+                "contract_final_complete_chunks": 2,
+                "whole_chunk_retry_requests": 1,
+            },
+            "keyword_export": {
+                "markdown_path": "C:\\package\\keyword_candidates.md",
+                "jsonl_path": "C:\\package\\keyword_candidates.jsonl",
+                "review_markdown_path": "C:\\package\\keyword_candidates_review.md",
+                "review_jsonl_path": "C:\\package\\keyword_candidates_review.jsonl",
+                "summary": {
+                    "parsed_chunks": 2,
+                    "expected_chunks": 2,
+                    "candidate_count_deduped": 3,
+                    "candidate_count_raw": 4,
+                    "quarantined_candidate_count": 2,
+                    "quarantined_candidate_count_raw": 2,
+                    "whole_chunk_retry_requests": 1,
+                    "chunk_summary_count": 2,
+                },
+            },
+        }
+        manifest_update = summarize_sync_keyword_manifest(manifest)
+        self.assertIn("已处理请求块：2/2", manifest_update.facts)
+        self.assertIn("待复核隔离候选：2 个", manifest_update.facts)
+        self.assertIn("整块重试：1 次", manifest_update.facts)
+
+        result_summary = summarize_keyword_result_from_manifest(manifest)
+        self.assertIsNotNone(result_summary)
+        self.assertIn("已处理请求块：2/2", result_summary.facts)
+        self.assertIn("待复核隔离候选：2 个去重 / 2 个原始", result_summary.facts)
+        self.assertIn("整块重试：1 次", result_summary.facts)
+        self.assertTrue(any("待复核 Markdown" in fact for fact in result_summary.facts))
 
 if __name__ == "__main__":
     unittest.main()

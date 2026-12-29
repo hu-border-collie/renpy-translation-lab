@@ -45,6 +45,7 @@ class MergeSummary:
     skipped_low_confidence: int = 0
     skipped_empty: int = 0
     skipped_user: int = 0
+    skipped_quarantined: int = 0
     overwritten: int = 0
     preview_lines: list[str] = field(default_factory=list)
     review_warnings: list[str] = field(default_factory=list)
@@ -978,10 +979,23 @@ def merge_keywords_to_glossary(
         dry_run=dry_run,
     )
 
+    from quality_review.keyword_evidence import is_quarantined_candidate
+
     quit_requested = False
     for candidate in candidates:
         if quit_requested:
             break
+
+        if is_quarantined_candidate(candidate):
+            summary.skipped_quarantined += 1
+            summary.skipped_user += 1
+            reasons = ', '.join(
+                str(r) for r in (candidate.get('quarantine_reasons') or []) if str(r).strip()
+            ) or 'quarantined'
+            summary.preview_lines.append(
+                f'= skip (quarantined: {reasons}): {_compact_text(candidate.get("source"))}'
+            )
+            continue
 
         if (interactive and candidate_review_decision(candidate) == 'pending'
                 and _compact_text(candidate.get('source'))

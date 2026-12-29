@@ -269,10 +269,12 @@ class TranslationCoreRegressionTests(unittest.TestCase):
             expected_units=[],
         )
 
-        self.assertFalse(report.complete)
+        self.assertTrue(report.complete)
+        self.assertFalse(report.metadata['chunk_retry_required'])
         self.assertEqual(report.items, [])
         self.assertEqual(report.retry_ids, [])
-        self.assertEqual(report.reason_counts(), {'result_unknown_source_id': 1})
+        self.assertEqual(report.diagnostic_counts(), {'unknown_source_item_id': 1})
+        self.assertEqual(len(report.metadata['quarantined_candidates']), 1)
 
     def test_translation_contract_ignores_unexpected_fields_with_diagnostic(self):
         report = translation_core.validate_model_response(
@@ -337,10 +339,12 @@ class TranslationCoreRegressionTests(unittest.TestCase):
             expected_units=[{'id': 'a', 'text': 'Void Gate'}],
         )
 
-        self.assertFalse(report.complete)
+        self.assertTrue(report.complete)
+        self.assertFalse(report.metadata['chunk_retry_required'])
         self.assertEqual(report.items, [])
-        self.assertEqual(report.retry_ids, ['a'])
-        self.assertEqual(report.reason_counts()['result_unknown_source_id'], 1)
+        self.assertEqual(report.retry_ids, [])
+        self.assertEqual(report.diagnostic_counts()['unknown_source_item_id'], 1)
+        self.assertEqual(report.metadata['quarantined_candidates'][0]['suggested_item_ids'], ['a'])
 
     def test_keyword_contract_rejects_empty_candidate_provenance(self):
         report = translation_core.validate_model_response(
@@ -362,10 +366,12 @@ class TranslationCoreRegressionTests(unittest.TestCase):
             expected_units=[{'id': 'a', 'text': 'Void Gate'}],
         )
 
-        self.assertFalse(report.complete)
+        self.assertTrue(report.complete)
+        self.assertFalse(report.metadata['chunk_retry_required'])
         self.assertEqual(report.items, [])
-        self.assertEqual(report.retry_ids, ['a'])
-        self.assertEqual(report.reason_counts(), {'result_missing_field': 1})
+        self.assertEqual(report.retry_ids, [])
+        self.assertEqual(report.diagnostic_counts(), {'missing_source_item_ids': 1})
+        self.assertEqual(report.metadata['quarantined_candidates'][0]['suggested_item_ids'], ['a'])
 
     def test_keyword_contract_keeps_legacy_empty_provenance_read_compatibility(self):
         report = translation_core.validate_model_response(
@@ -419,10 +425,11 @@ class TranslationCoreRegressionTests(unittest.TestCase):
             expected_units=[{'id': 'a', 'text': 'Open the Void Gate'}],
         )
 
-        self.assertFalse(report.complete)
+        self.assertTrue(report.complete)
+        self.assertFalse(report.metadata['chunk_retry_required'])
         self.assertEqual(report.items, [])
-        self.assertEqual(report.retry_ids, ['a'])
-        self.assertEqual(report.reason_counts(), {'result_missing_field': 1})
+        self.assertEqual(report.retry_ids, [])
+        self.assertEqual(report.diagnostic_counts(), {'summary_evidence_missing': 1})
 
     def test_keyword_contract_rejects_summary_with_only_unknown_provenance(self):
         report = translation_core.validate_model_response(
@@ -435,14 +442,15 @@ class TranslationCoreRegressionTests(unittest.TestCase):
             expected_units=[{'id': 'a', 'text': 'Open the Void Gate'}],
         )
 
-        self.assertFalse(report.complete)
+        self.assertTrue(report.complete)
+        self.assertFalse(report.metadata['chunk_retry_required'])
         self.assertEqual(report.metadata['summary_evidence_item_ids'], [])
-        self.assertEqual(report.retry_ids, ['a'])
+        self.assertEqual(report.retry_ids, [])
         self.assertEqual(
-            report.reason_counts(),
+            report.diagnostic_counts(),
             {
                 'result_unknown_source_id': 1,
-                'result_missing_field': 1,
+                'summary_evidence_missing': 1,
             },
         )
 
