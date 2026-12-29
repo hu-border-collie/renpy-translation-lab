@@ -40,7 +40,7 @@ class KeywordEvidenceUnitTests(unittest.TestCase):
             },
         ]
 
-    def test_legacy_unindexed_requires_grounding_and_retains_inferred_ids(self):
+    def test_legacy_unindexed_requires_grounding_without_fabricating_citations(self):
         candidates = [
             dict(source=term, suggested_target='fixture', category='item',
                  confidence=0.9, evidence='s1')
@@ -54,8 +54,8 @@ class KeywordEvidenceUnitTests(unittest.TestCase):
                 )
                 self.assertEqual([item['source'] for item in report.items],
                                  ['Copper Compass', 'logs/debug.log'])
-                self.assertIn('s1', report.items[0]['source_item_ids'])
-                self.assertEqual(report.items[1]['source_item_ids'], ['s4'])
+                self.assertEqual(report.items[0]['source_item_ids'], [])
+                self.assertEqual(report.items[1]['source_item_ids'], [])
                 self.assertEqual(len(report.metadata['quarantined_candidates']), 2)
                 self.assertFalse(report.metadata['chunk_retry_required'])
 
