@@ -3732,10 +3732,17 @@ def retrieve_sync_story_hits(target_items):
     )
 
 
-def retrieve_sync_history_hits(target_items, *, material_snapshot=None, query_embedder=None):
+def retrieve_sync_history_hits(target_items, *, material_snapshot=None, query_embedder=None, retrieval_session=None):
     if current_project_engine() == 'rpgmaker_mv':
         from execution.mv_preprocessing import retrieve
-        return retrieve(sys.modules[__name__], material_snapshot or current_mv_sync_snapshot(), target_items, 'history')
+        return retrieve(
+            sys.modules[__name__],
+            material_snapshot or current_mv_sync_snapshot(),
+            target_items,
+            'history',
+            query_embedder=query_embedder,
+            session=retrieval_session,
+        )
     if not SYNC_RAG_ENABLED:
         return [], {"enabled": False}
     store = get_sync_rag_store()
@@ -3780,10 +3787,17 @@ def retrieve_sync_history_hits(target_items, *, material_snapshot=None, query_em
         return [], {"enabled": True, **diagnostics}
 
 
-def retrieve_sync_source_hits(target_items, *, material_snapshot=None, query_embedder=None):
+def retrieve_sync_source_hits(target_items, *, material_snapshot=None, query_embedder=None, retrieval_session=None):
     if current_project_engine() == 'rpgmaker_mv':
         from execution.mv_preprocessing import retrieve
-        return retrieve(sys.modules[__name__], material_snapshot or current_mv_sync_snapshot(), target_items, 'source')
+        return retrieve(
+            sys.modules[__name__],
+            material_snapshot or current_mv_sync_snapshot(),
+            target_items,
+            'source',
+            query_embedder=query_embedder,
+            session=retrieval_session,
+        )
     if not SYNC_SOURCE_INDEX_ENABLED:
         return [], {"enabled": False}
     query_text = advanced_context.build_source_only_query_text(target_items)
@@ -5551,14 +5565,15 @@ def build_sync_translation_plan(
     run_id='',
     preflight=False,
     query_preparation=None,
+    preparation_summary_out=None,
 ):
     """Build the ordinary Sync initial-translation plan and retrieval captures.
 
     With ``preflight=True`` the same fixed chunking and prompts are built but
     every retrieval provider short-circuits to empty context, so a preflight
     never queries RAG stores or calls embedding endpoints.
-    A durable Ren'Py start may supply ``query_preparation`` to recover embeddings
-    bound to the local plan before any retrieval runs.
+    A durable Ren'Py or MV start may supply ``query_preparation`` to recover
+    embeddings bound to the local plan before any retrieval runs.
     """
     route = routing_plan.routes[model_profile.STAGE_TRANSLATION]
     profile = model_profile.profile_for_route(routing_plan, route)
@@ -5646,19 +5661,23 @@ def build_sync_translation_plan(
 
     prepare_queries = (
         query_preparation is not None and not preflight and file_jobs
-        and adapter_snapshot.project.engine == 'renpy'
+        and adapter_snapshot.project.engine in {'renpy', 'rpgmaker_mv'}
         and (SYNC_RAG_ENABLED or SYNC_SOURCE_INDEX_ENABLED)
     )
+    is_mv_engine = adapter_snapshot.project.engine == 'rpgmaker_mv'
     retrieval_options = {}
-    if adapter_snapshot.project.engine == 'rpgmaker_mv':
+    if is_mv_engine:
         retrieval_options['material_snapshot'] = adapter_snapshot
-    if file_jobs and retrieval_enabled and (budget is not None or prepare_queries):
+    preflight_build = None
+    total_chunks = 0
+    if file_jobs and retrieval_enabled and (budget is not None or prepare_queries or not preflight):
         # This first pass uses the same fixed chunks, prompt, local context,
         # and char-upper-bound estimator without invoking a remote/local
         # retrieval provider. It catches obviously impossible combinations
         # before query embedding cost; the materialized pass below remains
         # authoritative for retrieved context near the budget boundary.
         preflight_build = build_plan(None)
+        total_chunks = len(preflight_build.requests)
         validate_budget(preflight_build, phase='pre-retrieval')
         if prepare_queries:
             settings = current_sync_embedding_settings()
@@ -5671,6 +5690,32 @@ def build_sync_translation_plan(
             )
             retrieval_options['query_embedder'] = lambda text: embed(compact_text(text))
 
+    prep_started = time.monotonic()
+    stage_timings = {
+        'loading': 0.0,
+        'querying': 0.0,
+        'retrieving': 0.0,
+        'freezing': 0.0,
+    }
+    non_mv_query_calls = 0
+
+    def _emit_mv_phase(event):
+        phase = event.get('phase')
+        store_kind = event.get('store', '')
+        if phase == 'loading':
+            print(f"Sync plan phase: loading store={store_kind}", flush=True)
+        elif phase == 'loaded':
+            print(
+                f"Sync plan phase: loaded store={store_kind} "
+                f"status={event.get('status', '')} "
+                f"records={int(event.get('records') or 0)} "
+                f"elapsed={float(event.get('elapsed_seconds') or 0.0):.3f}s "
+                f"loads={int(event.get('loads') or 0)}",
+                flush=True,
+            )
+
+    mv_session = None
+    emit_stage_lines = bool(file_jobs and not preflight and (SYNC_RAG_ENABLED or SYNC_SOURCE_INDEX_ENABLED))
     if file_jobs and retrieval_enabled and not preflight:
         print(
             'Preparing Sync TranslationPlan context: retrieval for all fixed '
@@ -5679,6 +5724,7 @@ def build_sync_translation_plan(
         )
 
     def retrieval_provider(chunk_input):
+        nonlocal non_mv_query_calls
         if preflight:
             captures.append({
                 'file_rel_path': chunk_input.file_rel_path,
@@ -5717,6 +5763,18 @@ def build_sync_translation_plan(
                 'macro_setting': macro_setting,
             })
             return {'text': '', 'diagnostics': {'reason': 'preflight_skipped'}}
+        chunk_idx = len(captures) + 1
+        file_rel = str(chunk_input.file_rel_path or '')
+        should_report_chunk = emit_stage_lines and (
+            mv_session is None or mv_session.has_ready_store()
+        )
+        if should_report_chunk:
+            print(
+                f"Sync plan phase: querying chunk={chunk_idx}/{total_chunks} file={file_rel}",
+                flush=True,
+            )
+        before_metrics = mv_session.metrics_snapshot() if mv_session is not None else None
+        t_chunk = time.monotonic()
         history_hits, rag_stats = (
             retrieve_sync_history_hits(chunk_input.target_items, **retrieval_options)
             if SYNC_RAG_ENABLED
@@ -5727,6 +5785,23 @@ def build_sync_translation_plan(
             if SYNC_SOURCE_INDEX_ENABLED
             else ([], {'enabled': False})
         )
+        if mv_session is not None and before_metrics is not None:
+            after_metrics = mv_session.metrics_snapshot()
+            chunk_q = after_metrics['query_embed_seconds'] - before_metrics['query_embed_seconds']
+            chunk_r = after_metrics['retrieve_seconds'] - before_metrics['retrieve_seconds']
+        else:
+            chunk_q = 0.0
+            chunk_r = max(0.0, time.monotonic() - t_chunk)
+            stage_timings['retrieving'] += chunk_r
+            if should_report_chunk:
+                non_mv_query_calls += int(bool(SYNC_RAG_ENABLED)) + int(bool(SYNC_SOURCE_INDEX_ENABLED))
+        if should_report_chunk:
+            print(
+                f"Sync plan phase: retrieving chunk={chunk_idx}/{total_chunks} file={file_rel} "
+                f"query_elapsed={chunk_q:.3f}s retrieve_elapsed={chunk_r:.3f}s "
+                f"hits={len(source_hits) + len(history_hits)}",
+                flush=True,
+            )
         story_hits = (
             retrieve_sync_story_hits(chunk_input.target_items)
             if SYNC_STORY_MEMORY_ENABLED
@@ -5847,27 +5922,85 @@ def build_sync_translation_plan(
             },
         }
 
-    plan_build = build_plan(retrieval_provider, analysis_provider)
-    if len(captures) != len(plan_build.requests):
-        raise RuntimeError(
-            'Sync TranslationPlan retrieval capture count does not match its '
-            f'requests: captures={len(captures)}, '
-            f'requests={len(plan_build.requests)}.'
-        )
-    for index, (plan_chunk, request, capture) in enumerate(zip(
-        plan_build.plan.chunks,
-        plan_build.requests,
-        captures,
-    )):
-        if (
-            str(capture.get('file_rel_path') or '') != plan_chunk.file_rel_path
-            or list(capture.get('expected_ids') or []) != request.expected_ids
-        ):
+    mv_session_metrics = None
+    freeze_elapsed = 0.0
+    if is_mv_engine and file_jobs and retrieval_enabled and not preflight and (SYNC_RAG_ENABLED or SYNC_SOURCE_INDEX_ENABLED):
+        from execution.mv_preprocessing import MvPlanRetrievalSession
+
+        with MvPlanRetrievalSession(
+            adapter_snapshot,
+            execution='sync',
+            config_file=TRANSLATOR_CONFIG,
+            run_id=run_id,
+            on_phase=_emit_mv_phase,
+        ) as active_session:
+            mv_session = active_session
+            retrieval_options['retrieval_session'] = active_session
+            if SYNC_RAG_ENABLED:
+                active_session.prepare_store(
+                    sys.modules[__name__], adapter_snapshot, 'history',
+                    execution='sync', config_file=TRANSLATOR_CONFIG,
+                )
+            if SYNC_SOURCE_INDEX_ENABLED:
+                active_session.prepare_store(
+                    sys.modules[__name__], adapter_snapshot, 'source',
+                    execution='sync', config_file=TRANSLATOR_CONFIG,
+                )
+            plan_build = build_plan(retrieval_provider, analysis_provider)
+            if len(captures) != len(plan_build.requests):
+                raise RuntimeError(
+                    'Sync TranslationPlan retrieval capture count does not match its '
+                    f'requests: captures={len(captures)}, '
+                    f'requests={len(plan_build.requests)}.'
+                )
+            for index, (plan_chunk, request, capture) in enumerate(zip(
+                plan_build.plan.chunks,
+                plan_build.requests,
+                captures,
+            )):
+                if (
+                    str(capture.get('file_rel_path') or '') != plan_chunk.file_rel_path
+                    or list(capture.get('expected_ids') or []) != request.expected_ids
+                ):
+                    raise RuntimeError(
+                        'Sync TranslationPlan retrieval capture identity mismatch: '
+                        f'index={index}, request={request.request_id}.'
+                    )
+            t_freeze = time.monotonic()
+            if emit_stage_lines:
+                print(f"Sync plan phase: freezing chunks={len(captures)}", flush=True)
+            active_session.verify_before_freeze(config_file=TRANSLATOR_CONFIG)
+            validate_budget(plan_build, phase='materialized-context')
+            freeze_elapsed = time.monotonic() - t_freeze
+            mv_session_metrics = active_session.metrics_snapshot()
+        mv_session = None
+    else:
+        plan_build = build_plan(retrieval_provider, analysis_provider)
+        if len(captures) != len(plan_build.requests):
             raise RuntimeError(
-                'Sync TranslationPlan retrieval capture identity mismatch: '
-                f'index={index}, request={request.request_id}.'
+                'Sync TranslationPlan retrieval capture count does not match its '
+                f'requests: captures={len(captures)}, '
+                f'requests={len(plan_build.requests)}.'
             )
-    validate_budget(plan_build, phase='materialized-context')
+        for index, (plan_chunk, request, capture) in enumerate(zip(
+            plan_build.plan.chunks,
+            plan_build.requests,
+            captures,
+        )):
+            if (
+                str(capture.get('file_rel_path') or '') != plan_chunk.file_rel_path
+                or list(capture.get('expected_ids') or []) != request.expected_ids
+            ):
+                raise RuntimeError(
+                    'Sync TranslationPlan retrieval capture identity mismatch: '
+                    f'index={index}, request={request.request_id}.'
+                )
+        t_freeze = time.monotonic()
+        if emit_stage_lines:
+            print(f"Sync plan phase: freezing chunks={len(captures)}", flush=True)
+        validate_budget(plan_build, phase='materialized-context')
+        freeze_elapsed = time.monotonic() - t_freeze
+
     if retrieval_enabled and not preflight:
         history_hit_count = sum(
             int((item.get('rag_stats') or {}).get('hit_count') or 0)
@@ -5885,6 +6018,74 @@ def build_sync_translation_plan(
         story_chunk_count = sum(
             1 for item in captures if item.get('story_memory_applied')
         )
+        total_elapsed = time.monotonic() - prep_started
+        if mv_session_metrics is not None:
+            load_elapsed = float(mv_session_metrics['load_seconds'])
+            query_elapsed = float(mv_session_metrics['query_embed_seconds'])
+            retrieve_elapsed = float(mv_session_metrics['retrieve_seconds'])
+            source_loads = int(mv_session_metrics['loads'].get('source', 0))
+            history_loads = int(mv_session_metrics['loads'].get('history', 0))
+            source_cache_hits = int(mv_session_metrics['cache_hits'].get('source', 0))
+            history_cache_hits = int(mv_session_metrics['cache_hits'].get('history', 0))
+            query_calls = int(mv_session_metrics['query_embed_calls'])
+            in_session_query_reused = int(mv_session_metrics['query_cache_hits'])
+        else:
+            load_elapsed = stage_timings['loading']
+            query_elapsed = stage_timings['querying']
+            retrieve_elapsed = stage_timings['retrieving']
+            source_loads = 0
+            history_loads = 0
+            source_cache_hits = 0
+            history_cache_hits = 0
+            query_calls = non_mv_query_calls
+            in_session_query_reused = 0
+        qp_summary = query_preparation.summary() if query_preparation is not None else {}
+        if qp_summary:
+            query_reused = int(qp_summary.get('reused_queries') or 0) + in_session_query_reused
+            query_new = int(qp_summary.get('new_queries') or 0)
+        else:
+            query_reused = in_session_query_reused
+            query_new = query_calls
+        summary_payload = {
+            'stages': {
+                'loading': {
+                    'elapsed_seconds': round(load_elapsed, 3),
+                    'source_loads': source_loads,
+                    'history_loads': history_loads,
+                    'source_cache_hits': source_cache_hits,
+                    'history_cache_hits': history_cache_hits,
+                },
+                'querying': {
+                    'elapsed_seconds': round(query_elapsed, 3),
+                    'calls': query_calls,
+                    'reused': query_reused,
+                    'new': query_new,
+                },
+                'retrieving': {
+                    'elapsed_seconds': round(retrieve_elapsed, 3),
+                    'chunks': len(captures),
+                    'source_hits': source_hit_count,
+                    'history_hits': history_hit_count,
+                },
+                'freezing': {
+                    'elapsed_seconds': round(freeze_elapsed, 3),
+                    'requests': len(plan_build.requests),
+                },
+            },
+            'total_elapsed_seconds': round(total_elapsed, 3),
+        }
+        if preparation_summary_out is not None:
+            preparation_summary_out.clear()
+            preparation_summary_out.update(summary_payload)
+        if emit_stage_lines:
+            print(
+                f"Sync plan phase: frozen chunks={len(captures)} "
+                f"load={load_elapsed:.3f}s query={query_elapsed:.3f}s "
+                f"retrieve={retrieve_elapsed:.3f}s freeze={freeze_elapsed:.3f}s "
+                f"total={total_elapsed:.3f}s "
+                f"source_loads={source_loads} history_loads={history_loads}",
+                flush=True,
+            )
         print(
             'Sync TranslationPlan context frozen: '
             f'retrieval_chunks={len(captures)}, '
@@ -5897,7 +6098,7 @@ def build_sync_translation_plan(
     return plan_build, captures
 
 
-def _restore_sync_request_capture(capture, live_request, request):
+def _restore_sync_request_capture(capture, live_request, request, *, engine='renpy'):
     """Check local prompt inputs and recover the saved reference layers."""
     from quality_review import structure_protection
 
@@ -5927,7 +6128,7 @@ def _restore_sync_request_capture(capture, live_request, request):
             'context_assembly': request.context_assembly, 'chunk_id': request.chunk_id,
         })
         units, protection = structure_protection.model_units(
-            units, engine='renpy', request_id=request.request_id, scope=scope,
+            units, engine=engine, request_id=request.request_id, scope=scope,
         )
         if protection != request.transport_metadata[structure_protection.KEY]:
             raise ValueError('frozen structure protection changed')
@@ -5964,9 +6165,10 @@ class SyncTranslationExecutionContext:
     items_by_id: dict[str, dict[str, Any]]
     occurrences_by_id: dict[str, Any]
     request_contexts: dict[str, dict[str, Any]]
+    plan_preparation_summary: dict[str, Any] = field(default_factory=dict)
 
     def restore_frozen_run(self, store):
-        """Bind a local preflight scan to the persisted Ren'Py plan and requests.
+        """Bind a local preflight scan to the persisted Ren'Py or MV plan and requests.
 
         The scan checks the active adapter, source snapshot, pending item
         coverage and local prompt inputs. Retrieval and analysis text come
@@ -6015,8 +6217,12 @@ class SyncTranslationExecutionContext:
         if not reasons:
             try:
                 captures = [
-                    _restore_sync_request_capture(self.request_contexts[frozen_request.request_id],
-                                                  live_request, frozen_request)
+                    _restore_sync_request_capture(
+                        self.request_contexts[frozen_request.request_id],
+                        live_request,
+                        frozen_request,
+                        engine=(plan.source_identity or {}).get('engine') or 'renpy',
+                    )
                     for live_request, frozen_request in zip(self.plan_build.requests, roots)
                 ]
             except (KeyError, TypeError, ValueError):
@@ -6262,6 +6468,7 @@ def prepare_sync_translation_execution_context(
             })
     translation_plan.attach_context_items_from_units(pending_jobs, units_by_file)
 
+    plan_preparation_summary: dict[str, Any] = {}
     plan_build, captures = build_sync_translation_plan(
         pending_jobs,
         adapter_snapshot,
@@ -6269,6 +6476,7 @@ def prepare_sync_translation_execution_context(
         run_id=run_id,
         preflight=preflight,
         query_preparation=query_preparation,
+        preparation_summary_out=plan_preparation_summary,
     )
     items_by_id = {}
     request_contexts = {}
@@ -6295,6 +6503,7 @@ def prepare_sync_translation_execution_context(
         items_by_id=items_by_id,
         occurrences_by_id=occurrences_by_id,
         request_contexts=request_contexts,
+        plan_preparation_summary=plan_preparation_summary,
     )
 
 def get_nested(source, *candidates):

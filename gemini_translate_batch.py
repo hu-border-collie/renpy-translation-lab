@@ -4507,12 +4507,15 @@ def _build_batch_translation_plan(file_jobs, routing_plan=None):
     captures = []
     per_file_chunk_numbers = {}
 
-    def retrieve_context(items, before, kind):
+    def retrieve_context(items, before, kind, session=None):
         if mv_snapshot is not None:
             from execution.mv_preprocessing import retrieve
             return retrieve(sys.modules[__name__], mv_snapshot, items, kind,
-                            execution='gemini_batch', config_file=legacy.TRANSLATOR_CONFIG)
+                            execution='gemini_batch', config_file=legacy.TRANSLATOR_CONFIG,
+                            session=session)
         return retrieve_history_hits(items, before) if kind == 'history' else retrieve_source_hits(items, before)
+
+    mv_session = None
 
     def retrieval_provider(chunk_input):
         target_items = chunk_input.target_items
@@ -4520,7 +4523,7 @@ def _build_batch_translation_plan(file_jobs, routing_plan=None):
         before = list(chunk_input.context_window.before or [])
         after = list(chunk_input.context_window.after or [])
         history_hits, rag_stats = (
-            retrieve_context(target_items, before, 'history') if RAG_ENABLED else ([], {'enabled': False})
+            retrieve_context(target_items, before, 'history', session=mv_session) if RAG_ENABLED else ([], {'enabled': False})
         )
         if SOURCE_INDEX_ENABLED:
             chunk_number = per_file_chunk_numbers.get(file_rel_path, 0) + 1
@@ -4532,7 +4535,7 @@ def _build_batch_translation_plan(file_jobs, routing_plan=None):
             )
             sys.stdout.flush()
         source_hits, source_index_stats = (
-            retrieve_context(target_items, before, 'source')
+            retrieve_context(target_items, before, 'source', session=mv_session)
             if SOURCE_INDEX_ENABLED
             else ([], {'enabled': False})
         )
@@ -4616,12 +4619,40 @@ def _build_batch_translation_plan(file_jobs, routing_plan=None):
             },
         }
 
-    plan_build = _build_batch_plan_requests(
-        file_jobs,
-        routing_plan,
-        retrieval_blocks_provider=retrieval_provider,
-        analysis_blocks_provider=analysis_provider,
-    )
+    if mv_snapshot is not None and (RAG_ENABLED or SOURCE_INDEX_ENABLED):
+        from execution.mv_preprocessing import MvPlanRetrievalSession
+
+        with MvPlanRetrievalSession(
+            mv_snapshot,
+            execution='gemini_batch',
+            config_file=legacy.TRANSLATOR_CONFIG,
+        ) as active_session:
+            mv_session = active_session
+            if RAG_ENABLED:
+                active_session.prepare_store(
+                    sys.modules[__name__], mv_snapshot, 'history',
+                    execution='gemini_batch', config_file=legacy.TRANSLATOR_CONFIG,
+                )
+            if SOURCE_INDEX_ENABLED:
+                active_session.prepare_store(
+                    sys.modules[__name__], mv_snapshot, 'source',
+                    execution='gemini_batch', config_file=legacy.TRANSLATOR_CONFIG,
+                )
+            plan_build = _build_batch_plan_requests(
+                file_jobs,
+                routing_plan,
+                retrieval_blocks_provider=retrieval_provider,
+                analysis_blocks_provider=analysis_provider,
+            )
+            active_session.verify_before_freeze(config_file=legacy.TRANSLATOR_CONFIG)
+        mv_session = None
+    else:
+        plan_build = _build_batch_plan_requests(
+            file_jobs,
+            routing_plan,
+            retrieval_blocks_provider=retrieval_provider,
+            analysis_blocks_provider=analysis_provider,
+        )
 
     chunks = []
     plan_chunks = list(plan_build.plan.chunks)
@@ -24043,7 +24074,7 @@ def build_arg_parser():
         'sync-start',
         help='Start a durable Sync run for the current Ren\'Py, RPG Maker MV or SugarCube project.',
         epilog=(
-            'Ren\'Py replays saved query responses with the same startup arguments. '
+            'Ren\'Py and RPG Maker MV replay saved query responses with the same startup arguments. '
             'After SYNC_PLAN_QUERY_INVALID_RESPONSE, a new --client-token starts fresh '
             'and sends new queries. SugarCube uses sugarcube.request_grouping '
             '(file_order by default, or scene) for new runs. Set '
@@ -24073,7 +24104,7 @@ def build_arg_parser():
     )
     sync_start_parser.add_argument(
         '--retry-unknown-embedding', default='', metavar='CONFIRMATION_TOKEN',
-        help='Explicitly accept possible duplicate charges for the Ren\'Py query checkpoint named in the error.',
+        help='Explicitly accept possible duplicate charges for the Ren\'Py or MV query checkpoint named in the error.',
     )
     sync_start_parser.add_argument(
         '--max-in-flight', type=int, default=0, metavar='N',
@@ -25746,12 +25777,22 @@ def _durable_sync_production_service(
         raise ValueError('--max-in-flight is only supported when starting a new MV durable Sync run.')
     if resume_store is not None and _is_sugarcube_run(resume_store):
         raise ValueError('Select the SugarCube project that owns this run.')
-    context = legacy.prepare_sync_translation_execution_context(
-        require_provider=require_provider,
-        persist_corrected_game_root=True,
-        preflight=resume_store is not None,
-        query_preparation=query_preparation,
-    )
+    from execution.mv_preprocessing import MvPlanPreparationDriftError
+    from execution.sync_run_contracts import ErrorCode, SyncRunError
+
+    try:
+        context = legacy.prepare_sync_translation_execution_context(
+            require_provider=require_provider,
+            persist_corrected_game_root=True,
+            preflight=resume_store is not None,
+            query_preparation=query_preparation,
+        )
+    except MvPlanPreparationDriftError as exc:
+        raise SyncRunError(
+            ErrorCode.SYNC_RUN_FRESHNESS_MISMATCH,
+            str(exc),
+            safe_details={'stage': 'plan_preparation'},
+        ) from exc
     if resume_store is not None:
         context = context.restore_frozen_run(resume_store)
     load_batch_settings()
@@ -25820,6 +25861,23 @@ def _print_durable_sync_snapshot(snapshot):
             'Query checkpoint '
             f"saved={query_preparation['saved_queries']}, "
             f"reused={query_preparation['reused_queries']}, new={query_preparation['new_queries']}"
+        )
+    plan_preparation = snapshot.get('plan_preparation')
+    if isinstance(plan_preparation, dict) and isinstance(plan_preparation.get('stages'), dict):
+        stages = plan_preparation['stages']
+        loading = stages.get('loading') or {}
+        querying = stages.get('querying') or {}
+        retrieving = stages.get('retrieving') or {}
+        freezing = stages.get('freezing') or {}
+        print(
+            'Plan preparation: '
+            f"load={float(loading.get('elapsed_seconds') or 0.0):.3f}s, "
+            f"query={float(querying.get('elapsed_seconds') or 0.0):.3f}s, "
+            f"retrieve={float(retrieving.get('elapsed_seconds') or 0.0):.3f}s, "
+            f"freeze={float(freezing.get('elapsed_seconds') or 0.0):.3f}s, "
+            f"total={float(plan_preparation.get('total_elapsed_seconds') or 0.0):.3f}s "
+            f"(source_loads={int(loading.get('source_loads') or 0)}, "
+            f"history_loads={int(loading.get('history_loads') or 0)})"
         )
     frozen = dict((snapshot or {}).get('frozen_profile') or {})
     provider = str(frozen.get('provider') or '').strip() or 'unknown'
@@ -25945,6 +26003,9 @@ def run_durable_sync_command(args):
             )
             if query_summary:
                 snapshot['query_preparation'] = query_summary
+            plan_prep_summary = getattr(context, 'plan_preparation_summary', None)
+            if isinstance(plan_prep_summary, dict) and plan_prep_summary:
+                snapshot['plan_preparation'] = dict(plan_prep_summary)
     elif command == 'sync-resume':
         run_id = str(args.run)
         store = SyncRunStore(root_dir, run_id)
@@ -25955,7 +26016,7 @@ def run_durable_sync_command(args):
             service = _durable_sync_store_only_service(deliver_usage=True)
         else:
             identity = store.get_plan(verify_hash=True)['plan'].get('source_identity') or {}
-            if identity.get('engine') in {'renpy', 'sugarcube'}:
+            if identity.get('engine') in {'renpy', 'sugarcube', 'rpgmaker_mv'}:
                 service, _context = _durable_sync_production_service(
                     require_provider=True, resume_store=store,
                 )

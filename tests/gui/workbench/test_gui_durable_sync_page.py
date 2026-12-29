@@ -1134,6 +1134,51 @@ class DurableSyncAppWiringTests(unittest.TestCase):
             ["sync-status", "--run-id", derived_run_id, "--output", "json", "--non-interactive"],
         )
 
+    def test_sync_plan_preparation_progress_and_facts_do_not_clobber_active_run(self) -> None:
+        from gui_qt.reports.p2_progress_adapters import sync_plan_preparation_progress_snapshot
+        from gui_qt.reports.workflow_progress import (
+            create_workflow_progress_state,
+            update_workflow_progress_from_line,
+        )
+        from gui_qt.workflows.sync_translation_workflow import durable_sync_facts
+
+        page = self.window.sync_translation_page
+        page.set_run_preparing(project_key="C:/game/work", run_id="")
+        page.set_workflow_progress(None)
+        assert page._run_progress is not None
+        self.assertEqual(page._run_progress.source, "durable_sync_preparing")
+
+        state = create_workflow_progress_state("sync_plan_preparation")
+        state = update_workflow_progress_from_line(
+            "Sync plan phase: retrieving chunk=2/4 file=data/Map001.json query_elapsed=0.200s retrieve_elapsed=0.050s hits=2",
+            state,
+        )
+        snap = sync_plan_preparation_progress_snapshot(state, project_key="C:/game/work")
+        page.set_workflow_progress(snap)
+        self.assertEqual(page._run_progress.source, "workflow_sync_plan_preparation")
+        self.assertEqual(page.status_section.progress_bar.maximum(), 4)
+        self.assertEqual(page.status_section.progress_bar.value(), 2)
+
+        run_snap = snapshot(status="running")
+        run_snap["plan_preparation"] = {
+            "total_elapsed_seconds": 1.75,
+            "stages": {
+                "loading": {"elapsed_seconds": 0.8, "source_loads": 1, "history_loads": 0},
+                "querying": {"elapsed_seconds": 0.6},
+                "retrieving": {"elapsed_seconds": 0.25},
+                "freezing": {"elapsed_seconds": 0.1},
+            },
+        }
+        page.set_run_snapshot(run_snap, project_key="C:/game/work")
+        # Late preparation progress must never overwrite an active run snapshot.
+        page.set_workflow_progress(snap)
+        self.assertEqual(page._run_progress.source, "durable_sync_snapshot")
+
+        facts_text = "\n".join(durable_sync_facts(run_snap))
+        self.assertIn("计划准备耗时", facts_text)
+        self.assertIn("原文 1 次", facts_text)
+        self.assertIn("历史 0 次", facts_text)
+
 
 if __name__ == "__main__":
     unittest.main()

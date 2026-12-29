@@ -317,3 +317,71 @@ def batch_remote_waiting_snapshot(
         eta_seconds=None,
         source="batch_remote_waiting",
     )
+
+
+_SYNC_PLAN_STAGE_INFO = {
+    "loading": ("sync_plan_stage_loading", 1),
+    "loaded": ("sync_plan_stage_loading", 1),
+    "querying": ("sync_plan_stage_querying", 2),
+    "retrieving": ("sync_plan_stage_retrieving", 3),
+    "freezing": ("sync_plan_stage_freezing", 4),
+    "frozen": ("sync_plan_stage_frozen", 4),
+}
+
+
+def sync_plan_preparation_progress_snapshot(
+    state: WorkflowProgressState | None,
+    *,
+    project_key: str = "",
+    run_id: str = "",
+    stopping: bool = False,
+) -> UnifiedProgressSnapshot | None:
+    """Adapt 4-stage Sync plan preparation progress into ``UnifiedProgressSnapshot``."""
+    if state is None or not state.visible:
+        return None
+    phase = str(state.plan_phase or "").strip()
+    stage_key, stage_index = _SYNC_PLAN_STAGE_INFO.get(
+        phase, ("sync_plan_stage_loading", 1)
+    )
+    stage_label = PROGRESS_DISPLAY_COPY[stage_key]
+    status = "stopping" if stopping else (str(state.status or "").strip() or "preparing")
+    indeterminate = bool(state.indeterminate or state.total <= 0)
+    primary = (
+        ProgressCounter(
+            label=stage_label,
+            current=state.current,
+            total=state.total,
+            unit="组",
+            show_percent=True,
+        )
+        if not indeterminate
+        else None
+    )
+    base_label = str(state.label or "").strip()
+    if stopping:
+        base_label = strip_progress_eta_suffix(base_label)
+        raw_label = (
+            f"{base_label} · {PROGRESS_DISPLAY_COPY['stopping_suffix']}"
+            if base_label
+            else PROGRESS_DISPLAY_COPY["stopping_label"]
+        )
+    else:
+        raw_label = base_label
+    return UnifiedProgressSnapshot(
+        identity=ProgressIdentity(
+            project_key=str(project_key or ""),
+            task_kind="sync_translation",
+            run_id=str(run_id or ""),
+            stage_key=phase or "loading",
+        ),
+        status=status,
+        visible=True,
+        stage=ProgressStage(label=stage_label, index=stage_index, total=4),
+        primary=primary,
+        indeterminate=indeterminate,
+        current_item=str(state.current_file or "").strip(),
+        eta_seconds=None,
+        raw_label=raw_label,
+        extra_facts=tuple(state.facts),
+        source="workflow_sync_plan_preparation",
+    )
