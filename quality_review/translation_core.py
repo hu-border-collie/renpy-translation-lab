@@ -222,13 +222,17 @@ class ModelContractReport:
 
     def to_envelope(self):
         if self.mode == MODE_KEYWORD_EXTRACTION:
-            return {
+            envelope = {
                 self.envelope_key: list(self.items),
                 'chunk_summary': str(self.metadata.get('chunk_summary') or ''),
                 'summary_evidence_item_ids': list(
                     self.metadata.get('summary_evidence_item_ids') or []
                 ),
             }
+            quarantined = self.metadata.get('quarantined_candidates')
+            if isinstance(quarantined, list) and quarantined:
+                envelope['quarantined_candidates'] = list(quarantined)
+            return envelope
         return {self.envelope_key: list(self.items)}
 
     def to_diagnostics(self):
@@ -238,7 +242,7 @@ class ModelContractReport:
         else:
             expected_count = len(self.expected_ids)
             valid_count = len(self.valid_ids)
-        return {
+        diagnostics = {
             'mode': self.mode,
             'envelope_key': self.envelope_key,
             'legacy_shape': self.legacy_shape,
@@ -255,6 +259,16 @@ class ModelContractReport:
             'issues': [issue.to_dict() for issue in self.issues],
             'diagnostics': [item.to_dict() for item in self.diagnostics],
         }
+        if self.mode == MODE_KEYWORD_EXTRACTION:
+            quarantined = self.metadata.get('quarantined_candidates')
+            if isinstance(quarantined, list):
+                diagnostics['quarantined_count'] = len(quarantined)
+            if self.metadata.get('chunk_retry_required'):
+                diagnostics['chunk_retry_required'] = True
+                diagnostics['chunk_retry_reason'] = str(
+                    self.metadata.get('chunk_retry_reason') or ''
+                )
+        return diagnostics
 
 
 @dataclass
@@ -1088,16 +1102,29 @@ def build_keyword_system_instruction(
         'Existing glossary entries:\n'
         f'{build_keyword_glossary_block(preserve_terms, normalize_map, non_translatable_terms)}\n\n'
         'Task:\n'
-        "Extract glossary or story-memory keyword candidates from Ren'Py TL source text. "
+        'Extract glossary or story-memory keyword candidates from game source text. '
         'Do not translate full lines. Return only high-value terms, names, places, items, concepts, abilities, '
         'relationship labels, or recurring phrasing that a human may want to add to glossary.json or story_graph.json.\n'
         f'Return at most {max_candidates} candidates for this chunk. '
-        'Avoid generic words, common function words, UI filler, and candidates already covered by existing glossary entries. '
-        'Set source_item_ids to one or more input id values that support the candidate. '
-        'Use concise evidence that cites the relevant input id or phrase.\n'
+        'Avoid generic words, common function words, UI filler, and candidates already covered by existing glossary entries.\n'
+        'Field separation rules (critical):\n'
+        '- source: the exact term or phrase taken from the item `text` field ONLY. '
+        'NEVER copy `file`, `source_locator`, `occurrence_id`, line numbers, JSON paths, or `id` into `source`.\n'
+        '- source_item_ids: one or more exact `id` values from TARGET LINES whose `text` supports `source`.\n'
+        '- file, line, source_locator, and occurrence_id are locating metadata recorded separately by the pipeline, never terms.\n'
+        '- Strip inline control codes (e.g. \\C[2]...\\C[0], {i}...{/i}) from extracted terms.\n'
+        'Examples:\n'
+        '- Wrong (path as source): input {id:"s1", file:"data/Map901.json", text:"Bring the Copper Compass home."} -> '
+        'DO NOT output source:"data/Map901.json".\n'
+        '- Right (term from text): output {source:"Copper Compass", suggested_target:"铜罗盘", source_item_ids:["s1"]}.\n'
+        '- Multiple terms in one file: items in data/Map901.json mentioning "Copper Compass" and "Lantern Keep" -> '
+        'return separate candidates for "Copper Compass" and "Lantern Keep" with their own supporting source_item_ids.\n'
+        '- Control codes: text "\\C[2]Copper Compass\\C[0]" -> extract source:"Copper Compass".\n'
+        '- Repeated text: if "Copper Compass" appears in both "s1" and "s2", return one candidate with source_item_ids:["s1","s2"].\n'
+        'Use concise evidence that quotes the relevant phrase or cites the matching input id.\n'
         'Also write a compact chunk_summary in Chinese that summarizes only the visible story events in this chunk. '
         'Use 1-3 sentences, avoid invented continuity, and leave chunk_summary empty if the lines do not contain usable story content. '
-        'When chunk_summary is non-empty, set summary_evidence_item_ids to one or more input ids that support it; '
+        'When chunk_summary is non-empty, set summary_evidence_item_ids to one or more input ids from TARGET LINES that support it; '
         'otherwise use an empty array. Return JSON only.'
     )
 
@@ -1131,8 +1158,9 @@ def build_keyword_user_prompt(units):
         'Return a JSON object with candidates, chunk_summary, and summary_evidence_item_ids. '
         'Each candidate must include source, suggested_target, category, confidence, evidence, and source_item_ids; '
         'confidence must be a JSON number between 0 and 1 (for example 0.9), never a text label. '
-        'source_item_ids must contain at least one TARGET LINES id. A non-empty chunk_summary must cite at least one '
-        'TARGET LINES id in summary_evidence_item_ids.'
+        '`source` must be extracted from `text` only (never `file`, `source_locator`, `occurrence_id`, or `id`). '
+        'source_item_ids must contain at least one exact TARGET LINES `id` that supports `source`. '
+        'A non-empty chunk_summary must cite at least one TARGET LINES `id` in summary_evidence_item_ids.'
     )
 
 
@@ -1201,15 +1229,25 @@ def build_keyword_schema(max_candidates_per_chunk=12):
             'required': ['source', 'suggested_target', 'category', 'confidence', 'evidence', 'source_item_ids'],
             'additionalProperties': False,
             'properties': {
-                'source': {'type': 'string'},
-                'suggested_target': {'type': 'string'},
+                'source': {
+                    'type': 'string',
+                    'description': 'Exact source term or phrase from item text only; never a file path, locator, or item id.',
+                },
+                'suggested_target': {
+                    'type': 'string',
+                    'description': 'Suggested target-language rendering for the source term.',
+                },
                 'category': {'type': 'string'},
                 'confidence': {'type': 'number'},
-                'evidence': {'type': 'string'},
+                'evidence': {
+                    'type': 'string',
+                    'description': 'Concise quote or note explaining why the term appears in the cited item text.',
+                },
                 'source_item_ids': {
                     'type': 'array',
                     'minItems': 1,
                     'items': {'type': 'string'},
+                    'description': 'One or more exact TARGET LINES id values whose text supports this candidate.',
                 },
             },
         },
@@ -1220,10 +1258,14 @@ def build_keyword_schema(max_candidates_per_chunk=12):
         'additionalProperties': False,
         'properties': {
             'candidates': candidate_schema,
-            'chunk_summary': {'type': 'string'},
+            'chunk_summary': {
+                'type': 'string',
+                'description': 'Compact Chinese summary of visible story events in this chunk.',
+            },
             'summary_evidence_item_ids': {
                 'type': 'array',
                 'items': {'type': 'string'},
+                'description': 'Exact TARGET LINES id values supporting chunk_summary.',
             },
         },
     }
@@ -1478,7 +1520,9 @@ def _validate_string_list(
     return [item_id for item_id in cleaned if item_id in expected_set]
 
 
-def _validate_keyword_response(payload, expected_ids, allow_legacy):
+def _validate_keyword_response(payload, expected_ids, allow_legacy, expected_units=None):
+    from quality_review import keyword_evidence
+
     envelope_key, data, legacy_shape = _contract_items(
         payload,
         MODE_KEYWORD_EXTRACTION,
@@ -1497,6 +1541,13 @@ def _validate_keyword_response(payload, expected_ids, allow_legacy):
             message='Response must contain a candidates array.',
         ))
         report.retry_ids = list(expected_ids)
+        report.metadata = {
+            'chunk_summary': '',
+            'summary_evidence_item_ids': [],
+            'quarantined_candidates': [],
+            'chunk_retry_required': True,
+            'chunk_retry_reason': CONTRACT_ENVELOPE_MISSING,
+        }
         return report
     if not isinstance(data, list):
         report.issues.append(_issue(
@@ -1505,7 +1556,20 @@ def _validate_keyword_response(payload, expected_ids, allow_legacy):
             message='candidates must be an array.',
         ))
         report.retry_ids = list(expected_ids)
+        report.metadata = {
+            'chunk_summary': '',
+            'summary_evidence_item_ids': [],
+            'quarantined_candidates': [],
+            'chunk_retry_required': True,
+            'chunk_retry_reason': CONTRACT_ITEMS_NOT_ARRAY,
+        }
         return report
+
+    normalized_units = list(expected_units or [])
+    units_by_id = {
+        str(unit.id): unit for unit in normalized_units if str(getattr(unit, 'id', ''))
+    }
+    expected_set = set(expected_ids)
 
     if isinstance(payload, dict):
         summary = payload.get('chunk_summary')
@@ -1513,6 +1577,7 @@ def _validate_keyword_response(payload, expected_ids, allow_legacy):
     else:
         summary = ''
         evidence_ids = []
+    summary_invalid_type = False
     if not legacy_shape:
         if not isinstance(summary, str):
             report.issues.append(_issue(
@@ -1521,26 +1586,43 @@ def _validate_keyword_response(payload, expected_ids, allow_legacy):
                 message='chunk_summary must be a string.',
             ))
             summary = ''
-        summary_ids = _validate_string_list(
-            evidence_ids,
-            expected_ids=expected_ids,
-            report=report,
-            field_name='summary_evidence_item_ids',
-        )
+            summary_invalid_type = True
+        raw_summary_ids = evidence_ids if isinstance(evidence_ids, list) else None
+        if raw_summary_ids is None or any(not isinstance(item, str) for item in raw_summary_ids):
+            report.diagnostics.append(_issue(
+                CONTRACT_INVALID_FIELD_TYPE,
+                field_name='summary_evidence_item_ids',
+                message='summary_evidence_item_ids must be an array of strings.',
+            ))
+            summary_ids = []
+            unknown_summary_ids = []
+        else:
+            cleaned_summary_ids = [item for item in raw_summary_ids if item.strip()]
+            summary_ids = [item for item in cleaned_summary_ids if item in expected_set]
+            unknown_summary_ids = [item for item in cleaned_summary_ids if item not in expected_set]
+            if unknown_summary_ids and summary_ids:
+                report.diagnostics.append(_issue(
+                    keyword_evidence.DIAG_PARTIAL_UNKNOWN_SUMMARY_ID,
+                    field_name='summary_evidence_item_ids',
+                    message='Dropped unknown summary evidence ids while preserving valid summary.',
+                ))
+            elif unknown_summary_ids:
+                report.diagnostics.append(_issue(
+                    CONTRACT_UNKNOWN_SOURCE_ID,
+                    field_name='summary_evidence_item_ids',
+                    message='summary_evidence_item_ids contained only unknown ids.',
+                ))
     else:
         summary = summary if isinstance(summary, str) else ''
         summary_ids = evidence_ids if isinstance(evidence_ids, list) else []
+
     normalized_summary = compact_text(summary)
     if not legacy_shape and normalized_summary and not summary_ids:
-        report.issues.append(_issue(
-            CONTRACT_MISSING_FIELD,
+        report.diagnostics.append(_issue(
+            keyword_evidence.DIAG_SUMMARY_EVIDENCE_MISSING,
             field_name='summary_evidence_item_ids',
-            message='A non-empty chunk_summary must cite at least one requested id.',
+            message='A non-empty chunk_summary did not cite any valid requested id.',
         ))
-    report.metadata = {
-        'chunk_summary': normalized_summary,
-        'summary_evidence_item_ids': summary_ids,
-    }
 
     required = {
         'source': str,
@@ -1551,9 +1633,13 @@ def _validate_keyword_response(payload, expected_ids, allow_legacy):
         'source_item_ids': list,
     }
     valid_candidates = []
+    quarantined_candidates = []
+    structural_errors = 0
+
     for index, raw_item in enumerate(data):
         if not isinstance(raw_item, dict):
-            report.issues.append(_issue(
+            structural_errors += 1
+            report.diagnostics.append(_issue(
                 CONTRACT_ITEM_NOT_OBJECT,
                 result_index=index,
                 message='Keyword candidate must be an object.',
@@ -1565,7 +1651,8 @@ def _validate_keyword_response(payload, expected_ids, allow_legacy):
         item_valid = True
         for field_name, expected_type in required.items():
             if field_name not in candidate_input:
-                report.issues.append(_issue(
+                structural_errors += 1
+                report.diagnostics.append(_issue(
                     CONTRACT_MISSING_FIELD,
                     result_index=index,
                     field_name=field_name,
@@ -1577,7 +1664,8 @@ def _validate_keyword_response(payload, expected_ids, allow_legacy):
                 field_name == 'confidence'
                 and isinstance(candidate_input[field_name], bool)
             ):
-                report.issues.append(_issue(
+                structural_errors += 1
+                report.diagnostics.append(_issue(
                     CONTRACT_INVALID_FIELD_TYPE,
                     result_index=index,
                     field_name=field_name,
@@ -1585,59 +1673,175 @@ def _validate_keyword_response(payload, expected_ids, allow_legacy):
                 ))
                 item_valid = False
         if not item_valid:
+            quarantined_candidates.append({
+                'source': compact_text(str(candidate_input.get('source') or '')),
+                'suggested_target': compact_text(str(candidate_input.get('suggested_target') or '')),
+                'category': compact_text(str(candidate_input.get('category') or 'other')).lower() or 'other',
+                'confidence': coerce_keyword_confidence(candidate_input.get('confidence')),
+                'evidence': compact_text(str(candidate_input.get('evidence') or '')),
+                'raw_source_item_ids': (
+                    list(candidate_input.get('source_item_ids') or [])
+                    if isinstance(candidate_input.get('source_item_ids'), list)
+                    else []
+                ),
+                'source_item_ids': [],
+                'valid_source_item_ids': [],
+                'unknown_source_item_ids': [],
+                'suggested_item_ids': [],
+                'cited_texts': [],
+                'review_status': 'quarantined',
+                'quarantine_reasons': ['candidate_schema_invalid'],
+            })
             continue
         source = compact_text(candidate_input['source'])
         if not source:
-            report.issues.append(_issue(
+            structural_errors += 1
+            report.diagnostics.append(_issue(
                 CONTRACT_MISSING_FIELD,
                 result_index=index,
                 field_name='source',
                 message='Candidate source must not be empty.',
             ))
             continue
+
         raw_source_ids = candidate_input['source_item_ids']
-        if not raw_source_ids and not legacy_shape:
-            report.issues.append(_issue(
-                CONTRACT_MISSING_FIELD,
+        non_string_ids = any(not isinstance(item, str) for item in raw_source_ids)
+        if non_string_ids:
+            structural_errors += 1
+            report.diagnostics.append(_issue(
+                CONTRACT_INVALID_FIELD_TYPE,
                 result_index=index,
                 field_name='source_item_ids',
-                message='Candidate source_item_ids must cite at least one requested id.',
+                message='source_item_ids must be an array of strings.',
             ))
-            continue
-        if legacy_shape and not raw_source_ids:
-            normalized = normalize_keyword_results(
-                {'candidates': [candidate_input]}
-            )
-            if normalized:
-                valid_candidates.append(normalized[0])
-            continue
-        source_ids = _validate_string_list(
-            raw_source_ids,
-            expected_ids=expected_ids,
-            report=report,
-            field_name='source_item_ids',
-            result_index=index,
+            raw_source_ids = [item for item in raw_source_ids if isinstance(item, str)]
+        normalized_list = normalize_keyword_results(
+            {'candidates': [{**candidate_input, 'source_item_ids': raw_source_ids}]}
         )
-        if len(source_ids) != len(raw_source_ids):
+        if not normalized_list:
             continue
-        candidate = candidate_input
-        candidate['source_item_ids'] = source_ids
-        normalized = normalize_keyword_results({'candidates': [candidate]})
-        if normalized:
-            valid_candidates.append(normalized[0])
+        normalized_candidate = normalized_list[0]
+
+        if units_by_id:
+            evidence_result = keyword_evidence.validate_keyword_candidate_evidence(
+                normalized_candidate,
+                units_by_id,
+                normalized_units,
+                allow_legacy_unindexed=legacy_shape,
+            )
+            if evidence_result.accepted and evidence_result.candidate is not None:
+                valid_candidates.append(evidence_result.candidate)
+                for warning_code in evidence_result.warnings:
+                    report.diagnostics.append(_issue(
+                        warning_code,
+                        result_index=index,
+                        field_name='source_item_ids',
+                        message='Dropped unknown source_item_id alongside valid evidence.',
+                    ))
+            elif evidence_result.quarantine_entry is not None:
+                quarantined_candidates.append(evidence_result.quarantine_entry)
+                for reason in evidence_result.reasons:
+                    report.diagnostics.append(_issue(
+                        reason,
+                        result_index=index,
+                        field_name='source',
+                        message='Candidate quarantined pending offline human review.',
+                    ))
+        else:
+            # No unit texts supplied (pure ID-list caller): keep legacy ID checks.
+            if not raw_source_ids and not legacy_shape:
+                quarantined_candidates.append({
+                    **normalized_candidate,
+                    'raw_source_item_ids': [],
+                    'valid_source_item_ids': [],
+                    'unknown_source_item_ids': [],
+                    'suggested_item_ids': [],
+                    'cited_texts': [],
+                    'review_status': 'quarantined',
+                    'quarantine_reasons': [keyword_evidence.REASON_MISSING_SOURCE_ITEM_IDS],
+                })
+                report.diagnostics.append(_issue(
+                    keyword_evidence.REASON_MISSING_SOURCE_ITEM_IDS,
+                    result_index=index,
+                    field_name='source_item_ids',
+                    message='Candidate source_item_ids must cite at least one requested id.',
+                ))
+                continue
+            if legacy_shape and not raw_source_ids:
+                valid_candidates.append(normalized_candidate)
+                continue
+            valid_ids = [item for item in raw_source_ids if item in expected_set]
+            unknown_ids = [item for item in raw_source_ids if item not in expected_set]
+            if not valid_ids:
+                quarantined_candidates.append({
+                    **normalized_candidate,
+                    'raw_source_item_ids': list(raw_source_ids),
+                    'source_item_ids': [],
+                    'valid_source_item_ids': [],
+                    'unknown_source_item_ids': unknown_ids,
+                    'suggested_item_ids': [],
+                    'cited_texts': [],
+                    'review_status': 'quarantined',
+                    'quarantine_reasons': [keyword_evidence.REASON_UNKNOWN_SOURCE_ITEM_ID],
+                })
+                report.diagnostics.append(_issue(
+                    keyword_evidence.REASON_UNKNOWN_SOURCE_ITEM_ID,
+                    result_index=index,
+                    field_name='source_item_ids',
+                    message='Evidence id was not present in the request.',
+                ))
+                continue
+            accepted = dict(normalized_candidate)
+            accepted['source_item_ids'] = valid_ids
+            if unknown_ids:
+                accepted['trimmed_unknown_source_item_ids'] = unknown_ids
+                report.diagnostics.append(_issue(
+                    keyword_evidence.DIAG_PARTIAL_UNKNOWN_SOURCE_ID,
+                    result_index=index,
+                    field_name='source_item_ids',
+                    message='Dropped unknown source_item_id alongside valid evidence.',
+                ))
+            valid_candidates.append(accepted)
+
+    # Trigger a whole-chunk retry ONLY for chunk-level unrecoverable failures,
+    # never for individual quarantined evidence defects.
+    all_structurally_broken = bool(
+        data
+        and structural_errors > 0
+        and not valid_candidates
+        and not any(
+            not ('candidate_schema_invalid' in (entry.get('quarantine_reasons') or ()))
+            for entry in quarantined_candidates
+        )
+        and not normalized_summary
+    )
+    chunk_retry_required = bool(summary_invalid_type and not valid_candidates and not quarantined_candidates) or all_structurally_broken
+    chunk_retry_reason = ''
+    if all_structurally_broken:
+        chunk_retry_reason = 'all_candidates_structurally_invalid'
+        report.issues.append(_issue(
+            CONTRACT_INVALID_FIELD_TYPE,
+            field_name=envelope_key,
+            message='No structurally valid keyword candidates could be recovered from this chunk.',
+        ))
+    elif chunk_retry_required:
+        chunk_retry_reason = CONTRACT_INVALID_FIELD_TYPE
+
+    report.metadata = {
+        'chunk_summary': normalized_summary,
+        'summary_evidence_item_ids': summary_ids,
+        'quarantined_candidates': quarantined_candidates,
+        'chunk_retry_required': chunk_retry_required,
+        'chunk_retry_reason': chunk_retry_reason,
+    }
     report.items = valid_candidates
     report.valid_ids = sorted({
         item_id
         for candidate in valid_candidates
         for item_id in candidate.get('source_item_ids', [])
     })
-    if report.issues:
-        implicated = {
-            issue.item_id for issue in report.issues if issue.item_id in set(expected_ids)
-        }
-        report.retry_ids = [
-            item_id for item_id in expected_ids if item_id in implicated
-        ] or list(expected_ids)
+    if chunk_retry_required:
+        report.retry_ids = list(expected_ids)
     return report
 
 
@@ -1648,9 +1852,15 @@ def validate_model_response(payload, *, mode=MODE_TRANSLATION, expected_units=No
     historical bare-array artifacts readable, while every item is still checked
     for required fields, exact IDs, duplicates, types, and empty translations.
     """
-    expected_ids = _contract_expected_ids(expected_units or [], mode)
+    normalized_units = units_from_items(expected_units or [], mode)
+    expected_ids = [str(unit.id) for unit in normalized_units if str(unit.id)]
     if mode == MODE_KEYWORD_EXTRACTION:
-        return _validate_keyword_response(payload, expected_ids, allow_legacy)
+        return _validate_keyword_response(
+            payload,
+            expected_ids,
+            allow_legacy,
+            expected_units=normalized_units,
+        )
     return _validate_id_results(payload, mode, expected_ids, allow_legacy)
 
 

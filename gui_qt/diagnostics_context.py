@@ -1053,6 +1053,16 @@ def build_cli_commands(
                 ),
             )
         )
+        commands.append(
+            DiagnosticsCommand(
+                label="离线复核关键词证据（只读）",
+                command=format_cli_command(
+                    python_exe,
+                    batch_script_path,
+                    ["review-keywords", manifest_path],
+                ),
+            )
+        )
         keyword_export = manifest.get("keyword_export")
         if isinstance(keyword_export, dict):
             jsonl_path = keyword_export.get("jsonl_path")

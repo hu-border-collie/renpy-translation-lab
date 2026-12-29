@@ -15,8 +15,8 @@
         "chapter01/keywords.rpy:2:keyword:0",
         "chapter01/keywords.rpy:5:keyword:1"
       ],
-      "system_instruction_sha256": "9f4020722b63940d1daea0b040cbecdb871c8a778382ae57a625501e9ff323c7",
-      "user_prompt_sha256": "0efd44ea349438376d31a5cd1bed0eb97e7aa603733d791cbe41cacdac0be6ec",
+      "system_instruction_sha256": "95120b55b6c7955334cb46175dba5e4fa6ef65c30dce99aded2af1a6847688ad",
+      "user_prompt_sha256": "d3ae579d68c3c66ecadfa0fffd7dac59f54a7b210e846eb5ee2635f0b819b268",
       "generation_config": {
         "keys": [
           "max_output_tokens",
@@ -53,10 +53,12 @@
                 "additionalProperties": false,
                 "properties": {
                   "source": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Exact source term or phrase from item text only; never a file path, locator, or item id."
                   },
                   "suggested_target": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Suggested target-language rendering for the source term."
                   },
                   "category": {
                     "type": "string"
@@ -65,26 +67,30 @@
                     "type": "number"
                   },
                   "evidence": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Concise quote or note explaining why the term appears in the cited item text."
                   },
                   "source_item_ids": {
                     "type": "array",
                     "minItems": 1,
                     "items": {
                       "type": "string"
-                    }
+                    },
+                    "description": "One or more exact TARGET LINES id values whose text supports this candidate."
                   }
                 }
               }
             },
             "chunk_summary": {
-              "type": "string"
+              "type": "string",
+              "description": "Compact Chinese summary of visible story events in this chunk."
             },
             "summary_evidence_item_ids": {
               "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "description": "Exact TARGET LINES id values supporting chunk_summary."
             }
           }
         }
@@ -105,8 +111,8 @@
         "chapter01/keywords.rpy:9:keyword:2",
         "chapter01/keywords.rpy:12:keyword:3"
       ],
-      "system_instruction_sha256": "9f4020722b63940d1daea0b040cbecdb871c8a778382ae57a625501e9ff323c7",
-      "user_prompt_sha256": "8ec1764489cbc141f778b6765d9cac46424bcbd49d340764740ca4c7df6424a1",
+      "system_instruction_sha256": "95120b55b6c7955334cb46175dba5e4fa6ef65c30dce99aded2af1a6847688ad",
+      "user_prompt_sha256": "286782bdcb0d91d0ff9e96b9d25ce476e309d730a6a1859a359320320c7d804a",
       "generation_config": {
         "keys": [
           "max_output_tokens",
@@ -143,10 +149,12 @@
                 "additionalProperties": false,
                 "properties": {
                   "source": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Exact source term or phrase from item text only; never a file path, locator, or item id."
                   },
                   "suggested_target": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Suggested target-language rendering for the source term."
                   },
                   "category": {
                     "type": "string"
@@ -155,26 +163,30 @@
                     "type": "number"
                   },
                   "evidence": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Concise quote or note explaining why the term appears in the cited item text."
                   },
                   "source_item_ids": {
                     "type": "array",
                     "minItems": 1,
                     "items": {
                       "type": "string"
-                    }
+                    },
+                    "description": "One or more exact TARGET LINES id values whose text supports this candidate."
                   }
                 }
               }
             },
             "chunk_summary": {
-              "type": "string"
+              "type": "string",
+              "description": "Compact Chinese summary of visible story events in this chunk."
             },
             "summary_evidence_item_ids": {
               "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "description": "Exact TARGET LINES id values supporting chunk_summary."
             }
           }
         }

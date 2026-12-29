@@ -66,6 +66,9 @@ SYNC_KEYWORD_COPY = {
     'valid_progress': '完整有效请求块：{current}/{total}（{percent:.1f}%）',
     'incomplete_responses': '响应不完整：{count} 个请求块',
     'candidates': '关键词候选：{count:,} 个',
+    'quarantined_candidates': '待复核隔离候选：{count:,} 个',
+    'processed_chunks': '已处理请求块：{parsed}/{expected}',
+    'whole_chunk_retries': '整块重试：{count} 次',
     'summaries': '剧情概要：{count:,} 条',
 }
 SYNC_REVISION_COPY = {

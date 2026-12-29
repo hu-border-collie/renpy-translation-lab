@@ -255,6 +255,7 @@ MACHINE_OUTPUT_COMMANDS = frozenset(
         'sync-revisions',
         'build-keywords',
         'export-keywords',
+        'review-keywords',
         'sync-keywords',
         'bootstrap-rag',
         'bootstrap-source-index',
@@ -298,6 +299,7 @@ EXPLICIT_TARGET_COMMANDS = frozenset(
         'quality-report',
         'preview-revisions',
         'export-keywords',
+        'review-keywords',
         'final-review-status',
         'final-review-export',
         'final-review-resume',
@@ -337,6 +339,7 @@ OFFLINE_BATCH_COMMANDS = frozenset(
         'build-retry',
         'merge-retry',
         'export-keywords',
+        'review-keywords',
         'merge-keywords-to-glossary',
     }
 )
@@ -10648,6 +10651,7 @@ def write_keyword_markdown(path, candidates, summary):
         '# Keyword Candidates',
         '',
         f"- Candidate count: {len(candidates)}",
+        f"- Quarantined candidates pending review: {summary.get('quarantined_candidate_count', 0)}",
         f"- Parsed chunks: {summary.get('parsed_chunks', 0)}/{summary.get('expected_chunks', summary.get('result_rows', 0))}",
         f"- Missing chunk rows: {summary.get('missing_chunk_rows', 0)}",
         f"- Ambiguous provenance candidates: {summary.get('ambiguous_provenance_candidates', 0)}",
@@ -10681,6 +10685,72 @@ def write_keyword_markdown(path, candidates, summary):
         )
     with open(path, 'w', encoding='utf-8') as handle:
         handle.write('\n'.join(lines) + '\n')
+
+
+def write_keyword_review_markdown(path, quarantined_candidates, summary):
+    """Write quarantined keyword candidates for offline human review."""
+    lines = [
+        '# Keyword Candidates Pending Review (Quarantined)',
+        '',
+        f"- Quarantined count: {len(quarantined_candidates)}",
+        f"- Quarantine reasons: {summary.get('quarantined_reason_counts', {})}",
+        f"- Parsed chunks: {summary.get('parsed_chunks', 0)}/{summary.get('expected_chunks', summary.get('result_rows', 0))}",
+        '',
+        'These entries are isolated and will NOT enter glossary.json without manual review.',
+        '',
+        '| Source | Suggested target | Reasons | Raw IDs | Suggested IDs | Files | Cited text |',
+        '| --- | --- | --- | --- | --- | --- | --- |',
+    ]
+    for item in quarantined_candidates:
+        files = ', '.join(item.get('source_files') or [])
+        lines.append(
+            '| '
+            + ' | '.join(
+                [
+                    markdown_escape_cell(item.get('source')),
+                    markdown_escape_cell(item.get('suggested_target')),
+                    markdown_escape_cell(', '.join(item.get('quarantine_reasons') or [])),
+                    markdown_escape_cell(', '.join(item.get('raw_source_item_ids') or [])),
+                    markdown_escape_cell(', '.join(item.get('suggested_item_ids') or [])),
+                    markdown_escape_cell(files),
+                    markdown_escape_cell(' / '.join(item.get('cited_texts') or [])),
+                ]
+            )
+            + ' |'
+        )
+    with open(path, 'w', encoding='utf-8') as handle:
+        handle.write('\n'.join(lines) + '\n')
+
+
+def _merge_quarantined_candidate(existing, incoming):
+    for field in (
+        'quarantine_reasons',
+        'chunk_keys',
+        'source_files',
+        'raw_source_item_ids',
+        'source_item_ids',
+        'valid_source_item_ids',
+        'unknown_source_item_ids',
+        'suggested_item_ids',
+        'cited_texts',
+    ):
+        values = list(existing.get(field) or [])
+        for value in incoming.get(field) or []:
+            if value not in values:
+                values.append(value)
+        existing[field] = values
+    if 'source_lines' in existing or 'source_lines' in incoming:
+        existing['source_lines'] = sorted(
+            {*(existing.get('source_lines') or []), *(incoming.get('source_lines') or [])}
+        )
+    if 'source_locations' in existing or 'source_locations' in incoming:
+        locations = list(existing.get('source_locations') or [])
+        for loc in incoming.get('source_locations') or []:
+            if loc not in locations:
+                locations.append(loc)
+        existing['source_locations'] = locations
+    existing['occurrences'] = int(existing.get('occurrences', 1)) + int(incoming.get('occurrences', 1))
+    return existing
 
 
 def write_keyword_summary_markdown(path, summaries, summary):
@@ -10720,24 +10790,13 @@ def write_keyword_summary_markdown(path, summaries, summary):
         handle.write('\n'.join(lines) + '\n')
 
 
-def export_keyword_candidates(
-    target=None,
-    output_jsonl='',
-    output_markdown='',
-    output_summary_jsonl='',
-    output_summary_markdown='',
-):
-    manifest = load_manifest(target)
-    require_manifest_mode(manifest, MANIFEST_MODE_KEYWORD_EXTRACTION, 'export-keywords')
-    from execution.mv_preprocessing import require_keyword_material
-    require_keyword_material(legacy, manifest)
-    result_path = resolve_manifest_result_path(manifest)
-    if not os.path.isfile(result_path):
-        raise SystemExit('Result JSONL not found. Run download first.')
-
+def _collect_keyword_export_from_rows(manifest, rows, *, include_history=True):
+    """Aggregate valid candidates, quarantined review rows, and summaries offline."""
     chunk_map = {chunk['key']: chunk for chunk in manifest.get('chunks', [])}
     processed_keys = set()
     merged_candidates = {}
+    merged_quarantined = {}
+    sync_summary = manifest.get('sync_summary') if isinstance(manifest.get('sync_summary'), dict) else {}
     summary = {
         'expected_chunks': len(chunk_map),
         'result_rows': 0,
@@ -10745,6 +10804,15 @@ def export_keyword_candidates(
         'parsed_chunks': 0,
         'candidate_count_raw': 0,
         'candidate_count_deduped': 0,
+        'quarantined_candidate_count_raw': 0,
+        'quarantined_candidate_count': 0,
+        'quarantined_reason_counts': {},
+        'whole_chunk_retry_requests': int(
+            sync_summary.get('whole_chunk_retry_requests')
+            or sync_summary.get('targeted_retry_requests')
+            or 0
+        ),
+        'retry_reason_counts': dict(sync_summary.get('retry_reason_counts') or {}),
         'chunk_row_errors': 0,
         'unknown_chunk_keys': 0,
         'missing_response_chunks': 0,
@@ -10757,109 +10825,158 @@ def export_keyword_candidates(
     }
     chunk_summaries = []
 
-    with open(result_path, 'r', encoding='utf-8') as handle:
-        for raw_line in handle:
-            line = raw_line.strip()
-            if not line:
-                continue
-            summary['result_rows'] += 1
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                summary['chunk_row_errors'] += 1
-                bump_counter(summary['reason_counts'], 'invalid_result_jsonl_row')
-                continue
-            key = row.get('key')
-            chunk = chunk_map.get(key)
-            if not chunk:
-                summary['unknown_chunk_keys'] += 1
-                bump_counter(summary['reason_counts'], 'unknown_chunk_key')
-                continue
-            processed_keys.add(key)
-            if row.get('error'):
-                summary['chunk_row_errors'] += 1
-                bump_counter(summary['reason_counts'], 'row_error')
-                continue
-            response_text = extract_text_from_response_payload(row.get('response', {}))
-            if not response_text and not isinstance(row.get('normalized_response'), dict):
-                summary['parse_errors'] += 1
-                summary['missing_response_chunks'] += 1
-                bump_counter(
-                    summary['reason_counts'],
-                    translation_core.CONTRACT_EMPTY_RESPONSE_TEXT,
-                )
-                continue
-            try:
-                payload = result_row_contract_payload(row)
-                contract = validate_result_contract(
-                    payload,
-                    translation_core.MODE_KEYWORD_EXTRACTION,
-                    chunk.get('items') or [],
-                )
-                record_contract_reasons(summary, contract)
-                keyword_payload = contract.to_envelope()
-                candidates = contract.items
-            except Exception as exc:
-                summary['parse_errors'] += 1
-                bump_counter(
-                    summary['reason_counts'],
-                    contract_error_reason(exc, 'failed_to_parse_keyword_json'),
-                )
-                continue
+    for row in rows:
+        if row is None:
+            summary['chunk_row_errors'] += 1
+            bump_counter(summary['reason_counts'], 'invalid_result_jsonl_row')
+            continue
+        summary['result_rows'] += 1
+        key = row.get('key')
+        chunk = chunk_map.get(key)
+        if not chunk:
+            summary['unknown_chunk_keys'] += 1
+            bump_counter(summary['reason_counts'], 'unknown_chunk_key')
+            continue
+        processed_keys.add(key)
+        if row.get('error'):
+            summary['chunk_row_errors'] += 1
+            bump_counter(summary['reason_counts'], 'row_error')
+            continue
+        response_text = extract_text_from_response_payload(row.get('response', {}))
+        if not response_text and not isinstance(row.get('normalized_response'), dict):
+            summary['parse_errors'] += 1
+            summary['missing_response_chunks'] += 1
+            bump_counter(
+                summary['reason_counts'],
+                translation_core.CONTRACT_EMPTY_RESPONSE_TEXT,
+            )
+            continue
+        try:
+            payload = result_row_contract_payload(row)
+            contract = validate_result_contract(
+                payload,
+                translation_core.MODE_KEYWORD_EXTRACTION,
+                chunk.get('items') or [],
+            )
+            record_contract_reasons(summary, contract)
+            keyword_payload = contract.to_envelope()
+            candidates = contract.items
+            quarantined_rows = list(contract.metadata.get('quarantined_candidates') or [])
+            # Preserve any quarantined records already attached to normalized_response
+            # (e.g., schema-invalid items dropped before first_pass merge).
+            existing_norm = row.get('normalized_response')
+            if isinstance(existing_norm, dict) and isinstance(existing_norm.get('quarantined_candidates'), list):
+                seen_q_keys = {
+                    (
+                        compact_text(item.get('source', '')).casefold(),
+                        tuple(item.get('quarantine_reasons') or ()),
+                    )
+                    for item in quarantined_rows
+                    if isinstance(item, dict)
+                }
+                for item in existing_norm['quarantined_candidates']:
+                    if not isinstance(item, dict):
+                        continue
+                    q_key = (
+                        compact_text(item.get('source', '')).casefold(),
+                        tuple(item.get('quarantine_reasons') or ()),
+                    )
+                    if q_key not in seen_q_keys:
+                        seen_q_keys.add(q_key)
+                        quarantined_rows.append(item)
+        except Exception as exc:
+            summary['parse_errors'] += 1
+            bump_counter(
+                summary['reason_counts'],
+                contract_error_reason(exc, 'failed_to_parse_keyword_json'),
+            )
+            continue
 
-            summary['parsed_chunks'] += 1
-            chunk_summary = keyword_payload.get('chunk_summary', '')
-            if chunk_summary:
-                matched_summary_items = match_keyword_items_by_ids(
-                    keyword_payload.get('summary_evidence_item_ids'),
-                    chunk,
-                )
-                if not matched_summary_items:
-                    summary['ambiguous_summary_chunks'] += 1
-                    bump_counter(summary['reason_counts'], 'ambiguous_summary_provenance')
-                summary['chunk_summary_count'] += 1
-                chunk_summaries.append(
-                    {
-                        'key': key,
-                        'file_rel_path': chunk.get('file_rel_path', ''),
-                        'chunk_index': chunk.get('chunk_index', 0),
-                        'line_numbers': chunk.get('line_numbers') or [],
-                        'chunk_summary': chunk_summary,
-                        'summary_evidence_item_ids': [
-                            item.get('id') for item in matched_summary_items if item.get('id')
-                        ],
-                        'source_lines': sorted(
-                            {item.get('line_number', 0) for item in matched_summary_items if item.get('line_number')}
-                        ),
-                        **({'source_locations': [item['source_locator'] for item in chunk.get('items', [])],
-                            'evidence_locations': [item['source_locator'] for item in matched_summary_items]}
-                           if manifest.get('mv_preprocessing_identity') else {}),
-                    }
-                )
-            summary['candidate_count_raw'] += len(candidates)
-            for candidate in candidates:
-                matched_items = (match_keyword_items_by_ids(candidate.get('source_item_ids'), chunk)
-                                 if manifest.get('mv_preprocessing_identity') else match_keyword_candidate_items(candidate, chunk))
-                if not matched_items:
-                    summary['ambiguous_provenance_candidates'] += 1
-                    bump_counter(summary['reason_counts'], 'ambiguous_candidate_provenance')
-                enriched = dict(candidate)
-                enriched['source_files'] = [chunk.get('file_rel_path', '')] if chunk.get('file_rel_path') else []
-                enriched['source_lines'] = sorted(
-                    {item.get('line_number', 0) for item in matched_items if item.get('line_number')}
-                )
-                enriched['source_item_ids'] = [
-                    item.get('id') for item in matched_items if item.get('id')
-                ]
-                enriched['evidence_items'] = [candidate['evidence']] if candidate.get('evidence') else []
-                enriched['occurrences'] = 1
-                if manifest.get('mv_preprocessing_identity'):
-                    enriched['source_locations'] = [item['source_locator'] for item in matched_items]
-                key_tuple = keyword_candidate_key(enriched)
-                if key_tuple in merged_candidates:
-                    merge_keyword_candidate(merged_candidates[key_tuple], enriched)
-                else:
-                    merged_candidates[key_tuple] = enriched
+        summary['parsed_chunks'] += 1
+        chunk_summary = keyword_payload.get('chunk_summary', '')
+        if chunk_summary:
+            matched_summary_items = match_keyword_items_by_ids(
+                keyword_payload.get('summary_evidence_item_ids'),
+                chunk,
+            )
+            if not matched_summary_items:
+                summary['ambiguous_summary_chunks'] += 1
+                bump_counter(summary['reason_counts'], 'ambiguous_summary_provenance')
+            summary['chunk_summary_count'] += 1
+            chunk_summaries.append(
+                {
+                    'key': key,
+                    'file_rel_path': chunk.get('file_rel_path', ''),
+                    'chunk_index': chunk.get('chunk_index', 0),
+                    'line_numbers': chunk.get('line_numbers') or [],
+                    'chunk_summary': chunk_summary,
+                    'summary_evidence_item_ids': [
+                        item.get('id') for item in matched_summary_items if item.get('id')
+                    ],
+                    'source_lines': sorted(
+                        {item.get('line_number', 0) for item in matched_summary_items if item.get('line_number')}
+                    ),
+                    **({'source_locations': [item['source_locator'] for item in chunk.get('items', [])],
+                        'evidence_locations': [item['source_locator'] for item in matched_summary_items]}
+                       if manifest.get('mv_preprocessing_identity') else {}),
+                }
+            )
+        summary['candidate_count_raw'] += len(candidates)
+        for candidate in candidates:
+            matched_items = (match_keyword_items_by_ids(candidate.get('source_item_ids'), chunk)
+                             if manifest.get('mv_preprocessing_identity') else match_keyword_candidate_items(candidate, chunk))
+            if not matched_items:
+                summary['ambiguous_provenance_candidates'] += 1
+                bump_counter(summary['reason_counts'], 'ambiguous_candidate_provenance')
+            enriched = dict(candidate)
+            enriched['source_files'] = [chunk.get('file_rel_path', '')] if chunk.get('file_rel_path') else []
+            enriched['source_lines'] = sorted(
+                {item.get('line_number', 0) for item in matched_items if item.get('line_number')}
+            )
+            enriched['source_item_ids'] = [
+                item.get('id') for item in matched_items if item.get('id')
+            ]
+            enriched['evidence_items'] = [candidate['evidence']] if candidate.get('evidence') else []
+            enriched['occurrences'] = 1
+            if manifest.get('mv_preprocessing_identity'):
+                enriched['source_locations'] = [item['source_locator'] for item in matched_items]
+            key_tuple = keyword_candidate_key(enriched)
+            if key_tuple in merged_candidates:
+                merge_keyword_candidate(merged_candidates[key_tuple], enriched)
+            else:
+                merged_candidates[key_tuple] = enriched
+
+        summary['quarantined_candidate_count_raw'] += len(quarantined_rows)
+        for q_item in quarantined_rows:
+            if not isinstance(q_item, dict):
+                continue
+            reasons = [str(r) for r in (q_item.get('quarantine_reasons') or []) if str(r).strip()]
+            for reason in reasons:
+                bump_counter(summary['quarantined_reason_counts'], reason)
+            matched_q_items = match_keyword_items_by_ids(
+                q_item.get('valid_source_item_ids') or q_item.get('source_item_ids'),
+                chunk,
+            )
+            enriched_q = dict(q_item)
+            enriched_q['review_status'] = 'quarantined'
+            enriched_q['quarantine_reasons'] = reasons or ['unverified_evidence']
+            enriched_q['chunk_keys'] = [key]
+            enriched_q['source_files'] = [chunk.get('file_rel_path', '')] if chunk.get('file_rel_path') else []
+            enriched_q['source_lines'] = sorted(
+                {item.get('line_number', 0) for item in matched_q_items if item.get('line_number')}
+            )
+            if manifest.get('mv_preprocessing_identity'):
+                enriched_q['source_locations'] = [item['source_locator'] for item in matched_q_items]
+            enriched_q['occurrences'] = 1
+            q_key_tuple = (
+                compact_text(enriched_q.get('source', '')).casefold(),
+                compact_text(enriched_q.get('suggested_target', '')).casefold(),
+                tuple(sorted(enriched_q['quarantine_reasons'])),
+            )
+            if q_key_tuple in merged_quarantined:
+                _merge_quarantined_candidate(merged_quarantined[q_key_tuple], enriched_q)
+            else:
+                merged_quarantined[q_key_tuple] = enriched_q
 
     missing_keys = set(chunk_map.keys()) - processed_keys
     if missing_keys:
@@ -10871,28 +10988,183 @@ def export_keyword_candidates(
         merged_candidates.values(),
         key=lambda item: (-item.get('confidence', 0.0), item.get('category', ''), item.get('source', '').lower()),
     )
-
-    history_scan = collect_keyword_history_corpus(manifest)
-    candidates = keyword_history.attach_keyword_history_evidence(
-        candidates,
-        history_scan.get('items') or [],
-        source_changed_during_scan=bool(history_scan.get('source_changed_during_scan')),
-        unavailable_reason=str(history_scan.get('reason') or ''),
+    quarantined_candidates = sorted(
+        merged_quarantined.values(),
+        key=lambda item: (
+            ','.join(item.get('quarantine_reasons') or ()),
+            item.get('source', '').lower(),
+        ),
     )
-    history_summary = _keyword_history_summary(candidates, history_scan)
     summary['candidate_count_deduped'] = len(candidates)
-    summary['history_scan_status'] = history_summary['scan_status']
-    summary['history_occurrence_count'] = history_summary['occurrence_count']
-    summary['history_file_count'] = history_summary['file_count']
-    summary['history_source_changed_during_scan'] = history_summary['source_changed_during_scan']
-    summary['history_candidate_status_counts'] = history_summary['candidate_status_counts']
-    summary['history_diagnostic_count'] = history_summary['diagnostic_count']
-    if history_summary['diagnostics']:
-        summary['history_diagnostics'] = history_summary['diagnostics']
-        bump_counter(summary['reason_counts'], 'history_scan_diagnostic', len(history_summary['diagnostics']))
-    for status, count in history_summary['candidate_status_counts'].items():
-        if status != keyword_history.STATUS_CONSISTENT and count:
-            bump_counter(summary['reason_counts'], f'history_{status}', count)
+    summary['quarantined_candidate_count'] = len(quarantined_candidates)
+
+    history_summary = None
+    if include_history:
+        history_scan = collect_keyword_history_corpus(manifest)
+        candidates = keyword_history.attach_keyword_history_evidence(
+            candidates,
+            history_scan.get('items') or [],
+            source_changed_during_scan=bool(history_scan.get('source_changed_during_scan')),
+            unavailable_reason=str(history_scan.get('reason') or ''),
+        )
+        history_summary = _keyword_history_summary(candidates, history_scan)
+        summary['history_scan_status'] = history_summary['scan_status']
+        summary['history_occurrence_count'] = history_summary['occurrence_count']
+        summary['history_file_count'] = history_summary['file_count']
+        summary['history_source_changed_during_scan'] = history_summary['source_changed_during_scan']
+        summary['history_candidate_status_counts'] = history_summary['candidate_status_counts']
+        summary['history_diagnostic_count'] = history_summary['diagnostic_count']
+        if history_summary['diagnostics']:
+            summary['history_diagnostics'] = history_summary['diagnostics']
+            bump_counter(summary['reason_counts'], 'history_scan_diagnostic', len(history_summary['diagnostics']))
+        for status, count in history_summary['candidate_status_counts'].items():
+            if status != keyword_history.STATUS_CONSISTENT and count:
+                bump_counter(summary['reason_counts'], f'history_{status}', count)
+
+    return candidates, quarantined_candidates, chunk_summaries, summary, history_summary
+
+
+def _load_keyword_rows_read_only(manifest):
+    """Read saved keyword result rows without mutating results or checkpoints."""
+    result_path = resolve_manifest_result_path(manifest)
+    if os.path.isfile(result_path):
+        rows = []
+        with open(result_path, 'r', encoding='utf-8') as handle:
+            for raw_line in handle:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    rows.append(None)
+        return rows, result_path, 'results_jsonl'
+
+    # Fall back read-only to saved checkpoint responses when results.jsonl was
+    # not written yet (e.g. an interrupted run).
+    package_dir = Path(manifest.get('_package_dir') or '')
+    completed_dir = package_dir / 'keyword_checkpoint' / 'completed'
+    if completed_dir.is_dir():
+        rows = []
+        for path in sorted(completed_dir.glob('*.json')):
+            try:
+                envelope = json.loads(path.read_text(encoding='utf-8'))
+                payload = envelope.get('payload') if isinstance(envelope, dict) else None
+                result = payload.get('result') if isinstance(payload, dict) else None
+                if isinstance(result, dict):
+                    rows.append(result)
+            except (OSError, json.JSONDecodeError):
+                rows.append(None)
+        return rows, str(completed_dir), 'checkpoint_completed'
+    raise SystemExit('Result JSONL and keyword checkpoint completed rows not found.')
+
+
+def review_keyword_candidates(target=None, output_dir=''):
+    """Offline read-only review of saved keyword extraction responses (#736).
+
+    Never modifies the original manifest, results.jsonl, or keyword checkpoint,
+    and never invokes any model provider.
+    """
+    manifest = load_manifest(target)
+    require_manifest_mode(manifest, MANIFEST_MODE_KEYWORD_EXTRACTION, 'review-keywords')
+    rows, source_path, source_kind = _load_keyword_rows_read_only(manifest)
+    candidates, quarantined, chunk_summaries, summary, _history = _collect_keyword_export_from_rows(
+        manifest,
+        rows,
+        include_history=False,
+    )
+    payload = {
+        'manifest_path': manifest.get('_manifest_path', ''),
+        'source_kind': source_kind,
+        'source_path': source_path,
+        'summary': summary,
+        'valid_candidates': len(candidates),
+        'quarantined_candidates': len(quarantined),
+        'chunk_summaries': len(chunk_summaries),
+    }
+    if output_dir:
+        out_root = os.path.abspath(output_dir)
+        os.makedirs(out_root, exist_ok=True)
+        pkg_dir = os.path.abspath(manifest.get('_package_dir') or '')
+        if pkg_dir and os.path.normcase(out_root) == os.path.normcase(pkg_dir):
+            raise SystemExit('review-keywords --output-dir must be separate from the original package directory.')
+        jsonl_path = os.path.join(out_root, 'keyword_candidates.jsonl')
+        markdown_path = os.path.join(out_root, 'keyword_candidates.md')
+        review_jsonl_path = os.path.join(out_root, 'keyword_candidates_review.jsonl')
+        review_markdown_path = os.path.join(out_root, 'keyword_candidates_review.md')
+        summary_jsonl_path = os.path.join(out_root, 'keyword_chunk_summaries.jsonl')
+        summary_markdown_path = os.path.join(out_root, 'keyword_chunk_summaries.md')
+        with open(jsonl_path, 'w', encoding='utf-8') as handle:
+            for candidate in candidates:
+                serializable = dict(candidate)
+                serializable.pop('evidence_items', None)
+                handle.write(json.dumps(serializable, ensure_ascii=False) + '\n')
+        with open(review_jsonl_path, 'w', encoding='utf-8') as handle:
+            for item in quarantined:
+                handle.write(json.dumps(item, ensure_ascii=False) + '\n')
+        with open(summary_jsonl_path, 'w', encoding='utf-8') as handle:
+            for item in chunk_summaries:
+                handle.write(json.dumps(item, ensure_ascii=False) + '\n')
+        write_keyword_markdown(markdown_path, candidates, summary)
+        write_keyword_review_markdown(review_markdown_path, quarantined, summary)
+        write_keyword_summary_markdown(summary_markdown_path, chunk_summaries, summary)
+        payload.update({
+            'output_dir': out_root,
+            'jsonl_path': jsonl_path,
+            'markdown_path': markdown_path,
+            'review_jsonl_path': review_jsonl_path,
+            'review_markdown_path': review_markdown_path,
+            'summary_jsonl_path': summary_jsonl_path,
+            'summary_markdown_path': summary_markdown_path,
+        })
+
+    print(
+        f'Keyword offline review ({source_kind}): '
+        f'parsed={summary["parsed_chunks"]}/{summary["expected_chunks"]} chunks, '
+        f'valid={len(candidates)}, quarantined={len(quarantined)}, '
+        f'retries={summary["whole_chunk_retry_requests"]}'
+    )
+    if summary['quarantined_reason_counts']:
+        print(f'Quarantine reasons: {summary["quarantined_reason_counts"]}')
+    if summary['retry_reason_counts']:
+        print(f'Retry reasons: {summary["retry_reason_counts"]}')
+    if output_dir:
+        print(f'Review JSONL: {payload["review_jsonl_path"]}')
+        print(f'Review Markdown: {payload["review_markdown_path"]}')
+    return payload
+
+
+def export_keyword_candidates(
+    target=None,
+    output_jsonl='',
+    output_markdown='',
+    output_summary_jsonl='',
+    output_summary_markdown='',
+    output_review_jsonl='',
+    output_review_markdown='',
+):
+    manifest = load_manifest(target)
+    require_manifest_mode(manifest, MANIFEST_MODE_KEYWORD_EXTRACTION, 'export-keywords')
+    from execution.mv_preprocessing import require_keyword_material
+    require_keyword_material(legacy, manifest)
+    result_path = resolve_manifest_result_path(manifest)
+    if not os.path.isfile(result_path):
+        raise SystemExit('Result JSONL not found. Run download first.')
+
+    rows = []
+    with open(result_path, 'r', encoding='utf-8') as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                rows.append(None)
+
+    candidates, quarantined_candidates, chunk_summaries, summary, history_summary = (
+        _collect_keyword_export_from_rows(manifest, rows, include_history=True)
+    )
 
     jsonl_path = resolve_keyword_export_path(manifest, output_jsonl, 'keyword_candidates.jsonl', 'keyword JSONL output')
     markdown_path = resolve_keyword_export_path(manifest, output_markdown, 'keyword_candidates.md', 'keyword Markdown output')
@@ -10908,11 +11180,36 @@ def export_keyword_candidates(
         'keyword_chunk_summaries.md',
         'keyword summary Markdown output',
     )
-    validate_keyword_export_paths(manifest, jsonl_path, markdown_path, summary_jsonl_path, summary_markdown_path)
-    os.makedirs(os.path.dirname(jsonl_path), exist_ok=True)
-    os.makedirs(os.path.dirname(markdown_path), exist_ok=True)
-    os.makedirs(os.path.dirname(summary_jsonl_path), exist_ok=True)
-    os.makedirs(os.path.dirname(summary_markdown_path), exist_ok=True)
+    review_jsonl_path = resolve_keyword_export_path(
+        manifest,
+        output_review_jsonl,
+        'keyword_candidates_review.jsonl',
+        'keyword review JSONL output',
+    )
+    review_markdown_path = resolve_keyword_export_path(
+        manifest,
+        output_review_markdown,
+        'keyword_candidates_review.md',
+        'keyword review Markdown output',
+    )
+    validate_keyword_export_paths(
+        manifest,
+        jsonl_path,
+        markdown_path,
+        summary_jsonl_path,
+        summary_markdown_path,
+        review_jsonl_path,
+        review_markdown_path,
+    )
+    for out_path in (
+        jsonl_path,
+        markdown_path,
+        summary_jsonl_path,
+        summary_markdown_path,
+        review_jsonl_path,
+        review_markdown_path,
+    ):
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(jsonl_path, 'w', encoding='utf-8') as handle:
         for candidate in candidates:
             serializable = dict(candidate)
@@ -10921,8 +11218,12 @@ def export_keyword_candidates(
     with open(summary_jsonl_path, 'w', encoding='utf-8') as handle:
         for item in chunk_summaries:
             handle.write(json.dumps(item, ensure_ascii=False) + '\n')
+    with open(review_jsonl_path, 'w', encoding='utf-8') as handle:
+        for item in quarantined_candidates:
+            handle.write(json.dumps(item, ensure_ascii=False) + '\n')
     write_keyword_markdown(markdown_path, candidates, summary)
     write_keyword_summary_markdown(summary_markdown_path, chunk_summaries, summary)
+    write_keyword_review_markdown(review_markdown_path, quarantined_candidates, summary)
 
     manifest['keyword_exported_at'] = datetime.now().isoformat(timespec='seconds')
     manifest['keyword_export'] = {
@@ -10930,15 +11231,21 @@ def export_keyword_candidates(
         'markdown_path': markdown_path,
         'summary_jsonl_path': summary_jsonl_path,
         'summary_markdown_path': summary_markdown_path,
+        'review_jsonl_path': review_jsonl_path,
+        'review_markdown_path': review_markdown_path,
         'summary': summary,
         'history_evidence': history_summary,
     }
     save_manifest(manifest, update_latest=manifest.get('execution') != 'sync')
 
     print(f'Keyword candidates: {summary["candidate_count_deduped"]} deduped from {summary["candidate_count_raw"]} raw')
+    print(f'Quarantined candidates: {summary["quarantined_candidate_count"]} pending review from {summary["quarantined_candidate_count_raw"]} raw')
+    print(f'Processed chunks: {summary["parsed_chunks"]}/{summary["expected_chunks"]}')
     print(f'Chunk summaries: {summary["chunk_summary_count"]}')
     print(f'JSONL: {jsonl_path}')
     print(f'Markdown: {markdown_path}')
+    print(f'Review JSONL: {review_jsonl_path}')
+    print(f'Review Markdown: {review_markdown_path}')
     print(f'Summary JSONL: {summary_jsonl_path}')
     print(f'Summary Markdown: {summary_markdown_path}')
     print(
@@ -10946,6 +11253,8 @@ def export_keyword_candidates(
         f"{summary['history_occurrence_count']} occurrences, "
         f"statuses={summary['history_candidate_status_counts']}"
     )
+    if summary.get('quarantined_reason_counts'):
+        print(f"Quarantine reasons: {summary['quarantined_reason_counts']}")
     if summary.get('reason_counts'):
         print('Warnings:')
         for name in sorted(summary['reason_counts']):
@@ -18373,7 +18682,7 @@ def _contract_from_sync_result(result, chunk, mode):
 
 def _merge_sync_contract_reports(first, retry, chunk, mode):
     if mode == translation_core.MODE_KEYWORD_EXTRACTION:
-        retry_made_progress = bool(retry.items)
+        retry_made_progress = bool(retry.items) or bool(retry.metadata.get('chunk_summary'))
         merged_items = []
         seen = set()
         for item in [*first.items, *retry.items]:
@@ -18401,6 +18710,25 @@ def _merge_sync_contract_reports(first, retry, chunk, mode):
             mode,
             chunk.get('items') or [],
         )
+        merged_quarantined = []
+        seen_q = set()
+        for entry in [
+            *(first.metadata.get('quarantined_candidates') or []),
+            *(retry.metadata.get('quarantined_candidates') or []),
+            *(merged.metadata.get('quarantined_candidates') or []),
+        ]:
+            if not isinstance(entry, dict):
+                continue
+            q_id = (
+                compact_text(entry.get('source', '')).casefold(),
+                compact_text(entry.get('suggested_target', '')).casefold(),
+                tuple(entry.get('quarantine_reasons') or ()),
+            )
+            if q_id in seen_q:
+                continue
+            seen_q.add(q_id)
+            merged_quarantined.append(entry)
+        merged.metadata['quarantined_candidates'] = merged_quarantined
         merged.diagnostics = list(dict.fromkeys([
             *merged.diagnostics,
             *first.diagnostics,
@@ -18411,7 +18739,7 @@ def _merge_sync_contract_reports(first, retry, chunk, mode):
             *merged.issues,
             *(issue for report in terminal_reports for issue in report.issues),
         ]))
-        if merged.issues:
+        if merged.issues or any(bool(r.metadata.get('chunk_retry_required')) for r in terminal_reports):
             merged.retry_ids = [
                 str(item.get('id') or '')
                 for item in chunk.get('items') or []
@@ -18517,6 +18845,14 @@ def _record_restored_keyword_summary(summary, result_row, chunk):
     if diagnostics.get('targeted_retry_count'):
         summary['targeted_retry_requests'] += 1
         summary['targeted_retry_items'] += len(chunk.get('items') or [])
+        summary['whole_chunk_retry_requests'] = summary.get('whole_chunk_retry_requests', 0) + 1
+        retry_reason = str(diagnostics.get('whole_chunk_retry_reason') or '')
+        if retry_reason:
+            bump_counter(summary.setdefault('retry_reason_counts', {}), retry_reason)
+    summary['quarantined_candidate_count'] = (
+        summary.get('quarantined_candidate_count', 0)
+        + int(diagnostics.get('quarantined_count') or 0)
+    )
     for attempt in attempts:
         record_sync_output_summary(summary, attempt.get('output_diagnostics') or {})
         for field in ('reason_counts', 'diagnostic_counts'):
@@ -18621,6 +18957,9 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             'contract_expected_chunks': len(request_rows),
             'contract_first_pass_complete_chunks': 0,
             'contract_final_complete_chunks': 0,
+            'whole_chunk_retry_requests': 0,
+            'retry_reason_counts': {},
+            'quarantined_candidate_count': 0,
         })
     else:
         summary.update({
@@ -18777,13 +19116,30 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                 if first_contract is not None
                 else [str(item.get('id') or '') for item in chunk.get('items') or []]
             )
-            if contract_mode == translation_core.MODE_KEYWORD_EXTRACTION and (
-                first_error is not None
-                or (first_contract is not None and first_contract.issues)
-            ):
-                retry_ids = [
-                    str(item.get('id') or '') for item in chunk.get('items') or []
-                ]
+            whole_chunk_retry_reason = ''
+            if contract_mode == translation_core.MODE_KEYWORD_EXTRACTION:
+                if first_error is not None:
+                    whole_chunk_retry_reason = contract_error_reason(
+                        first_error,
+                        'response_contract_error',
+                    )
+                    retry_ids = [
+                        str(item.get('id') or '') for item in chunk.get('items') or []
+                    ]
+                elif first_contract is not None and (
+                    first_contract.metadata.get('chunk_retry_required')
+                    or not first_contract.complete
+                ):
+                    whole_chunk_retry_reason = str(
+                        first_contract.metadata.get('chunk_retry_reason')
+                        or (first_contract.issues[0].reason_code if first_contract.issues else '')
+                        or 'chunk_contract_incomplete'
+                    )
+                    retry_ids = [
+                        str(item.get('id') or '') for item in chunk.get('items') or []
+                    ]
+                else:
+                    retry_ids = []
 
             final_contract = first_contract
             if retry_ids:
@@ -18799,9 +19155,20 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                     )
                 summary['targeted_retry_requests'] += 1
                 summary['targeted_retry_items'] += len(retry_chunk.get('items') or [])
-                print(
-                    f"  targeted retry: {len(retry_chunk.get('items') or [])} items"
-                )
+                if keyword_contract:
+                    summary['whole_chunk_retry_requests'] = summary.get('whole_chunk_retry_requests', 0) + 1
+                    bump_counter(
+                        summary.setdefault('retry_reason_counts', {}),
+                        whole_chunk_retry_reason or 'chunk_contract_incomplete',
+                    )
+                    print(
+                        f"  whole-chunk retry (reason={whole_chunk_retry_reason or 'chunk_contract_incomplete'}): "
+                        f"{len(retry_chunk.get('items') or [])} items"
+                    )
+                else:
+                    print(
+                        f"  targeted retry: {len(retry_chunk.get('items') or [])} items"
+                    )
                 if keyword_checkpoint is None:
                     require_keyword_material(legacy, manifest)
                 try:
@@ -18885,6 +19252,13 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                     len(first_contract.valid_ids) if first_contract is not None else 0
                 )
                 diagnostics['targeted_retry_count'] = 1 if retry_ids else 0
+                if keyword_contract:
+                    if whole_chunk_retry_reason:
+                        diagnostics['whole_chunk_retry_reason'] = whole_chunk_retry_reason
+                    summary['quarantined_candidate_count'] = (
+                        summary.get('quarantined_candidate_count', 0)
+                        + int(diagnostics.get('quarantined_count') or 0)
+                    )
                 result_row['contract_diagnostics'] = diagnostics
                 if keyword_contract:
                     summary['contract_final_complete_chunks'] += int(
@@ -18989,6 +19363,14 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             'Model contract chunk completeness: '
             f"{summary['contract_final_complete_chunks']}/"
             f"{summary['contract_expected_chunks']}"
+        )
+        print(
+            'Quarantined candidates pending review: '
+            f"{summary.get('quarantined_candidate_count', 0)}"
+        )
+        print(
+            'Whole-chunk retries: '
+            f"{summary.get('whole_chunk_retry_requests', 0)} requests"
         )
     else:
         unresolved_items = max(
@@ -23969,7 +24351,34 @@ def build_arg_parser():
         default='',
         help='Relative chunk summary Markdown path inside the package.',
     )
+    keyword_export_parser.add_argument(
+        '--review-jsonl',
+        default='',
+        help='Relative quarantined review JSONL path inside the package.',
+    )
+    keyword_export_parser.add_argument(
+        '--review-markdown',
+        default='',
+        help='Relative quarantined review Markdown path inside the package.',
+    )
     add_machine_output_argument(keyword_export_parser)
+
+    keyword_review_parser = subparsers.add_parser(
+        'review-keywords',
+        help='Read-only offline evidence review for saved keyword extraction responses.',
+    )
+    keyword_review_parser.add_argument(
+        'target',
+        nargs='?',
+        default='',
+        help='Keyword manifest path or package dir. Defaults to latest package.',
+    )
+    keyword_review_parser.add_argument(
+        '--output-dir',
+        default='',
+        help='Optional separate directory to write valid and quarantined review reports.',
+    )
+    add_machine_output_argument(keyword_review_parser)
 
     sugarcube_keywords = subparsers.add_parser(
         'sugarcube-keywords', help='Screen reviewed SugarCube text for term candidates offline.',
@@ -28034,6 +28443,14 @@ def _dispatch_command_scoped(parser, args, command):
             output_markdown=args.markdown,
             output_summary_jsonl=args.summary_jsonl,
             output_summary_markdown=args.summary_markdown,
+            output_review_jsonl=getattr(args, 'review_jsonl', ''),
+            output_review_markdown=getattr(args, 'review_markdown', ''),
+        )
+
+    if command == 'review-keywords':
+        return review_keyword_candidates(
+            target=args.target or None,
+            output_dir=args.output_dir,
         )
 
     if command == 'merge-keywords-to-glossary':
@@ -28672,6 +29089,8 @@ def build_machine_success_envelope(command, value, args):
             'manifest_path': manifest_path,
             'jsonl_path': export.get('jsonl_path') or '',
             'markdown_path': export.get('markdown_path') or '',
+            'review_jsonl_path': export.get('review_jsonl_path') or '',
+            'review_markdown_path': export.get('review_markdown_path') or '',
             'summary_jsonl_path': export.get('summary_jsonl_path') or '',
             'summary_markdown_path': export.get('summary_markdown_path') or '',
             'summary': dict(export.get('summary') or {}),
@@ -28685,8 +29104,26 @@ def build_machine_success_envelope(command, value, args):
                 manifest=result['manifest_path'],
                 keyword_candidates=result['jsonl_path'],
                 keyword_candidates_markdown=result['markdown_path'],
+                keyword_candidates_review=result['review_jsonl_path'],
+                keyword_candidates_review_markdown=result['review_markdown_path'],
                 keyword_chunk_summaries=result['summary_jsonl_path'],
                 keyword_chunk_summaries_markdown=result['summary_markdown_path'],
+            ),
+        )
+    elif command == 'review-keywords':
+        review = dict(value or {})
+        return cli_contract.success_envelope(
+            command,
+            status='completed',
+            result=review,
+            artifacts=_nonempty_artifacts(
+                manifest=review.get('manifest_path') or '',
+                keyword_candidates=review.get('jsonl_path') or '',
+                keyword_candidates_markdown=review.get('markdown_path') or '',
+                keyword_candidates_review=review.get('review_jsonl_path') or '',
+                keyword_candidates_review_markdown=review.get('review_markdown_path') or '',
+                keyword_chunk_summaries=review.get('summary_jsonl_path') or '',
+                keyword_chunk_summaries_markdown=review.get('summary_markdown_path') or '',
             ),
         )
     elif command == 'merge-keywords-to-glossary':
@@ -28703,6 +29140,7 @@ def build_machine_success_envelope(command, value, args):
             'skipped_low_confidence': int(summary.get('skipped_low_confidence') or 0),
             'skipped_empty': int(summary.get('skipped_empty') or 0),
             'skipped_user': int(summary.get('skipped_user') or 0),
+            'skipped_quarantined': int(summary.get('skipped_quarantined') or 0),
             'dry_run': dry_run,
             'wrote_glossary': wrote_glossary,
         }

@@ -3245,6 +3245,14 @@ class BatchCliContractTests(unittest.TestCase):
                                 return_value={"status": "ready"},
                             )
                         )
+                    elif command == "review-keywords":
+                        handler_patches.append(
+                            mock.patch.object(
+                                batch,
+                                "review_keyword_candidates",
+                                return_value={"valid_candidates": 0, "quarantined_candidates": 0},
+                            )
+                        )
                     elif command == "merge-keywords-to-glossary":
                         handler_patches.extend(
                             [

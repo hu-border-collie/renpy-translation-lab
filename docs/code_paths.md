@@ -314,7 +314,8 @@
 
 ## 关键词提取与合并
 
-- Batch 提取：CLI `build-keywords` → `submit` → `status` → `download` → `export-keywords`。
+- 关键词提取、证据校验与隔离复核：`quality_review/translation_core.py`、`quality_review/keyword_evidence.py`、`quality_review/keyword_glossary_merge.py`、`tests/quality_review/test_keyword_evidence.py`。
+- Batch 提取：CLI `build-keywords` → `submit` → `status` → `download` → `export-keywords`（只读离线复核：`review-keywords`）。
   GUI `KeywordsPage` → `create_workflow(KEYWORD_EXTRACTION)` →
   `gui_qt/workflows/keyword_workflow.py` 的 `KeywordBatchWorkflow`；导出完成后
   `_copy_keyword_reports_to_game_parent()` 与 `keyword_merge_candidates_path_from_manifest()` 记录候选路径。
