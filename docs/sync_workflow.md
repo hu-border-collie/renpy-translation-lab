@@ -182,7 +182,18 @@ LiteLLM adapter 显式关闭 LiteLLM 和底层 SDK 的自动重试；重试由�
 
 这些 `sync-*` 命令支持 `--output text|json`、`--strict-exit-codes`、`--non-interactive`、`--fields`、`--compact`、`--output-file`；仅这些新命令额外提供 `--json` 作为 `--output json` 的同义写法。`completed_with_errors` 的严格退出码为 `3`，`cancelled/failed` 为 `4`，选择器、freshness 与 schema 错误为 `5`，run busy 为 `6`。
 
-启动前可先运行 `translate-preflight --strategy sync --profile <ID> --output json`：它只扫描项目并构建共享计划，不调用 Provider/embedding，输出条目/chunk 数、上下文来源、成本 / coverage / 已有质量摘要与风险。文本模式在 counts 后打印这三行摘要；`--output json` 仍只输出 envelope。未知价格不显示为 0，stale / 缺失质量报告不显示为通过。质量摘要按执行方式取可验证来源：Batch 读 latest manifest，durable Sync 读最新 run 已完成 `check` 的绑定预览；两者都要求项目与 plan fingerprint 匹配。GUI 的「开始」会先跑该命令并展示同一 payload 的确认框。运行中 GUI 会按本次运行 ID 查询 `sync-status --run-id <RUN>` 来刷新公开快照。
+启动前可先运行 `translate-preflight --strategy sync --profile <ID> --output json`：它只扫描项目并构建共享计划，不调用 Provider/embedding，输出条目/chunk 数、上下文来源、运行预算评估（`run_budget`）、成本 / coverage / 已有质量摘要与风险。文本模式在 counts 后打印预算与三行摘要；`--output json` 仍只输出 envelope。未知价格不显示为 0，stale / 缺失质量报告不显示为通过。质量摘要按执行方式取可验证来源：Batch 读 latest manifest，durable Sync 读最新 run 已完成 `check` 的绑定预览；两者都要求项目与 plan fingerprint 匹配。GUI 的「开始」会先跑该命令并展示同一 payload 的确认框。运行中 GUI 会按本次运行 ID 查询 `sync-status --run-id <RUN>` 来刷新公开快照。
+
+#### 运行预算自动评估与预检保护（#745）
+
+Ren'Py、RPG Maker MV、SugarCube 直启、`sync-derive`、队列与 GUI 共用同一核心评估逻辑（`execution/sync_run_budget.py`）：
+
+- **区分单次超时与整轮时限**：`sync.timeout_seconds`（默认 120 秒）仅限制单次模型请求；`max_elapsed_seconds`（默认 3600 秒）是从首次派发计时的整轮墙钟总时限。`max_total_attempts_per_run`（默认 100 次）限制整轮初次、重试与拆分请求总数。
+- **默认值、覆盖来源与冻结值**：覆盖优先级为命令行（`--max-total-attempts` / `--max-elapsed-seconds` / `--max-in-flight`）> 引擎段（`sugarcube.*` 或可选 `rpgmaker_mv.*`）> 共享 `sync.*` > 内置默认（`100` 次 / `3600` 秒 / 并发 `1`）；队列在未显式配置时使用 `queue_auto`，但**绝不自动扩大**用户已设定的尝试、时限或费用上限。预检和运行快照会分别列明默认值、覆盖来源与实际冻结值。
+- **初次运行与补译派生**：对 `translate-preflight --strategy sync --derive-from <RUN>` 或 `sync-derive <RUN>`，会按当前源快照与复用校验扣除已完全复用的根请求（不重复计入最少请求数），保留部分复用但仍有缺口的请求，并据此计算重试余量（默认按待派发请求数的 10% 向上取整）。
+- **检索前的复用估算**：补译前先检查来源运行的完整性和终态。启用检索时，ID 相同的请求仍可能因参考内容变化而无法复用。预检以 `reuse_provisional` 标记暂估结果，展示无法复用时的首轮请求数。若预算仅在复用成功时够用，请先调整预算或选择 `--allow-segmented-run`。检索后按完整请求与译文校验结果重新计算。关闭检索时直接按实际复用量计算。
+- **并发与历史延迟估算**：只读扫描最近有效运行中已成功请求的真实耗时，结合 `max_in_flight` 估算最小/中位/保守耗时范围；同一模型和提供方的成功样本少于 5 次时，项目历史耗时仅作提示，不据此阻断。
+- **阻断与显式分段**：在付费检索/embedding 和正文派发之前预检。尝试上限确定低于最少请求数，或历史样本充足时估算耗时确定超出整轮时限，会以 `SYNC_RUN_BUDGET_EXHAUSTED` 阻断并给出可操作建议值（此时不产生任何付费调用，也不创建运行目录）。如需按当前上限分批推进，须显式传入 `--allow-segmented-run`；执行器不会自动扩大上限，耗尽后会以 `run_policy.max_attempts` / `run_budget_exhausted.time` / `run_budget_exhausted.cost` 停机并保留已验收结果，随后可使用 `sync-derive <RUN>` 复用结果续译。修改 `sync.max_total_attempts_per_run` / `sync.max_elapsed_seconds` 或 `rpgmaker_mv.*` 不会破坏已有 MV 运行的 freshness 校验或结果复用。
 
 GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式传 `--profile`，启动调用 `sync-start`，完成后自动 `check <RUN>` 生成绑定预览，确认后 `apply <RUN>` 写回；「继续 / 查看最新任务」先 `sync-status --latest` 再按 `next_action` 恢复或检查，「取消任务」单独调用 `sync-cancel`，「停止」只结束本机进程。新建或派生运行已发布 ID 时，GUI 会按该 ID 查询运行记录。存在可复用结果时「复用结果新建任务」调用 `sync-derive`，有 `outcome_unknown` 时默认 `--exclude-unknown`，只有显式确认风险才使用 `--retry-unknown --ack-duplicate-billing-risk`。页面不读取 `state.sqlite3`，也不自行重试或修改 freshness 判定。详见 [GUI 工作台 · 同步执行（耐久）](gui_workbench.md#同步执行耐久)。
 

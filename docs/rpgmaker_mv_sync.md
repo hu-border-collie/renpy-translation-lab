@@ -9,7 +9,7 @@
 | 材料 | 仅限已核对的 [MV 核心与插件组合](engine_adapter.md#rpgmaker-mv-a2)。版本声明冲突保留为未知。未经核对的组合及 MZ 不在支持范围。 |
 | 默认文本 | 地图和公共事件中 101 消息块的 401 正文、102 选项与对应 402 镜像。保护控制码、空消息与分支结构。 |
 | 可选文本 | 须显式启用系统术语白名单或地图显示名。其他数据库、角色名修改、MapInfos 名称回退、插件 UI、动态脚本、滚动文本和图片未覆盖。 |
-| 耐久 Sync | 支持。A4 用真实 DeepSeek 完成[小样本翻译与写回](plans/issue-567-a4-offline-pilot-2026-10-25.md)，随后在独立中文副本原生复测。 |
+| 耐久 Sync | 支持。共用[运行预算自动评估与预检保护](sync_workflow.md#运行预算自动评估与预检保护745)（`sync.max_total_attempts_per_run` / `sync.max_elapsed_seconds` 或 `rpgmaker_mv.*` 覆盖，不破坏 freshness 校验）。A4 用真实 DeepSeek 完成[小样本翻译与写回](plans/issue-567-a4-offline-pilot-2026-10-25.md)，随后在独立中文副本原生复测。 |
 | Gemini Batch | 仅支持具备 `gemini_batch` 能力的 Gemini 直连配置。已用原创固定响应回归，A4 未实测远端 Batch。 |
 | 其他入口 | 外部 Agent 工作包、修订、Ren'Py prepare、Story Memory 与 Project Analysis 注入未开放。 |
 

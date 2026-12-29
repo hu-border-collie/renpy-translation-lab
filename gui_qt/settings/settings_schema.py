@@ -86,6 +86,8 @@ from gui_qt.user_copy import (
     SYNC_CONTEXT_AFTER_COPY,
     SYNC_CONTEXT_BEFORE_COPY,
     SYNC_MACRO_SETTING_FILE_COPY,
+    SYNC_RUN_ATTEMPT_LIMIT_COPY,
+    SYNC_RUN_TIME_LIMIT_COPY,
     SYNC_TIMEOUT_COPY,
     MV_PROJECT_COPY,
     SUGARCUBE_PROJECT_COPY,
@@ -359,6 +361,30 @@ CORE_ADVANCED_SETTING_FIELDS: tuple[SettingField, ...] = (
         "翻译吞吐",
         minimum=MIN_SYNC_TIMEOUT_SECONDS,
         maximum=MAX_SYNC_TIMEOUT_SECONDS,
+    ),
+    SettingField(
+        "sync_max_total_attempts_per_run",
+        ("sync", "max_total_attempts_per_run"),
+        SYNC_RUN_ATTEMPT_LIMIT_COPY["label"],
+        SYNC_RUN_ATTEMPT_LIMIT_COPY["description"],
+        "int",
+        0,
+        "翻译吞吐",
+        minimum=0,
+        maximum=SUGARCUBE_RUN_BUDGET_MAX,
+        inherit_on_null=True,
+    ),
+    SettingField(
+        "sync_max_elapsed_seconds",
+        ("sync", "max_elapsed_seconds"),
+        SYNC_RUN_TIME_LIMIT_COPY["label"],
+        SYNC_RUN_TIME_LIMIT_COPY["description"],
+        "int",
+        0,
+        "翻译吞吐",
+        minimum=0,
+        maximum=SUGARCUBE_RUN_BUDGET_MAX,
+        inherit_on_null=True,
     ),
     SettingField(
         "sync_context_before",
@@ -1663,6 +1689,8 @@ def _existing_raw_accepted_by_runtime(
         return type(raw) is bool
     if field.key in {"sugarcube_candidate_ids", "sugarcube_codex_index_passages", "sugarcube_codex_entry_passages"}:
         return isinstance(raw, list) and all(isinstance(item, str) for item in raw)
+    if field.key in {"sync_max_total_attempts_per_run", "sync_max_elapsed_seconds"}:
+        return raw is None or type(raw) is int
     if field.key in {
         "mv_max_in_flight",
         "keyword_max_in_flight",

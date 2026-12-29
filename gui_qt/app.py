@@ -13612,7 +13612,10 @@ class MainWindow(QMainWindow):
             return
         profile_id = str(pending.get("profile_id") or "")
         if spec.mode == WorkMode.SYNC_TRANSLATION:
-            workflow = SyncTranslationWorkflow.start_new(profile_id=profile_id)
+            workflow = SyncTranslationWorkflow.start_new(
+                profile_id=profile_id,
+                allow_segmented_run=bool(pending.get("allow_segmented_run", False)),
+            )
         else:
             workflow = create_workflow(
                 spec.mode,
@@ -13693,6 +13696,15 @@ class MainWindow(QMainWindow):
             budget_line = copy["run_budget"].format_map(run_budget)
             if "max_in_flight" in run_budget:
                 budget_line += copy["run_concurrency"].format_map(run_budget)
+            if any(
+                key in run_budget
+                for key in ("defaults", "override_sources", "frozen", "attempt_timeout_seconds", "time_estimate", "run_kind")
+            ):
+                from execution.sync_run_budget import format_run_budget_detail_lines
+
+                detail_lines = format_run_budget_detail_lines(run_budget)
+                if detail_lines:
+                    budget_line += "\n".join(detail_lines) + "\n"
         glossary = payload.get("glossary")
         if isinstance(glossary, Mapping) and {
             "matched", "included", "estimated_units", "budget_per_request", "truncated_by_budget",
@@ -16501,6 +16513,34 @@ class MainWindow(QMainWindow):
             envelope_status == "blocked"
             or str(payload.get("status") or "") == "blocked"
         ):
+            from execution.sync_run_budget import is_only_segmentable_budget_blocked
+
+            if (
+                str(payload.get("strategy") or "") == "sync"
+                and is_only_segmentable_budget_blocked(payload)
+            ):
+                reply = message_box_question(
+                    self,
+                    TRANSLATION_PREFLIGHT_COPY["segmented_title"],
+                    TRANSLATION_PREFLIGHT_COPY["segmented_message"].format(facts=facts),
+                    yes_text=TRANSLATION_PREFLIGHT_COPY["segmented_confirm_yes"],
+                    no_text=TRANSLATION_PREFLIGHT_COPY["segmented_confirm_no"],
+                    default="no",
+                )
+                if reply != "yes":
+                    self._pending_translation_start = None
+                    self.statusBar().showMessage(
+                        TRANSLATION_PREFLIGHT_COPY["cancel_hint"],
+                        4000,
+                    )
+                    return
+                pending["allow_segmented_run"] = True
+                expected_identity = pending.get("readiness_identity")
+                QTimer.singleShot(
+                    0,
+                    lambda: self._start_translation_workflow_now(expected_identity=expected_identity),
+                )
+                return
             self._pending_translation_start = None
             message_box_information(
                 self,
@@ -17111,6 +17151,22 @@ class MainWindow(QMainWindow):
             ) == "yes"
         ):
             update = workflow.confirm_query_retry()
+        if (
+            is_sync_translation_workflow and workflow.segmented_run_budget
+            and not self.runner.stop_requested
+        ):
+            from execution.sync_run_budget import format_run_budget_detail_lines
+
+            summary = "\n".join(format_run_budget_detail_lines(workflow.segmented_run_budget))
+            if message_box_question(
+                self,
+                DURABLE_SYNC_RUN_COPY["segmented_retry_title"],
+                DURABLE_SYNC_RUN_COPY["segmented_retry_message"].format(summary=summary),
+                yes_text=DURABLE_SYNC_RUN_COPY["segmented_retry_confirm"],
+                no_text="取消",
+                default="no",
+            ) == "yes":
+                update = workflow.confirm_segmented_run()
         if (
             is_sync_translation_workflow and workflow.rag_confirmation_token
             and not self.runner.stop_requested

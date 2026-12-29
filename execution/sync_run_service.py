@@ -141,6 +141,24 @@ def find_latest_run(root_dir: str | Path) -> str:
     return latest[0]
 
 
+def validate_derive_source(source: SyncRunStore) -> None:
+    """Check source eligibility before retrieval and again when creating the child."""
+    run_id = source.run_id
+    violations = source.verify_integrity()
+    if violations:
+        raise SyncRunError(
+            ErrorCode.SYNC_RUN_STORAGE_ERROR,
+            'source durable run failed integrity verification',
+            safe_details={'run_id': run_id, 'violations': violations[:20]},
+        )
+    if RunStatus(str(source.get_run()['status'])) not in contracts.RUN_TERMINAL_STATES:
+        raise SyncRunError(
+            ErrorCode.SYNC_RUN_STORAGE_ERROR,
+            'derive requires a terminal source run',
+            safe_details={'run_id': run_id},
+        )
+
+
 class SyncRunService:
     """GUI/CLI-neutral facade; all methods return JSON-safe snapshots.
 
@@ -306,19 +324,7 @@ class SyncRunService:
                 'ack_duplicate_billing_risk is only valid with retry_unknown'
             )
         source = SyncRunStore(self.root_dir, run_id)
-        violations = source.verify_integrity()
-        if violations:
-            raise SyncRunError(
-                ErrorCode.SYNC_RUN_STORAGE_ERROR,
-                'source durable run failed integrity verification',
-                safe_details={'run_id': run_id, 'violations': violations[:20]},
-            )
-        if RunStatus(str(source.get_run()['status'])) not in contracts.RUN_TERMINAL_STATES:
-            raise SyncRunError(
-                ErrorCode.SYNC_RUN_STORAGE_ERROR,
-                'derive requires a terminal source run',
-                safe_details={'run_id': run_id},
-            )
+        validate_derive_source(source)
         plan, requests = _plan_build_payload(current_plan_build)
         if not requests:
             raise ValueError('durable Sync derive has no pending translation requests')
@@ -672,15 +678,63 @@ class SyncRunService:
         snapshot = store.build_snapshot()
         try:
             policy_payload = json.loads(store.get_run()['policy_json'] or '{}')
+            frozen_policy = ExecutorPolicy.from_mapping(policy_payload)
+            from execution.sync_retry_policy import (
+                DEFAULT_ATTEMPT_TIMEOUT_SECONDS,
+                DEFAULT_MAX_ELAPSED_SECONDS,
+                DEFAULT_MAX_IN_FLIGHT,
+                DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN,
+            )
             snapshot['policy'] = {
-                'max_in_flight': ExecutorPolicy.from_mapping(policy_payload).max_in_flight,
+                'max_total_attempts_per_run': frozen_policy.max_total_attempts_per_run,
+                'max_elapsed_seconds': (
+                    int(frozen_policy.max_elapsed_seconds)
+                    if float(frozen_policy.max_elapsed_seconds).is_integer()
+                    else frozen_policy.max_elapsed_seconds
+                ),
+                'attempt_timeout_seconds': (
+                    int(frozen_policy.attempt_timeout_seconds)
+                    if float(frozen_policy.attempt_timeout_seconds).is_integer()
+                    else frozen_policy.attempt_timeout_seconds
+                ),
+                'max_in_flight': frozen_policy.max_in_flight,
+                'max_estimated_cost': frozen_policy.max_estimated_cost,
+                'max_actual_cost': frozen_policy.max_actual_cost,
+                'defaults': {
+                    'max_total_attempts_per_run': DEFAULT_MAX_TOTAL_ATTEMPTS_PER_RUN,
+                    'max_elapsed_seconds': int(DEFAULT_MAX_ELAPSED_SECONDS),
+                    'attempt_timeout_seconds': int(DEFAULT_ATTEMPT_TIMEOUT_SECONDS),
+                    'max_in_flight': DEFAULT_MAX_IN_FLIGHT,
+                },
             }
         except (KeyError, TypeError, ValueError):
             pass
-        if snapshot["run_status"] == RunStatus.COMPLETED_WITH_ERRORS.value and any(
-            contracts.REASON_RUN_BUDGET_EXHAUSTED_COST in event["safe_details_json"]
-            for event in store.list_events()
-        ):
+        budget_stop_reason = ''
+        cost_stopped = False
+        for event in store.list_events():
+            raw_details = event.get('safe_details_json') or ''
+            if not raw_details:
+                continue
+            try:
+                details = json.loads(raw_details)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                details = {}
+            reason_code = str(details.get('reason_code') or '') if isinstance(details, Mapping) else ''
+            if reason_code in {
+                contracts.REASON_RUN_POLICY_ATTEMPTS,
+                contracts.REASON_RUN_BUDGET_EXHAUSTED_TIME,
+                contracts.REASON_RUN_BUDGET_EXHAUSTED_COST,
+            }:
+                budget_stop_reason = reason_code
+                if reason_code == contracts.REASON_RUN_BUDGET_EXHAUSTED_COST:
+                    cost_stopped = True
+            elif contracts.REASON_RUN_BUDGET_EXHAUSTED_COST in raw_details:
+                cost_stopped = True
+                if not budget_stop_reason:
+                    budget_stop_reason = contracts.REASON_RUN_BUDGET_EXHAUSTED_COST
+        if budget_stop_reason:
+            snapshot['budget_stop_reason'] = budget_stop_reason
+        if snapshot["run_status"] == RunStatus.COMPLETED_WITH_ERRORS.value and cost_stopped:
             snapshot["queue_cost_stop"] = True
         snapshot['freshness'] = dict(self.freshness_reporter(store) or {})
         snapshot['artifacts'] = {
@@ -861,6 +915,7 @@ def build_production_sync_run_service(
     pricing_config: Mapping[str, Any] | None = None,
     reservation_factory: ReservationFactory | None = None,
     max_in_flight: int | None = None,
+    default_policy: ExecutorPolicy | None = None,
 ) -> SyncRunService:
     """Bind a current-project runtime context to the pure service facade.
 
@@ -950,16 +1005,31 @@ def build_production_sync_run_service(
             'schema_version': 1,
         }]
 
-    default_policy_payload: dict[str, Any] = {
-        'attempt_timeout_seconds': request_runtime.timeout_seconds,
-    }
-    if max_in_flight is not None:
-        from execution.sync_concurrency import validate_concurrency_limit
+    if default_policy is not None:
+        from dataclasses import replace as _replace
+        resolved_default_policy = default_policy
+        if max_in_flight is not None:
+            from execution.sync_concurrency import validate_concurrency_limit
 
-        default_policy_payload['max_in_flight'] = validate_concurrency_limit(
-            max_in_flight,
-            field_name='max_in_flight',
-        )
+            resolved_default_policy = _replace(
+                resolved_default_policy,
+                max_in_flight=validate_concurrency_limit(
+                    max_in_flight,
+                    field_name='max_in_flight',
+                ),
+            )
+    else:
+        default_policy_payload: dict[str, Any] = {
+            'attempt_timeout_seconds': request_runtime.timeout_seconds,
+        }
+        if max_in_flight is not None:
+            from execution.sync_concurrency import validate_concurrency_limit
+
+            default_policy_payload['max_in_flight'] = validate_concurrency_limit(
+                max_in_flight,
+                field_name='max_in_flight',
+            )
+        resolved_default_policy = ExecutorPolicy.from_mapping(default_policy_payload)
     return SyncRunService(
         root_dir,
         backend_factory=backend_factory,
@@ -971,5 +1041,5 @@ def build_production_sync_run_service(
         reuse_validator=execution_context.validate_reused_translation,
         run_artifact_provider=run_artifact_provider,
         run_artifact_kinds=('targets_json',),
-        default_policy=ExecutorPolicy.from_mapping(default_policy_payload),
+        default_policy=resolved_default_policy,
     )

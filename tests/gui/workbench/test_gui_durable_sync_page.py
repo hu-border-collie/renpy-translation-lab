@@ -399,6 +399,165 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         del budget["max_in_flight"]
         self.assertIn("时限 3600 秒", self.window._format_translation_preflight_facts(payload))
 
+    def test_preflight_facts_and_segmented_prompt_distinguish_budget_limits(self) -> None:
+        from foundation import cli_contract
+        from gui_qt.command_dispatch import CommandOutputBuffer
+
+        payload = {
+            "strategy": "sync",
+            "status": "blocked",
+            "run_budget": {
+                "schema_version": 1,
+                "engine": "rpgmaker_mv",
+                "run_kind": "initial",
+                "execution_mode": "direct",
+                "initial_requests": 520,
+                "minimum_requests": 520,
+                "max_total_attempts_per_run": 100,
+                "retry_headroom": 0,
+                "recommended_minimum_attempts": 572,
+                "max_elapsed_seconds": 3600,
+                "attempt_timeout_seconds": 120,
+                "recommended_elapsed_seconds": 10800,
+                "max_in_flight": 1,
+                "defaults": {
+                    "max_total_attempts_per_run": 100,
+                    "max_elapsed_seconds": 3600,
+                    "attempt_timeout_seconds": 120,
+                    "max_in_flight": 1,
+                },
+                "override_sources": {
+                    "max_total_attempts_per_run": "default",
+                    "max_elapsed_seconds": "default",
+                    "attempt_timeout_seconds": "config:sync.timeout_seconds",
+                    "max_in_flight": "default",
+                },
+                "frozen": {
+                    "max_total_attempts_per_run": 100,
+                    "max_elapsed_seconds": 3600,
+                    "attempt_timeout_seconds": 120,
+                    "max_in_flight": 1,
+                },
+                "time_estimate": {
+                    "uncertain": True,
+                    "uncertainty_reason": "no_historical_samples",
+                    "sample_count": 0,
+                    "max_in_flight": 1,
+                    "estimated_min_seconds": 2600,
+                    "estimated_seconds": 10400,
+                    "estimated_max_seconds": 25740,
+                },
+                "blocked": True,
+                "segmented_execution_supported": True,
+            },
+            "risks": [
+                {
+                    "code": "SYNC_RUN_ATTEMPT_BUDGET_INSUFFICIENT",
+                    "severity": "error",
+                    "message": "至少需要 520 次请求，超过上限 100 次",
+                }
+            ],
+        }
+        facts = self.window._format_translation_preflight_facts(payload)
+        self.assertIn("预算来源", facts)
+        self.assertIn("单次请求超时 120 秒", facts)
+        self.assertIn("整轮时限 3600 秒", facts)
+        self.assertIn("无历史延迟样本", facts)
+        self.assertIn("建议值：尝试上限至少 572 次", facts)
+
+        env = cli_contract.success_envelope(
+            "translate-preflight",
+            status="blocked",
+            result=payload,
+        )
+        buf = CommandOutputBuffer(stdout_lines=[json.dumps(env, ensure_ascii=False)])
+        self.window._pending_translation_start = {
+            "mode": WorkMode.SYNC_TRANSLATION,
+            "strategy": "sync",
+            "profile_id": "",
+            "readiness_identity": self.window._readiness_task_identity(),
+        }
+        with (
+            mock.patch("gui_qt.app.message_box_question", return_value="yes") as ask,
+            mock.patch("gui_qt.app.message_box_information") as info,
+            mock.patch("gui_qt.app.QTimer.singleShot") as timer,
+        ):
+            self.window._finish_translate_preflight_command(0, buf)
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args.kwargs.get("default"), "no")
+        info.assert_not_called()
+        self.assertTrue(self.window._pending_translation_start["allow_segmented_run"])
+        timer.assert_called_once()
+
+        # Mixed non-budget blocking error must stay hard-blocked.
+        mixed = dict(payload)
+        mixed["risks"] = [
+            *payload["risks"],
+            {"code": "CREDENTIAL_UNAVAILABLE", "severity": "error", "message": "缺少凭据"},
+        ]
+        env_mixed = cli_contract.success_envelope(
+            "translate-preflight",
+            status="blocked",
+            result=mixed,
+        )
+        buf_mixed = CommandOutputBuffer(stdout_lines=[json.dumps(env_mixed, ensure_ascii=False)])
+        self.window._pending_translation_start = {
+            "mode": WorkMode.SYNC_TRANSLATION,
+            "strategy": "sync",
+            "profile_id": "",
+            "readiness_identity": self.window._readiness_task_identity(),
+        }
+        with (
+            mock.patch("gui_qt.app.message_box_question") as ask_mixed,
+            mock.patch("gui_qt.app.message_box_information") as info_mixed,
+        ):
+            self.window._finish_translate_preflight_command(0, buf_mixed)
+        ask_mixed.assert_not_called()
+        info_mixed.assert_called_once()
+
+    def test_derive_budget_exhausted_prompts_segmented_confirmation(self) -> None:
+        self.window.sync_translation_page.set_run_snapshot(
+            snapshot(status="completed_with_errors", next_action="derive")
+        )
+        with mock.patch("gui_qt.app.message_box_question", return_value="yes"):
+            self.window._on_derive_durable_sync()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertEqual(
+            self.runner.calls[0][1],
+            ["sync-derive", RUN_ID, "--output", "json", "--non-interactive"],
+        )
+
+        budget_details = {
+            "run_kind": "derive",
+            "execution_mode": "direct",
+            "source_run_id": RUN_ID,
+            "minimum_requests": 200,
+            "max_total_attempts_per_run": 100,
+            "recommended_minimum_attempts": 220,
+            "max_elapsed_seconds": 3600,
+            "attempt_timeout_seconds": 120,
+            "max_in_flight": 1,
+            "segmented_execution_supported": True,
+            "blocked": True,
+        }
+        error_env = cli_contract.error_envelope(
+            "sync-derive",
+            code="SYNC_RUN_BUDGET_EXHAUSTED",
+            message="预算不足",
+            suggested_action="configure_sync_run_budget",
+            details=budget_details,
+        )
+        with mock.patch("gui_qt.app.message_box_question", return_value="yes") as ask:
+            self._finish_step(json.dumps(error_env, ensure_ascii=False), exit_code=1)
+        QApplication.processEvents()
+        ask.assert_called_once()
+        self.assertEqual(ask.call_args.kwargs.get("default"), "no")
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(
+            self.runner.calls[1][1],
+            ["sync-derive", RUN_ID, "--allow-segmented-run", "--output", "json", "--non-interactive"],
+        )
+
     def test_sugarcube_preflight_facts_show_deduplicated_glossary_hits(self) -> None:
         from quality_review.translation_plan import retrieve_lexical_glossary_hits
 

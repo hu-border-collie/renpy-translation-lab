@@ -5557,6 +5557,16 @@ def _render_sync_retrieval_reference_text(history_hits, story_hits, source_hits=
     )
 
 
+def sync_plan_retrieval_enabled():
+    """Whether materializing this plan can change the local request payloads."""
+    return (
+        SYNC_RAG_ENABLED
+        or SYNC_STORY_MEMORY_ENABLED
+        or SYNC_SOURCE_INDEX_ENABLED
+        or SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF
+    )
+
+
 def build_sync_translation_plan(
     file_jobs,
     adapter_snapshot,
@@ -5566,6 +5576,7 @@ def build_sync_translation_plan(
     preflight=False,
     query_preparation=None,
     preparation_summary_out=None,
+    pre_retrieval_guard=None,
 ):
     """Build the ordinary Sync initial-translation plan and retrieval captures.
 
@@ -5584,12 +5595,7 @@ def build_sync_translation_plan(
     non_translatable_exact = set(NON_TRANSLATABLE_EXACT)
     glossary_case_sensitive = dict(GLOSSARY_CASE_SENSITIVE)
     macro_setting = str(SYNC_MACRO_SETTING or '')
-    retrieval_enabled = (
-        SYNC_RAG_ENABLED
-        or SYNC_STORY_MEMORY_ENABLED
-        or SYNC_SOURCE_INDEX_ENABLED
-        or SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF
-    )
+    retrieval_enabled = sync_plan_retrieval_enabled()
     capabilities = routing_plan.capabilities.get(route.profile_id)
     budget = (
         capabilities.context_budget_tokens
@@ -5670,7 +5676,10 @@ def build_sync_translation_plan(
         retrieval_options['material_snapshot'] = adapter_snapshot
     preflight_build = None
     total_chunks = 0
-    if file_jobs and retrieval_enabled and (budget is not None or prepare_queries or not preflight):
+    if file_jobs and (
+        pre_retrieval_guard is not None
+        or (retrieval_enabled and (budget is not None or prepare_queries or not preflight))
+    ):
         # This first pass uses the same fixed chunks, prompt, local context,
         # and char-upper-bound estimator without invoking a remote/local
         # retrieval provider. It catches obviously impossible combinations
@@ -5679,6 +5688,8 @@ def build_sync_translation_plan(
         preflight_build = build_plan(None)
         total_chunks = len(preflight_build.requests)
         validate_budget(preflight_build, phase='pre-retrieval')
+        if pre_retrieval_guard is not None:
+            pre_retrieval_guard(preflight_build)
         if prepare_queries:
             settings = current_sync_embedding_settings()
             local_plan = preflight_build.plan.to_dict()
@@ -6376,6 +6387,7 @@ def prepare_sync_translation_execution_context(
     run_id='',
     preflight=False,
     query_preparation=None,
+    pre_retrieval_guard=None,
 ):
     """Build the ordinary Sync plan plus restart-safe production adapters.
 
@@ -6487,6 +6499,7 @@ def prepare_sync_translation_execution_context(
         preflight=preflight,
         query_preparation=query_preparation,
         preparation_summary_out=plan_preparation_summary,
+        pre_retrieval_guard=pre_retrieval_guard,
     )
     items_by_id = {}
     request_contexts = {}

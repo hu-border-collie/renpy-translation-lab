@@ -89,6 +89,8 @@
     "max_source_chars": 18000,
     "max_output_tokens": 24576,
     "timeout_seconds": 120,
+    "max_total_attempts_per_run": 0,
+    "max_elapsed_seconds": 0,
     "context_before": 30,
     "context_after": 10,
     "macro_setting_file": "macro_setting.md",

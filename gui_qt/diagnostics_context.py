@@ -1554,6 +1554,7 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
         ('MV 自动识别与项目准备检查', ['doctor']),
         ('MV 覆盖与重复事件复用计数', ['coverage-status', '--output', 'json']),
         ('MV 启动预检', ['translate-preflight', '--strategy', 'sync']),
+        ('MV 补译派生预检（检索前暂估复用，检索后确认）', ['translate-preflight', '--strategy', 'sync', '--derive-from', '<RUN>']),
         ('MV Batch 启动预检', ['translate-preflight', '--strategy', 'gemini_batch']),
         ('MV 构建 Batch 翻译任务', ['build', '--skip-prepare']),
         ('导出覆盖材料', ['coverage-status', '--export-dir', '<OUTPUT_DIR>']),
@@ -1585,6 +1586,9 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
     ]))
     commands.append((DURABLE_SYNC_RUN_COPY['query_fresh_start_command'], [
         'sync-start', '--client-token', '<NEW_TOKEN>',
+    ]))
+    commands.append(('同步翻译·按当前预算上限分段启动（不自动扩限）', [
+        'sync-start', '--allow-segmented-run', '--output', 'json',
     ]))
     for name in ('sync-start', 'sync-status', 'sync-resume', 'sync-cancel', 'sync-derive', 'check', 'apply'):
         args = [name, *(['--latest'] if name == 'sync-status' else ([] if name == 'sync-start' else ['<RUN>']))]
