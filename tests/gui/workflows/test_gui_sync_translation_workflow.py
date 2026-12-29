@@ -138,6 +138,43 @@ class DurableSyncWorkflowPlanningTests(unittest.TestCase):
             machine_args("sync-derive", RUN_ID, "--exclude-unknown"),
         )
 
+    def test_derive_model_change_and_context_flags_are_explicit(self) -> None:
+        wf = SyncTranslationWorkflow.derive_run(
+            RUN_ID,
+            profile_id="alt_profile",
+            reuse_accepted_on_model_change=True,
+            reuse_frozen_context=False,
+        )
+        self.assertEqual(
+            wf.current_step().args,
+            machine_args(
+                "sync-derive",
+                RUN_ID,
+                "--profile",
+                "alt_profile",
+                "--reuse-accepted-on-model-change",
+                "--no-reuse-frozen-context",
+            ),
+        )
+
+    def test_durable_sync_facts_include_derive_reuse_summary(self) -> None:
+        from gui_qt.workflows.sync_translation_workflow import durable_sync_facts
+
+        snap = snapshot(status="completed", next_action="check")
+        snap["derive_reuse"] = {
+            "summary": {
+                "reusable_translation_items": 8,
+                "total_items": 10,
+                "reusable_retrieval_chunks": 3,
+                "re_retrieve_chunks": 1,
+            }
+        }
+        facts = durable_sync_facts(snap)
+        joined = "\n".join(facts)
+        self.assertIn("8/10", joined)
+        self.assertIn("3", joined)
+        self.assertIn("1", joined)
+
 
 class DurableSyncWorkflowRunTests(unittest.TestCase):
     def test_completed_run_chains_check_then_preview(self) -> None:

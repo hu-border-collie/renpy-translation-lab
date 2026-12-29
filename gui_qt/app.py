@@ -14953,7 +14953,7 @@ class MainWindow(QMainWindow):
         )
 
     def _on_derive_durable_sync(self) -> None:
-        """Derive a new durable run from a terminal run with reusable results."""
+        """Preview compatibility read-only before deriving a new durable run (#746)."""
         if self._current_work_mode() != WorkMode.SYNC_TRANSLATION:
             message_box_information(
                 self,
@@ -14978,13 +14978,67 @@ class MainWindow(QMainWindow):
             )
             return
 
-        options = self._prompt_derive_options(
-            run_id,
-            page.outcome_unknown_count(),
+        profile_id = self._selected_translation_profile_id()
+        args = ["sync-derive", run_id, "--preview"]
+        if profile_id:
+            args.extend(["--profile", profile_id])
+        args.extend(["--output", "json", "--non-interactive"])
+        self._pending_sync_derive = {
+            "run_id": run_id,
+            "profile_id": profile_id,
+            "readiness_identity": self._readiness_task_identity(),
+        }
+        self._clear_log_view()
+        self._show_workbench_log_drawer()
+        self._append_log(f"=== {DURABLE_SYNC_RUN_COPY['derive_preview_running']} ===\n")
+        started = self._start_cli_command(
+            CommandKind.SYNC_DERIVE_PREVIEW,
+            self.state.get_batch_script_path(),
+            args,
         )
+        if not started:
+            self._pending_sync_derive = None
+            message_box_information(
+                self,
+                DURABLE_SYNC_RUN_COPY["derive_preview_failed_title"],
+                DURABLE_SYNC_RUN_COPY["derive_preview_failed_message"],
+            )
+
+    def _finish_sync_derive_preview_command(
+        self,
+        exit_code: int,
+        buf: CommandOutputBuffer,
+    ) -> None:
+        pending = getattr(self, "_pending_sync_derive", None) or {}
+        self._pending_sync_derive = None
+        self._active_command = ""
+        self._set_task_running(False)
+        requested_identity = pending.get("readiness_identity")
+        if requested_identity is not None and requested_identity != self._readiness_task_identity():
+            return
+        run_id = str(pending.get("run_id") or "")
+        profile_id = str(pending.get("profile_id") or "")
+        output = buf.stdout_text()
+        try:
+            envelope = cli_contract.parse_result_envelope(output)
+        except ValueError:
+            envelope = None
+        if exit_code != 0 or envelope is None or not envelope.get("ok"):
+            error = (envelope or {}).get("error") or {}
+            err_msg = str(error.get("message") or "").strip() if isinstance(error, Mapping) else ""
+            message_box_information(
+                self,
+                DURABLE_SYNC_RUN_COPY["derive_preview_failed_title"],
+                err_msg or DURABLE_SYNC_RUN_COPY["derive_preview_failed_message"],
+            )
+            return
+        raw_result = envelope.get("result")
+        payload = dict(raw_result) if isinstance(raw_result, Mapping) else {}
+        options = self._prompt_derive_options_from_preview(run_id, payload)
         if options is None:
             return
-
+        if profile_id:
+            options.setdefault("profile_id", profile_id)
         self._clear_log_view()
         self._show_workbench_log_drawer()
         workflow = SyncTranslationWorkflow.derive_run(run_id, **options)
@@ -14993,6 +15047,104 @@ class MainWindow(QMainWindow):
             log_heading=SYNC_ACTION_DIALOG_COPY["derive_log_heading"].format(run_id=run_id),
             status_tab=_BATCH_STAGE_EXECUTE,
         )
+
+    def _prompt_derive_options_from_preview(
+        self,
+        run_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        """Show the read-only 5-layer derive preview and collect explicit opt-ins."""
+        from execution.sync_derive_reuse import format_derive_preview_lines
+        from execution.sync_run_budget import format_run_budget_detail_lines
+
+        copy = DURABLE_SYNC_RUN_COPY
+        summary = payload.get("summary") if isinstance(payload.get("summary"), Mapping) else {}
+        unknown_info = (
+            payload.get("outcome_unknown")
+            if isinstance(payload.get("outcome_unknown"), Mapping)
+            else {}
+        )
+        unknown_count = int(unknown_info.get("count") or 0)
+        opt_in_count = int(summary.get("opt_in_reusable_translation_items") or 0)
+        reusable_retrieval_chunks = int(summary.get("reusable_retrieval_chunks") or 0)
+        model_changed = bool(payload.get("model_change_detected"))
+
+        lines = format_derive_preview_lines(payload)
+        run_budget = payload.get("run_budget")
+        if isinstance(run_budget, Mapping) and run_budget:
+            lines.extend(format_run_budget_detail_lines(run_budget))
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(copy["derive_preview_title"])
+        layout = QVBoxLayout(dialog)
+
+        summary_label = QLabel("\n".join(lines))
+        summary_label.setWordWrap(True)
+        layout.addWidget(summary_label)
+
+        hint = QLabel(copy["derive_dialog_hint"])
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        model_reuse_cb: QCheckBox | None = None
+        if model_changed and opt_in_count > 0:
+            model_reuse_cb = QCheckBox(
+                copy["derive_reuse_model_change_checkbox"].format(count=opt_in_count)
+            )
+            # Explicit opt-in only: default unchecked.
+            model_reuse_cb.setChecked(False)
+            layout.addWidget(model_reuse_cb)
+
+        context_reuse_cb: QCheckBox | None = None
+        if reusable_retrieval_chunks > 0:
+            context_reuse_cb = QCheckBox(
+                copy["derive_reuse_frozen_context_checkbox"].format(count=reusable_retrieval_chunks)
+            )
+            context_reuse_cb.setChecked(True)
+            layout.addWidget(context_reuse_cb)
+
+        exclude_radio: QRadioButton | None = None
+        retry_radio: QRadioButton | None = None
+        if unknown_count > 0:
+            unknown_label = QLabel(
+                copy["derive_unknown_body"].format(run_id=run_id, count=unknown_count)
+            )
+            unknown_label.setWordWrap(True)
+            layout.addWidget(unknown_label)
+            exclude_radio = QRadioButton(copy["derive_exclude_option"])
+            exclude_radio.setChecked(True)
+            retry_radio = QRadioButton(copy["derive_retry_option"])
+            group = QButtonGroup(dialog)
+            group.addButton(exclude_radio)
+            group.addButton(retry_radio)
+            layout.addWidget(exclude_radio)
+            layout.addWidget(retry_radio)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel_btn = QPushButton("取消")
+        cancel_btn.clicked.connect(dialog.reject)
+        buttons.addWidget(cancel_btn)
+        confirm_btn = QPushButton(copy["derive_button"])
+        confirm_btn.setObjectName("primary_btn")
+        confirm_btn.clicked.connect(dialog.accept)
+        buttons.addWidget(confirm_btn)
+        layout.addLayout(buttons)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+
+        options: dict[str, Any] = {}
+        if model_reuse_cb is not None and model_reuse_cb.isChecked():
+            options["reuse_accepted_on_model_change"] = True
+        if context_reuse_cb is not None and not context_reuse_cb.isChecked():
+            options["reuse_frozen_context"] = False
+        if unknown_count > 0 and retry_radio is not None:
+            if retry_radio.isChecked():
+                options["retry_unknown"] = True
+            else:
+                options["exclude_unknown"] = True
+        return options
 
     def _prompt_derive_options(
         self,
@@ -15457,6 +15609,11 @@ class MainWindow(QMainWindow):
                     kind=CommandKind.TRANSLATE_PREFLIGHT,
                     capture_stdout=True,
                     on_finished=self._finish_translate_preflight_command,
+                ),
+                CommandSpec(
+                    kind=CommandKind.SYNC_DERIVE_PREVIEW,
+                    capture_stdout=True,
+                    on_finished=self._finish_sync_derive_preview_command,
                 ),
                 CommandSpec(
                     kind=CommandKind.SUGARCUBE_BATCH,

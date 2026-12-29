@@ -357,6 +357,7 @@ python gemini_translate_batch.py apply <RUN>
 
 ## 更新与恢复
 
+- **调整模型或推理强度**时，`sync-resume` 仍按严格校验拒绝续跑。对已进入终态的 MV 运行，可先执行 `sync-derive <RUN> --preview --profile <PROFILE_ID> --output json` 只读核对五层兼容状态、可复用冻结检索分块与已验收译文；确认无误后传入 `--reuse-accepted-on-model-change` 创建新运行，兼容分块直接恢复冻结检索参考（新增 embedding 为 0），其余条目以新配置派发，且原运行保持不变。MV `context_metadata_digest`、`reviewed_history_digest` 或源材料变化会按受影响范围失效，派生完成后仍须经过完整 `check -> apply` 写回门禁。
 - **升级游戏**时，先保留旧原版、中文副本、存档与任务记录。用新版原版另建目标副本，重新核对核心和插件、导出并独立审阅覆盖材料，再建新任务。事件位置、配置、审阅或目标另有变化时也要重新核对并建计划。旧预览不能用于新材料。
 - **任务中断**时，按原任务标识查询进度。Sync 按上节恢复，先核实结果未知的请求以免重复计费。Batch 用原 manifest 查询远端状态，已提交的作业继续下载、检查，缺项按 [Batch 补译流程](#gemini-batch)处理。
 - **写回中断**时，保留原任务目录、预览和回执（如 `mv_apply_receipt.json`），按原任务恢复。若提示材料不匹配，停止写入并核对现场。需要回到写回前版本时，另存当前现场，从对应备份恢复完整副本和匹配的存档。运行制品含私有快照，仅保存在本地。

@@ -301,6 +301,7 @@ class SyncRunService:
         *,
         policy: ExecutorPolicy | Mapping[str, Any] | None = None,
         reuse_policy: Mapping[str, Any] | None = None,
+        reuse_plan: Any | None = None,
         retry_unknown: bool = False,
         ack_duplicate_billing_risk: bool = False,
         exclude_unknown: bool = False,
@@ -373,6 +374,8 @@ class SyncRunService:
                 sorted(unknown_ids) if exclude_unknown else []
             ),
         }
+        if reuse_plan is not None and hasattr(reuse_plan, 'to_snapshot_summary'):
+            derivation['reuse_report'] = reuse_plan.to_snapshot_summary()
         target, _created = SyncRunStore.bootstrap(
             self.root_dir,
             derived_run_id,
@@ -394,9 +397,12 @@ class SyncRunService:
             requests=requests,
             retry_unknown_ids=unknown_ids if retry_unknown else set(),
             policy=frozen_policy,
+            reuse_plan=reuse_plan,
         )
         _notify_run_created(on_run_created, derived_run_id)
         snapshot = self._execute(target, wait_for_backoff=wait_for_backoff)
+        if reuse_plan is not None and hasattr(reuse_plan, 'to_snapshot_summary'):
+            snapshot['derive_reuse'] = reuse_plan.to_snapshot_summary()
         snapshot['changed'] = True
         return snapshot
 
@@ -420,6 +426,7 @@ class SyncRunService:
         requests: Sequence[Mapping[str, Any]],
         retry_unknown_ids: set[str],
         policy: ExecutorPolicy,
+        reuse_plan: Any | None = None,
     ) -> None:
         if self.reuse_child_builder_factory is None:
             return
@@ -438,27 +445,45 @@ class SyncRunService:
                 }
                 for current in requests:
                     request_id = str(current['request_id'])
-                    source_root = source_roots.get(request_id)
-                    if source_root is None:
-                        continue
-                    saved_payload = str(source_root['payload_json'])
-                    if saved_payload != canonical_json(dict(current)):
-                        if self.reuse_request_matcher is None or not self.reuse_request_matcher(
-                            json.loads(saved_payload), current,
+                    expected_ids = list(current.get('expected_ids') or [])
+                    allowed_item_ids: set[str] | None = None
+                    if reuse_plan is not None:
+                        decision = reuse_plan.decision_for_request(request_id, expected_ids)
+                        if (
+                            decision is None
+                            or not decision.translation_reusable
+                            or not decision.source_root_request_id
                         ):
                             continue
-                    expected_ids = list(current.get('expected_ids') or [])
+                        source_root_id = str(decision.source_root_request_id)
+                        source_root = source_roots.get(source_root_id)
+                        if source_root is None:
+                            continue
+                        allowed_item_ids = set(decision.reusable_item_ids)
+                    else:
+                        source_root_id = request_id
+                        source_root = source_roots.get(source_root_id)
+                        if source_root is None:
+                            continue
+                        saved_payload = str(source_root['payload_json'])
+                        if saved_payload != canonical_json(dict(current)):
+                            if self.reuse_request_matcher is None or not self.reuse_request_matcher(
+                                json.loads(saved_payload), current,
+                            ):
+                                continue
                     winners = conn.execute(
                         'SELECT item_results.* FROM item_results JOIN requests '
                         'ON requests.run_id = item_results.run_id '
                         'AND requests.request_id = item_results.winner_request_id '
                         'WHERE item_results.run_id = ? AND requests.root_request_id = ?',
-                        (source.run_id, request_id),
+                        (source.run_id, source_root_id),
                     ).fetchall()
                     reusable = {}
                     for winner in winners:
                         item_id = str(winner['item_id'])
                         if item_id not in expected_ids or item_id in retry_unknown_ids:
+                            continue
+                        if allowed_item_ids is not None and item_id not in allowed_item_ids:
                             continue
                         attempt_id = winner['winner_attempt_id']
                         if attempt_id:
@@ -470,15 +495,52 @@ class SyncRunService:
                                 continue
                         elif not winner['reused_from_run_id']:
                             continue
-                        translation = json.loads(winner['translation_payload_json'])
+                        try:
+                            translation = json.loads(winner['translation_payload_json'])
+                        except (TypeError, ValueError, json.JSONDecodeError):
+                            continue
+                        recorded_digest = str(winner['translation_digest'] or '')
+                        if recorded_digest and sha256_hex(canonical_json(translation)) != recorded_digest:
+                            continue
                         if not self.reuse_validator(item_id, translation):
                             continue
+                        raw_diag = winner['validation_diagnostics_json'] or '{}'
+                        try:
+                            diagnostics = json.loads(raw_diag)
+                            if not isinstance(diagnostics, dict):
+                                diagnostics = {}
+                        except (TypeError, ValueError, json.JSONDecodeError):
+                            diagnostics = {}
+                        prev_prov = diagnostics.get('reuse_provenance')
+                        if isinstance(prev_prov, Mapping) and prev_prov.get('origin_run_id'):
+                            provenance = {
+                                'origin_run_id': str(prev_prov.get('origin_run_id') or ''),
+                                'origin_attempt_id': str(prev_prov.get('origin_attempt_id') or ''),
+                                'origin_request_id': str(prev_prov.get('origin_request_id') or ''),
+                                'source_run_id': source.run_id,
+                                'source_root_request_id': source_root_id,
+                                'derivation_depth': int(prev_prov.get('derivation_depth') or 0) + 1,
+                            }
+                        else:
+                            provenance = {
+                                'origin_run_id': (
+                                    source.run_id
+                                    if attempt_id
+                                    else str(winner['reused_from_run_id'] or source.run_id)
+                                ),
+                                'origin_attempt_id': str(
+                                    attempt_id or winner['reused_from_attempt_id'] or ''
+                                ),
+                                'origin_request_id': str(winner['winner_request_id'] or source_root_id),
+                                'source_run_id': source.run_id,
+                                'source_root_request_id': source_root_id,
+                                'derivation_depth': 1,
+                            }
+                        diagnostics['reuse_provenance'] = provenance
                         reusable[item_id] = {
                             'translation': translation,
-                            'translation_digest': winner['translation_digest'],
-                            'validation_diagnostics': json.loads(
-                                winner['validation_diagnostics_json'] or '{}'
-                            ),
+                            'translation_digest': recorded_digest,
+                            'validation_diagnostics': diagnostics,
                             'source_attempt_id': (
                                 attempt_id or winner['reused_from_attempt_id'] or ''
                             ),
@@ -998,12 +1060,31 @@ def build_production_sync_run_service(
 
     def run_artifact_provider(store: SyncRunStore):
         payload = execution_context.durable_targets_payload(run_id=store.run_id)
-        return [{
+        artifacts = [{
             'kind': 'targets_json',
             'relative_path': 'targets.json',
             'content': canonical_json(payload) + '\n',
             'schema_version': 1,
         }]
+        compat_fn = getattr(execution_context, 'derive_compatibility_payload', None)
+        if callable(compat_fn):
+            from execution.sync_derive_reuse import (
+                DERIVE_COMPATIBILITY_ARTIFACT_KIND,
+                DERIVE_COMPATIBILITY_FILENAME,
+                DERIVE_COMPATIBILITY_SCHEMA_VERSION,
+            )
+
+            compat_payload = compat_fn()
+            if isinstance(compat_payload, Mapping):
+                artifacts.append({
+                    'kind': DERIVE_COMPATIBILITY_ARTIFACT_KIND,
+                    'relative_path': DERIVE_COMPATIBILITY_FILENAME,
+                    'content': canonical_json(dict(compat_payload)) + '\n',
+                    'schema_version': int(
+                        compat_payload.get('schema_version') or DERIVE_COMPATIBILITY_SCHEMA_VERSION
+                    ),
+                })
+        return artifacts
 
     if default_policy is not None:
         from dataclasses import replace as _replace

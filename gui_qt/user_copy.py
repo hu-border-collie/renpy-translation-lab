@@ -2258,7 +2258,8 @@ DURABLE_SYNC_RUN_COPY = {
             "请按预检建议调整上限，或明确选择分段执行。"
         ),
         "SYNC_RUN_FRESHNESS_MISMATCH": (
-            "项目、源文件或配置已变化，不能继续复用该运行；请重新启动同步翻译。"
+            "项目、源文件、模型或配置已变化，sync-resume 按严格校验拒绝续跑；"
+            "若源运行已结束且仅调整模型/推理强度或配置，可使用「复用结果新建任务」安全复用。"
         ),
         "INVALID_RUN_SELECTOR": "运行选择参数无效；请重新从「继续 / 查看最新任务」进入。",
         "STALE_CHECK": "上次检查已失效；请重新生成检查预览后再写回。",
@@ -2307,7 +2308,16 @@ DURABLE_SYNC_RUN_COPY = {
     ),
     "derive_exclude_option": "排除结果未知条目（不重复调用，推荐）",
     "derive_retry_option": "重试结果未知条目（确认可能重复调用/计费）",
-    "derive_dialog_hint": "新建任务只会复用已确认成功、且仍通过校验的结果。",
+    "derive_dialog_hint": "新建任务只会复用已确认成功、且仍通过当前适配器校验的结果，不会修改原运行记录。",
+    "derive_preview_running": "正在生成派生复用预览（只读，不调用模型或 embedding）",
+    "derive_preview_title": "派生复用预览",
+    "derive_preview_failed_title": "无法生成派生复用预览",
+    "derive_preview_failed_message": "派生复用预览失败，未创建新任务。请查看诊断与运行日志中的错误详情。",
+    "derive_reuse_model_change_checkbox": "模型/推理强度/生成参数已变更，显式沿用通过当前适配器复验的 {count} 条已验收译文",
+    "derive_reuse_frozen_context_checkbox": "复用 {count} 个分块的冻结检索参考（避免重复调用 embedding）",
+    "derive_reuse_fact": "派生复用：译文 {reused_items}/{total_items} 条 · 冻结检索 {reused_chunks} 块 · 重检 {re_retrieve_chunks} 块",
+    "derive_preview_command": "同步翻译·只读预览派生复用兼容性",
+    "derive_model_change_command": "同步翻译·模型/推理强度变更后沿用已验收译文并派生",
     "derived_heading": "已创建新的同步任务",
     "derived_message": "新运行已结束；正在离线生成检查预览。",
     "check_ready_heading": "检查通过，已生成可写回预览",

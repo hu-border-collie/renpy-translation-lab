@@ -367,6 +367,17 @@ def durable_sync_facts(
     actual = usage.get("actual_cost")
     if actual is not None:
         facts.append(f"已知成本：{actual}")
+    derive_reuse = _as_mapping(snapshot.get("derive_reuse"))
+    reuse_summary = _as_mapping(derive_reuse.get("summary"))
+    if reuse_summary:
+        facts.append(
+            DURABLE_SYNC_RUN_COPY["derive_reuse_fact"].format(
+                reused_items=_as_int(reuse_summary.get("reusable_translation_items")),
+                total_items=_as_int(reuse_summary.get("total_items")),
+                reused_chunks=_as_int(reuse_summary.get("reusable_retrieval_chunks")),
+                re_retrieve_chunks=_as_int(reuse_summary.get("re_retrieve_chunks")),
+            )
+        )
     next_action = str(snapshot.get("next_action") or "").strip()
     if next_action:
         label = DURABLE_SYNC_RUN_COPY["next_action_labels"].get(
@@ -390,6 +401,8 @@ class SyncTranslationWorkflow:
         exclude_unknown: bool = False,
         history_recovery_pending: bool = False,
         allow_segmented_run: bool = False,
+        reuse_accepted_on_model_change: bool = False,
+        reuse_frozen_context: bool = True,
     ) -> None:
         self.manifest_path = ""
         self.run_id = str(run_id or "")
@@ -407,6 +420,8 @@ class SyncTranslationWorkflow:
         self._retry_unknown = bool(retry_unknown)
         self._exclude_unknown = bool(exclude_unknown)
         self._allow_segmented_run = bool(allow_segmented_run)
+        self._reuse_accepted_on_model_change = bool(reuse_accepted_on_model_change)
+        self._reuse_frozen_context = bool(reuse_frozen_context)
         self.segmented_run_budget: dict[str, Any] | None = None
         self._segmented_retry_step = ""
         self.query_confirmation_token = ""
@@ -455,17 +470,23 @@ class SyncTranslationWorkflow:
         cls,
         run_id: str,
         *,
+        profile_id: str = "",
         retry_unknown: bool = False,
         exclude_unknown: bool = False,
         allow_segmented_run: bool = False,
+        reuse_accepted_on_model_change: bool = False,
+        reuse_frozen_context: bool = True,
     ) -> "SyncTranslationWorkflow":
         return cls(
             ["sync-derive"],
             operation="derive",
             run_id=run_id,
+            profile_id=profile_id,
             retry_unknown=retry_unknown,
             exclude_unknown=exclude_unknown,
             allow_segmented_run=allow_segmented_run,
+            reuse_accepted_on_model_change=reuse_accepted_on_model_change,
+            reuse_frozen_context=reuse_frozen_context,
         )
 
     @classmethod
@@ -517,6 +538,12 @@ class SyncTranslationWorkflow:
             args = ["sync-cancel", self.run_id]
         elif key == "sync-derive":
             args = ["sync-derive", self.run_id]
+            if self.profile_id:
+                args.extend(["--profile", self.profile_id])
+            if self._reuse_accepted_on_model_change:
+                args.append("--reuse-accepted-on-model-change")
+            if not self._reuse_frozen_context:
+                args.append("--no-reuse-frozen-context")
             if self._exclude_unknown:
                 args.append("--exclude-unknown")
             elif self._retry_unknown:

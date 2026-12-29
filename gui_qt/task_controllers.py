@@ -151,7 +151,7 @@ class SyncTaskController(TaskController):
 
     name = "sync"
     modes = (WorkMode.SYNC_TRANSLATION,)
-    commands = ()
+    commands = (CommandKind.SYNC_DERIVE_PREVIEW,)
 
     def __init__(
         self,

@@ -60,6 +60,7 @@
 - `translator_runtime.py`：生产 Sync plan/build 与 backend 接线。
 - `gemini_translate_batch.py`：Batch build/submit/status/download/check/apply 与阶段请求入口。
 - `execution/sync_run_service.py`：CLI `sync-start` 等命令使用的耐久 Sync start/resume/status/cancel/derive 服务。
+- `execution/sync_derive_reuse.py`：`sync-derive --preview`、五层兼容性分析、冻结检索层恢复与多跳复用追溯核心（CLI、GUI、预算与服务共用）；回归见 `tests.execution.test_sync_derive_reuse`。
 - `execution/sync_run_budget.py`：耐久 Sync（Ren'Py / MV / SugarCube 直启、`sync-derive`、队列、预检与 GUI）共用的运行预算解析、历史延迟估算、复用统计与阻断/分段判定。
 - `gui_qt/workflows/sync_translation_workflow.py` → `gemini_translate_batch.py sync-*`：当前 GUI Sync
   入口；步骤状态机只消费 schema-v1 envelope，运行/恢复/取消均经 #347 服务。
