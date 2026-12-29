@@ -190,6 +190,8 @@ MV_PROJECT_COPY = {
     'concurrency_description': '控制单次 MV 耐久同步翻译的最大在途请求数（1–32，默认 1 串行）。仅对新任务生效，恢复任务始终沿用启动时冻结的并发策略；与 SugarCube 并发独立。',
     'occurrence_scope_label': 'MV 精确位置范围文件（可选）',
     'occurrence_scope_description': '独立位置清单文件（兼容版本），绑定原始文件与原文字串摘要；只缩小请求范围，仍审计完整材料。留空沿用文件筛选。',
+    'context_metadata_label': 'MV 章节／说话者证据文件（可选）',
+    'context_metadata_description': '绑定已核实的 act／segment／route／speaker 证据及剧透守卫的 JSON（schema_version=1）；缺失字段保持 unknown，禁止仅凭地图编号或头像／气泡 ID 推断；私有游戏映射须保留在仓库外。',
     'display_fields_label': 'MV 附加显示字段（可选）',
     'display_fields_description': '留空仅处理叙事。逐行填写 system_terms（System.json 固定术语白名单）、map_display_name（地图顶层 displayName）；精确位置文件可进一步缩小。改动后须重新审阅与建计划。',
     'display_fields_invalid': 'MV 附加显示字段只能填写不重复的 system_terms、map_display_name。',

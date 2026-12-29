@@ -6,7 +6,7 @@ the real independent review record rather than manufacturing an approval.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 import hashlib
 import json
@@ -18,6 +18,13 @@ from engine_adapters.coverage import (build_coverage_report, default_coverage_re
                                      digest_json, load_review_record, validate_review_record)
 from engine_adapters.mv_event_reuse import group_events
 from engine_adapters.project_config import read_mv_project_config
+from engine_adapters.mv_context_evidence import (
+    MvContextMetadata,
+    apply_enrichment_to_unit,
+    bind_context_metadata,
+    build_mv_context_enrichment,
+    read_context_metadata,
+)
 from engine_adapters.mv_scope import MvOccurrenceScope, bind_occurrence_scope, read_occurrence_scope
 from engine_adapters.rpgmaker_mv import RpgMakerMvAdapter
 from engine_adapters.writeback import source_snapshot_fingerprint
@@ -37,10 +44,25 @@ class MvSyncSnapshot:
     include_files: tuple[str, ...] = ()
     include_prefixes: tuple[str, ...] = ()
     occurrence_scope: MvOccurrenceScope | None = None
+    context_metadata: MvContextMetadata | None = None
     reviewed_history_digest: str = ''
     reviewed_history_selection: str = ''
     review_report: Any = None
     reuse_duplicate_events: bool = False
+    context_enrichment: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+
+    def enriched_unit(self, row: Any) -> Any:
+        """Return a copy of ``row.unit`` with additive MV context evidence without mutating canonical state."""
+        return apply_enrichment_to_unit(row.unit, self.context_enrichment.get(row.unit.id))
+
+    def enriched_units_by_file(self) -> dict[str, list[Any]]:
+        """Group enriched unit copies by ``file_rel_path`` for prompt/context builders."""
+        grouped: dict[str, list[Any]] = {}
+        for row in self.selected_occurrences:
+            unit = self.enriched_unit(row)
+            if unit.file_rel_path:
+                grouped.setdefault(unit.file_rel_path, []).append(unit)
+        return grouped
 
     @cached_property
     def selected_occurrences(self):
@@ -81,7 +103,7 @@ class MvSyncSnapshot:
                     and self.adapter.validate_translation(row, row.unit.current_translation).status == 'pass'):
                 continue
             tasks.setdefault(row.unit.file_rel_path, []).append(
-                translation_core.legacy_item_from_unit(row.unit))
+                translation_core.legacy_item_from_unit(self.enriched_unit(row)))
         return tasks
 
     @cached_property
@@ -157,13 +179,17 @@ def build_snapshot(config: Mapping[str, Any], config_file: str | Path, *,
         raise ValueError('MV include filters must select existing files with enabled text fields.')
     scope = (bind_occurrence_scope(settings.occurrence_scope_file, project, occurrences)
              if settings.occurrence_scope_file is not None else None)
+    context_metadata = (bind_context_metadata(settings.context_metadata_file, project, occurrences)
+                        if settings.context_metadata_file is not None else None)
+    context_enrichment = build_mv_context_enrichment(occurrences, context_metadata)
     history_digest = reviewed_history_digest(settings.reviewed_history_file)
     from execution.sync_concurrency import strip_mv_concurrency_for_digest
     snapshot = MvSyncSnapshot(project, inventory, report, occurrences, adapter, review_error,
                               digest_json(strip_mv_concurrency_for_digest(config)),
-                              include_files, include_prefixes, scope, history_digest,
+                              include_files, include_prefixes, scope, context_metadata, history_digest,
                               str(settings.reviewed_history_file) if settings.reviewed_history_file is not None else '',
-                              reuse_duplicate_events=settings.reuse_duplicate_events)
+                              reuse_duplicate_events=settings.reuse_duplicate_events,
+                              context_enrichment=context_enrichment)
     if scope is not None and len(snapshot.selected_occurrences) != len(scope.item_ids):
         raise ValueError('MV file filters conflict with the explicit occurrence scope.')
     return snapshot
@@ -202,6 +228,8 @@ def material_identity(snapshot: MvSyncSnapshot) -> dict:
         identity['event_reuse'] = snapshot.reuse.binding()
     if snapshot.occurrence_scope is not None:
         identity['occurrence_scope_digest'] = snapshot.occurrence_scope.digest
+    if snapshot.context_metadata is not None:
+        identity['context_metadata_digest'] = snapshot.context_metadata.digest
     return identity
 
 
@@ -232,6 +260,9 @@ def live_material_identity(snapshot: MvSyncSnapshot, config: Mapping[str, Any], 
     current.pop('occurrence_scope_digest', None)
     if settings.occurrence_scope_file is not None:
         current['occurrence_scope_digest'] = read_occurrence_scope(settings.occurrence_scope_file)[0]
+    current.pop('context_metadata_digest', None)
+    if settings.context_metadata_file is not None:
+        current['context_metadata_digest'] = read_context_metadata(settings.context_metadata_file)[0]
     review = validate_review_record(load_review_record(default_coverage_review_path(settings.target_root)),
                                     getattr(snapshot, 'review_report', None) or snapshot.report, snapshot.inventory)
     current['coverage_review_digest'] = review.coverage_review_digest
@@ -251,6 +282,7 @@ def require_material_fresh(expected: Mapping[str, Any], current: Mapping[str, An
     """
     for key in ("source_root", "target_root", "support_window_digest", "source_files",
                 "config_digest", "coverage_review_digest", "engine", "adapter_version", "occurrence_scope_digest",
+                "context_metadata_digest",
                 "adapter_behavior_digest", "display_fields", "reviewed_history_digest", "preprocessing_contract_version",
                 "event_reuse"):
         if expected.get(key) != current.get(key):

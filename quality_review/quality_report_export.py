@@ -36,6 +36,7 @@ REASON_LABELS = {
     translation_quality.REASON_SPEAKER_LABEL_UNTRANSLATED: "说话人标签未翻译",
     translation_quality.REASON_CHOICE_LABEL_PARAGRAPH: "短选项疑似填入段落正文",
     translation_quality.REASON_SUGARCUBE_BODY_MISMATCH: "SugarCube 正文疑似跨页或跨分支错配",
+    translation_quality.REASON_MV_EPISTEMIC_LEAK: "RPG Maker MV 疑似提前剧透或跨幕信息泄露",
     translation_quality.REASON_INTERJECTION_UNTRANSLATED: "短感叹词/拟声词未翻译",
     translation_quality.REASON_KNOWN_GARBLED_PHRASE: "已知错乱词",
     translation_quality.REASON_UNMATCHED_QUALITY_SUBJECT: "质量采集无法匹配",
@@ -76,8 +77,34 @@ def severity_label(severity: str) -> str:
 
 
 def finding_evidence_lines(reason_code: str, evidence: str) -> tuple[str, ...]:
-    """Render the two source locations of a mismatch in shared review displays."""
+    """Render structured evidence details in shared review displays."""
     fallback = (evidence,) if evidence else ()
+    if reason_code == translation_quality.REASON_MV_EPISTEMIC_LEAK:
+        try:
+            data = json.loads(evidence)
+        except (TypeError, ValueError):
+            return fallback
+        if not isinstance(data, Mapping):
+            return fallback
+        kind_labels = {
+            'identity': '身份提前泄露',
+            'relationship': '关系提前泄露',
+            'outcome': '结局/剧情结果提前泄露',
+            'cross_act_term': '跨幕/跨路线说话者或专名疑似泄露',
+        }
+        lines = [kind_labels.get(str(data.get('leak_kind') or ''), '疑似提前剧透或跨幕信息泄露')]
+        terms = data.get('matched_terms')
+        if isinstance(terms, list) and terms:
+            lines.append('命中词：' + '、'.join(str(term) for term in terms if term))
+        lines.append(
+            f"目标位置 act={data.get('target_act') or 'unknown'} / route={data.get('target_route') or 'unknown'}"
+        )
+        lines.append(
+            f"来源位置 act={data.get('source_act') or 'unknown'} / route={data.get('source_route') or 'unknown'}"
+        )
+        if data.get('guard_id'):
+            lines.append(f"守卫 ID {data['guard_id']}")
+        return tuple(lines)
     if reason_code != translation_quality.REASON_SUGARCUBE_BODY_MISMATCH:
         return fallback
     try:

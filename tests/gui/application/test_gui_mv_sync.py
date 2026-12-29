@@ -380,6 +380,15 @@ class GuiMvSyncTests(unittest.TestCase):
                 self.assertFalse(self.window.revision_page.export_corpus_btn.isEnabled())
                 self.assertFalse(self.window.revision_page.open_review_btn.isEnabled())
 
+    def test_mv_context_metadata_setting_round_trips_in_schema(self):
+        from gui_qt.settings import settings_schema
+
+        field = settings_schema.ADVANCED_SETTING_FIELD_BY_KEY['mv_context_metadata_file']
+        self.assertEqual(field.path, ('rpgmaker_mv', 'context_metadata_file'))
+        self.assertTrue(field.allow_empty)
+        self.assertTrue(settings_schema._existing_raw_accepted_by_runtime(field, 'context_metadata.json', 'context_metadata.json'))
+        self.assertFalse(settings_schema._existing_raw_accepted_by_runtime(field, 123, ''))
+
 
 if __name__ == '__main__':
     unittest.main()

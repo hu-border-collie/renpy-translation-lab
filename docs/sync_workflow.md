@@ -129,7 +129,7 @@ Ren’Py 与 RPG Maker MV 的 `sync-start` 在准备计划时逐条保存 RAG �
 
 `SYNC_PLAN_QUERY_INVALID_RESPONSE` 表示响应已保存，但校验失败。相同参数的重试只会重放本地响应，正式运行会继续暂停。如果确需再次调用供应商，使用新的 `--client-token` 可重新准备整份计划，这会发起新的查询。
 
-Ren’Py 与 RPG Maker MV 的 `sync-resume` 在本地核对项目、源材料、模型和相关配置，然后继续调度原运行里的请求。RAG、原文索引和项目分析沿用启动时保存的参考内容，续跑不调用检索 embedding。恢复过程中如果需要生成定点补请求，也使用原请求中的参考内容。材料或请求配置变化会以 `SYNC_RUN_FRESHNESS_MISMATCH` 拒绝续跑。
+Ren’Py 与 RPG Maker MV 的 `sync-resume` 在本地核对项目、源材料、模型和相关配置，然后继续调度原运行里的请求。RAG、原文索引和项目分析沿用启动时保存的参考内容，续跑不调用检索 embedding。恢复过程中如果需要生成定点补请求，也使用原请求中的参考内容。材料或请求配置变化会以 `SYNC_RUN_FRESHNESS_MISMATCH` 拒绝续跑。当 MV 配置了 `rpgmaker_mv.context_metadata_file` 时，其 `context_metadata_digest` 同样绑定到冻结计划并在 `sync-resume` / `check` / `apply` 校验；`check` 会额外运行 `quality.mv.epistemic_leak`（默认 `warning`，可在质量策略 `rules.mv_epistemic_leak` 提升为 `blocker`）。
 
 `sync-status` 接受三种互斥选择器，分别是位置参数 `RUN`、`--run-id <RUN>` 和 `--latest`。`--latest` 只选择含有效 `state.sqlite3` 的 `sync-run-v1-*` 目录。`sync-start` 的非空 `--client-token` 提供幂等启动；同一 token 配合不同 plan/policy 会拒绝，不传或传空值始终新建运行。含 outcome-unknown 的来源运行默认不能派生；确认重复调用/计费风险时使用 `--retry-unknown --ack-duplicate-billing-risk`，或先构造排除 unknown ID 的当前 scope 再使用 `--exclude-unknown`。
 
