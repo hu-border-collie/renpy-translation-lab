@@ -5679,6 +5679,20 @@ def current_sync_retrieval_dependency_snapshot(*, adapter_snapshot=None):
     }
 
 
+def current_sync_analysis_text(capture):
+    """Render only local published context for a derive comparison, without embedding."""
+    context = load_sync_injectable_project_context(
+        capture['file_rel_path'],
+        [unit.display_line_number for unit in capture['target_units']],
+    )
+    if not context.get('injectable'):
+        return None
+    text = translation_plan.normalize_context_provider_text(
+        advanced_context.render_analysis_reference_text(context)
+    )
+    return translation_plan.bounded_analysis_text(text, capture['context_policy'])
+
+
 def build_sync_translation_plan(
     file_jobs,
     adapter_snapshot,

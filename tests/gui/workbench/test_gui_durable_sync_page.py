@@ -1247,6 +1247,24 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         info.assert_called_once()
         self.assertEqual(len(self.runner.calls), 1)
 
+    def test_unknown_in_scope_requires_explicit_retry_or_cancel(self) -> None:
+        from PySide6.QtWidgets import QDialog, QPushButton, QRadioButton
+
+        payload = {"outcome_unknown": {"count": 2, "in_scope_count": 1}}
+        def fake_exec(dialog):
+            exclude, retry = dialog.findChildren(QRadioButton)
+            confirm = dialog.findChild(QPushButton, "primary_btn")
+            self.assertFalse(exclude.isEnabled())
+            self.assertFalse(retry.isChecked())
+            self.assertFalse(confirm.isEnabled())
+            retry.click()
+            self.assertTrue(confirm.isEnabled())
+            return QDialog.DialogCode.Accepted
+
+        with mock.patch("gui_qt.app.QDialog.exec", new=fake_exec):
+            result = self.window._prompt_derive_options_from_preview(RUN_ID, payload)
+        self.assertEqual(result, {"retry_unknown": True})
+
     def test_derive_preview_dialog_defaults_model_reuse_unchecked(self) -> None:
         from PySide6.QtWidgets import QCheckBox, QDialog
 

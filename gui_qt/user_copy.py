@@ -2303,10 +2303,10 @@ DURABLE_SYNC_RUN_COPY = {
     ),
     "derive_unknown_title": "选择结果未知条目的处理方式",
     "derive_unknown_body": (
-        "运行 {run_id} 存在 {count} 个结果未知请求。"
+        "运行 {run_id} 存在 {count} 条结果未知的内容。"
         "它们是否已被服务端执行无法确定，重试可能导致重复调用与计费。"
     ),
-    "derive_exclude_option": "排除结果未知条目（不重复调用，推荐）",
+    "derive_exclude_option": "排除结果未知条目（当前范围须已移除这些条目）",
     "derive_retry_option": "重试结果未知条目（确认可能重复调用/计费）",
     "derive_dialog_hint": "新建任务只会复用已确认成功、且仍通过当前适配器校验的结果，不会修改原运行记录。",
     "derive_preview_running": "正在生成派生复用预览（只读，不调用模型或 embedding）",
@@ -2316,6 +2316,7 @@ DURABLE_SYNC_RUN_COPY = {
     "derive_reuse_model_change_checkbox": "模型/推理强度/生成参数已变更，显式沿用通过当前适配器复验的 {count} 条已验收译文",
     "derive_reuse_frozen_context_checkbox": "复用 {count} 个分块的冻结检索参考（避免重复调用 embedding）",
     "derive_reuse_fact": "派生复用：译文 {reused_items}/{total_items} 条 · 冻结检索 {reused_chunks} 块 · 重检 {re_retrieve_chunks} 块",
+    "derive_exclusion_preview_command": "同步翻译·核对当前范围是否已排除结果未知条目",
     "derive_preview_command": "同步翻译·只读预览派生复用兼容性",
     "derive_model_change_command": "同步翻译·模型/推理强度变更后沿用已验收译文并派生",
     "derived_heading": "已创建新的同步任务",

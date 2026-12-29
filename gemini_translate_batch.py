@@ -24296,7 +24296,7 @@ def build_arg_parser():
     unknown_mode.add_argument(
         '--exclude-unknown',
         action='store_true',
-        help='Require the current scoped plan to omit all outcome-unknown items.',
+        help='Require the current scoped plan to omit all outcome-unknown items, including during --preview.',
     )
     sync_derive_parser.add_argument(
         '--ack-duplicate-billing-risk',
@@ -26188,23 +26188,6 @@ def _durable_sync_production_service(
         )
 
         verified_derive_source = load_verified_derive_source(derive_source_store)
-        if exclude_unknown and verified_derive_source.outcome_unknown_ids:
-            current_ids = {
-                str(item_id)
-                for req in preflight_build.requests
-                for item_id in (req.expected_ids or ())
-            }
-            conflicts = sorted(current_ids & verified_derive_source.outcome_unknown_ids)
-            if conflicts:
-                raise SyncRunError(
-                    ErrorCode.SYNC_RUN_OUTCOME_UNKNOWN,
-                    'exclude_unknown requires a current scoped plan that omits every unknown ID',
-                    safe_details={
-                        'run_id': derive_from_run_id,
-                        'unknown_count': len(conflicts),
-                        'unknown_item_ids': conflicts[:20],
-                    },
-                )
         return analyze_derive_reuse(
             verified_derive_source,
             preflight_build,
@@ -26218,6 +26201,7 @@ def _durable_sync_production_service(
             retry_unknown=bool(retry_unknown),
             exclude_unknown=bool(exclude_unknown),
             retrieval_enabled=bool(legacy.sync_plan_retrieval_enabled()),
+            resolve_analysis_text=legacy.current_sync_analysis_text,
         )
 
     def _pre_retrieval_guard(preflight_build, reuse_plan=None):
@@ -26687,6 +26671,7 @@ def run_durable_sync_command(args):
                         retry_unknown=retry_unknown,
                         exclude_unknown=exclude_unknown,
                         retrieval_enabled=bool(legacy.sync_plan_retrieval_enabled()),
+                        resolve_analysis_text=legacy.current_sync_analysis_text,
                     )
                 cur_plan_dict = context.plan_build.plan.to_dict()
                 profile_snap = dict(cur_plan_dict.get('model_profile_snapshot') or {})
@@ -27657,6 +27642,7 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
                 reuse_accepted_on_model_change=bool(getattr(args, 'reuse_accepted_on_model_change', False)),
                 reuse_frozen_context=not bool(getattr(args, 'no_reuse_frozen_context', False)),
                 retrieval_enabled=bool(legacy.sync_plan_retrieval_enabled()),
+                resolve_analysis_text=legacy.current_sync_analysis_text,
             )
             reuse_summary_override = reuse_plan.to_derive_reuse_summary()
         budget_eval = _evaluate_durable_sync_budget(

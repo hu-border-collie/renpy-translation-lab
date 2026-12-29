@@ -162,7 +162,7 @@ def _seed_stores(root: Path) -> tuple[Path, Path]:
     return rag_dir, src_dir
 
 
-def _renpy_runtime_patches(root: Path, profile: model_profile.ModelProfile, *, rag_enabled: bool = True, source_index_enabled: bool = True):
+def _renpy_runtime_patches(root: Path, profile: model_profile.ModelProfile, *, rag_enabled: bool = True, source_index_enabled: bool = True, analysis_enabled: bool = False):
     tl_dir = root / 'game' / 'tl' / 'schinese'
     log_dir = root / 'logs'
     config = root / 'translator_config.json'
@@ -203,7 +203,7 @@ def _renpy_runtime_patches(root: Path, profile: model_profile.ModelProfile, *, r
             SYNC_SOURCE_INDEX_ENABLED=source_index_enabled,
             SYNC_SOURCE_INDEX_STORE_DIR=str(src_dir),
             SYNC_STORY_MEMORY_ENABLED=False,
-            SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF=False,
+            SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF=analysis_enabled,
             _SYNC_RAG_STORE=None,
             _SYNC_SOURCE_INDEX_STORE=None,
             load_config=mock.DEFAULT,
@@ -341,20 +341,21 @@ class SyncDeriveReuseTests(unittest.TestCase):
             ctx = runtime.prepare_sync_translation_execution_context(
                 require_provider=False, preflight=True,
             )
-        return sdr.analyze_derive_reuse(
-            verified,
-            ctx.plan_build,
-            ctx.captures,
-            current_config_snapshot=ctx.config_snapshot,
-            current_retrieval_dependencies=ctx.retrieval_dependencies,
-            current_policy=current_policy or ExecutorPolicy(max_total_attempts_per_run=20).to_dict(),
-            reuse_validator=ctx.validate_reused_translation,
-            reuse_accepted_on_model_change=reuse_accepted_on_model_change,
-            reuse_frozen_context=reuse_frozen_context,
-            retry_unknown=retry_unknown,
-            exclude_unknown=exclude_unknown,
-            retrieval_enabled=(rag_enabled or source_index_enabled),
-        )
+            return sdr.analyze_derive_reuse(
+                verified,
+                ctx.plan_build,
+                ctx.captures,
+                current_config_snapshot=ctx.config_snapshot,
+                current_retrieval_dependencies=ctx.retrieval_dependencies,
+                resolve_analysis_text=runtime.current_sync_analysis_text,
+                current_policy=current_policy or ExecutorPolicy(max_total_attempts_per_run=20).to_dict(),
+                reuse_validator=ctx.validate_reused_translation,
+                reuse_accepted_on_model_change=reuse_accepted_on_model_change,
+                reuse_frozen_context=reuse_frozen_context,
+                retry_unknown=retry_unknown,
+                exclude_unknown=exclude_unknown,
+                retrieval_enabled=(rag_enabled or source_index_enabled),
+            )
 
     def _derive_renpy(
         self,
@@ -392,6 +393,7 @@ class SyncDeriveReuseTests(unittest.TestCase):
                 pc,
                 current_config_snapshot=cfg_snap,
                 current_retrieval_dependencies=ret_deps,
+                resolve_analysis_text=runtime.current_sync_analysis_text,
                 current_policy=pol.to_dict(),
                 reuse_validator=validator,
                 reuse_accepted_on_model_change=reuse_accepted_on_model_change,
@@ -561,11 +563,16 @@ class SyncDeriveReuseTests(unittest.TestCase):
                     'DELETE FROM artifacts WHERE run_id = ? AND kind = ?',
                     (run0['run_id'], sdr.DERIVE_COMPATIBILITY_ARTIFACT_KIND),
                 )
-            # Same config_fingerprint: cryptographically proven compatible!
-            plan_ok = self._preview_renpy(root, run0['run_id'], prof_b, reuse_accepted_on_model_change=True)
-            self.assertEqual(plan_ok.summary_dict()['reusable_retrieval_chunks'], 2)
-            self.assertEqual(plan_ok.summary_dict()['estimated_new_embedding_chunks'], 0)
-            self.assertEqual(plan_ok.summary_dict()['reusable_translation_items'], 3)
+            # Config identity cannot establish contents of an external store.
+            hist = root / 'rag' / 'history.jsonl'
+            for changed in (False, True):
+                if changed:
+                    hist.write_text(hist.read_text(encoding='utf-8').replace('你好世界', '已改变'), encoding='utf-8')
+                preview = self._preview_renpy(root, run0['run_id'], prof_b, reuse_accepted_on_model_change=True)
+                self.assertEqual(preview.summary_dict()['reusable_retrieval_chunks'], 0)
+                self.assertEqual(preview.summary_dict()['estimated_new_embedding_chunks'], 2)
+                self.assertEqual(preview.summary_dict()['reusable_translation_items'], 0)
+                self.assertIn('retrieval_compatibility_unprovable', preview.dimensions[sdr.DIM_GLOSSARY_AND_CONTEXT].reasons)
 
             # Different config_fingerprint without compat manifest: refuse retrieval reuse!
             p_rt, p_bind, p_attach = _renpy_runtime_patches(root, prof_b)
@@ -583,6 +590,73 @@ class SyncDeriveReuseTests(unittest.TestCase):
             self.assertEqual(plan_bad.summary_dict()['reusable_retrieval_chunks'], 0)
             self.assertEqual(plan_bad.summary_dict()['re_retrieve_chunks'], 2)
             self.assertIn('retrieval_compatibility_unprovable', plan_bad.dimensions[sdr.DIM_GLOSSARY_AND_CONTEXT].reasons)
+
+    def test_legacy_run_without_retrieval_keeps_verified_translations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _write_renpy_two_files(root)
+            profile = _make_profile('p0', model='demo-a', reasoning_effort='low')
+            backend = _ScriptedBackend(lambda req, _: ProviderOutcome(accepted_items={
+                i: {'translation': '你好 {name}' if len(req['expected_ids']) == 1 else '译文'}
+                for i in req['expected_ids']
+            }))
+            run, _ = self._run_initial_renpy(root, profile, backend, rag_enabled=False, source_index_enabled=False)
+            store = SyncRunStore(root / 'logs' / 'sync_runs', run['run_id'])
+            with store._tx() as conn:
+                conn.execute('DELETE FROM artifacts WHERE run_id = ? AND kind = ?',
+                             (run['run_id'], sdr.DERIVE_COMPATIBILITY_ARTIFACT_KIND))
+            preview = self._preview_renpy(root, run['run_id'], profile, rag_enabled=False, source_index_enabled=False)
+            self.assertEqual(preview.summary_dict()['reusable_translation_items'], 3)
+
+    def test_local_project_analysis_invalidates_only_affected_chunk(self):
+        from functools import partial
+        from quality_review import project_analysis
+
+        local = {'labels': [{'id': 'intro', 'summary': 'original'}], 'routes': []}
+
+        def published(**kwargs):
+            data = {'injectable': True, 'text': 'stable global brief'}
+            if kwargs.get('file_rel_path') == 'script_a.rpy':
+                data.update(local)
+            return data
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch(__name__ + '._renpy_runtime_patches', partial(_renpy_runtime_patches, analysis_enabled=True)),
+            mock.patch.object(project_analysis, 'compute_current_project_analysis_fingerprint', return_value='same'),
+            mock.patch.object(project_analysis, 'load_injectable_project_context', side_effect=published),
+        ):
+            root = Path(tmp).resolve()
+            _write_renpy_two_files(root)
+            _seed_stores(root)
+            profile = _make_profile('p0', model='demo-a', reasoning_effort='low')
+            backend = _ScriptedBackend(lambda req, _: ProviderOutcome(accepted_items={
+                i: {'translation': '你好 {name}' if len(req['expected_ids']) == 1 else '译文'}
+                for i in req['expected_ids']
+            }))
+            run, _ = self._run_initial_renpy(root, profile, backend)
+            before = self._preview_renpy(root, run['run_id'], profile)
+            self.assertEqual(before.summary_dict()['reusable_translation_items'], 3)
+            for key in ('routes', 'labels'):
+                old = local[key]
+                local[key] = [{'id': 'intro', 'summary': 'revised'}]
+                preview = self._preview_renpy(root, run['run_id'], profile)
+                chunks = {d.file_rel_path: d for d in preview.chunk_decisions}
+                self.assertIn('project_analysis_changed', chunks['script_a.rpy'].retrieval_reasons)
+                self.assertFalse(chunks['script_a.rpy'].reusable_item_ids)
+                self.assertTrue(chunks['script_b.rpy'].retrieval_reusable)
+                self.assertEqual(len(chunks['script_b.rpy'].reusable_item_ids), 2)
+                local[key] = old
+
+            local['labels'][0]['summary'] = 'new local analysis'
+            child_backend = _ScriptedBackend(backend.handler)
+            child, embeds = self._derive_renpy(root, run['run_id'], profile, child_backend, allow_embed=True)
+            self.assertEqual(child['run_status'], 'completed')
+            self.assertGreater(embeds, 0)
+            self.assertEqual(len(child_backend.calls), 1)
+            self.assertEqual(child_backend.calls[0]['expected_ids'], list(chunks['script_a.rpy'].expected_ids))
+            self.assertIn('new local analysis', child_backend.calls[0]['user_prompt'])
+            self.assertEqual(child['derive_reuse']['summary']['reusable_translation_items'], 2)
 
     def test_affected_scope_invalidation_file_and_retrieval_deps(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -763,6 +837,12 @@ class SyncDeriveReuseTests(unittest.TestCase):
             preview = self._preview_renpy(root, run0_id, prof)
             self.assertTrue(preview.outcome_unknown_decision_required)
             self.assertEqual(len(preview.outcome_unknown_ids), 2)
+            self.assertEqual(preview.to_preview_dict()['outcome_unknown']['in_scope_count'], 2)
+            with self.assertRaises(SyncRunError) as conflict:
+                self._preview_renpy(root, run0_id, prof, exclude_unknown=True)
+            self.assertEqual(conflict.exception.code, ErrorCode.SYNC_RUN_OUTCOME_UNKNOWN)
+            retry = self._preview_renpy(root, run0_id, prof, retry_unknown=True)
+            self.assertEqual(retry.outcome_unknown_mode, 'retry_unknown')
 
             # Non-preview derive refuses BEFORE any embedding call.
             with mock.patch.object(batch, '_durable_sync_root_dir', return_value=str(run_root)), \

@@ -15105,6 +15105,7 @@ class MainWindow(QMainWindow):
 
         exclude_radio: QRadioButton | None = None
         retry_radio: QRadioButton | None = None
+        exclusion_blocked = int(unknown_info.get("in_scope_count") or 0) > 0
         if unknown_count > 0:
             unknown_label = QLabel(
                 copy["derive_unknown_body"].format(run_id=run_id, count=unknown_count)
@@ -15112,7 +15113,8 @@ class MainWindow(QMainWindow):
             unknown_label.setWordWrap(True)
             layout.addWidget(unknown_label)
             exclude_radio = QRadioButton(copy["derive_exclude_option"])
-            exclude_radio.setChecked(True)
+            exclude_radio.setEnabled(not exclusion_blocked)
+            exclude_radio.setChecked(not exclusion_blocked)
             retry_radio = QRadioButton(copy["derive_retry_option"])
             group = QButtonGroup(dialog)
             group.addButton(exclude_radio)
@@ -15126,6 +15128,10 @@ class MainWindow(QMainWindow):
         cancel_btn.clicked.connect(dialog.reject)
         buttons.addWidget(cancel_btn)
         confirm_btn = QPushButton(copy["derive_button"])
+        if exclusion_blocked and retry_radio is not None:
+            # Do not auto-select a potentially billable retry.
+            confirm_btn.setEnabled(False)
+            retry_radio.toggled.connect(confirm_btn.setEnabled)
         confirm_btn.setObjectName("primary_btn")
         confirm_btn.clicked.connect(dialog.accept)
         buttons.addWidget(confirm_btn)
@@ -15143,6 +15149,8 @@ class MainWindow(QMainWindow):
             if retry_radio.isChecked():
                 options["retry_unknown"] = True
             else:
+                if exclusion_blocked:
+                    return None
                 options["exclude_unknown"] = True
         return options
 

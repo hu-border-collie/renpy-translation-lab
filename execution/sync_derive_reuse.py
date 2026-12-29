@@ -99,7 +99,7 @@ _REASON_LABELS_ZH = {
     'story_memory_graph_changed': '剧情记忆图谱已变更',
     'project_analysis_changed': '已发布项目分析已变更',
     'context_refresh_requested': '已显式禁用冻结上下文复用',
-    'retrieval_compatibility_unprovable': '无法证明旧运行检索依赖兼容（缺少兼容清单或配置指纹不同）',
+    'retrieval_compatibility_unprovable': '旧运行缺少兼容清单，无法核对检索依赖',
     'source_retrieval_unusable': '源运行冻结检索层包含失败或不可用状态',
     'model_change_reuse_not_opted_in': '模型或推理强度已变更，尚未显式勾选沿用已验收译文',
     'not_accepted_in_source': '源运行未验收该条目',
@@ -108,12 +108,6 @@ _REASON_LABELS_ZH = {
     'winner_attempt_not_succeeded': '源运行 winner attempt 非 succeeded',
     'adapter_revalidation_failed': '未通过当前适配器复验',
     'source_plan_invalid': '源运行计划或请求校验失败',
-}
-
-_ADAPTER_TO_LEGACY_BACKEND = {
-    'gemini': 'gemini',
-    'litellm': 'litellm',
-    'openai_compatible': 'openai_compatible',
 }
 
 _UNUSABLE_RETRIEVAL_REASONS = frozenset({
@@ -508,6 +502,14 @@ class DeriveReusePlan:
     source_has_compatibility_manifest: bool = False
     warnings: tuple[str, ...] = ()
 
+    @property
+    def unknown_in_scope(self) -> tuple[str, ...]:
+        """Unknown outcomes that the current scope must omit for exclusion."""
+        if not self.outcome_unknown_ids:
+            return ()
+        current = {item for d in self.chunk_decisions for item in d.expected_ids}
+        return tuple(sorted(current.intersection(self.outcome_unknown_ids)))
+
     def decision_for_request(
         self,
         request_id: str,
@@ -637,6 +639,7 @@ class DeriveReusePlan:
             'outcome_unknown': {
                 'count': len(self.outcome_unknown_ids),
                 'item_ids': list(self.outcome_unknown_ids[:50]),
+                'in_scope_count': len(self.unknown_in_scope),
                 'decision_required': self.outcome_unknown_decision_required,
                 'mode': self.outcome_unknown_mode,
             },
@@ -737,6 +740,9 @@ def format_derive_preview_lines(payload: Mapping[str, Any]) -> list[str]:
             '派生执行前须显式选择排除或确认重发计费风险。'
         )
 
+        if unknown.get('in_scope_count'):
+            lines.append(f"当前范围仍含 {unknown['in_scope_count']} 条结果未知的条目，须先缩小范围才能排除。")
+
     reason_counts = payload.get('reason_counts') or {}
     if isinstance(reason_counts, Mapping):
         for bucket, label in (('retrieval', '需重检原因'), ('translation', '需重译原因')):
@@ -792,6 +798,8 @@ def load_verified_derive_source(source_store) -> VerifiedDeriveSource:
             loaded = json.loads(compat_path.read_text(encoding='utf-8'))
             if not isinstance(loaded, dict):
                 raise ValueError('derive compatibility artifact must be a JSON object')
+            if loaded.get('schema_version') != DERIVE_COMPATIBILITY_SCHEMA_VERSION:
+                raise ValueError('unsupported derive compatibility manifest')
             compat_manifest = loaded
         except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as exc:
             raise SyncRunError(
@@ -1000,34 +1008,6 @@ def _has_unusable_provider_diag(diag: Mapping[str, Any] | None) -> bool:
     return False
 
 
-def _legacy_config_fingerprint_matches(
-    source_plan: Mapping[str, Any],
-    current_config_snapshot: Mapping[str, Any],
-) -> bool:
-    """Check whether a legacy run's config_fingerprint proves identical retrieval settings.
-
-    When a user switches adapters (e.g. ``gemini`` <-> ``litellm``), the only
-    non-retrieval field inside ``_sync_plan_config_snapshot()`` is
-    ``sync.backend``.  Testing exact equality and the single-field backend
-    substitution cryptographically proves all other snapshot fields match.
-    """
-    recorded = str(source_plan.get('config_fingerprint') or '')
-    if not recorded:
-        return False
-    redacted_cur = translation_plan.redact_sensitive(dict(current_config_snapshot or {}))
-    if translation_plan.short_fingerprint(canonical_json(redacted_cur)) == recorded:
-        return True
-    src_adapter = str((source_plan.get('model_profile_snapshot') or {}).get('adapter') or '')
-    legacy_backend = _ADAPTER_TO_LEGACY_BACKEND.get(src_adapter)
-    sync_section = redacted_cur.get('sync')
-    if legacy_backend and isinstance(sync_section, Mapping):
-        candidate = dict(redacted_cur)
-        candidate['sync'] = {**dict(sync_section), 'backend': legacy_backend}
-        if translation_plan.short_fingerprint(canonical_json(candidate)) == recorded:
-            return True
-    return False
-
-
 def _compare_retrieval_dependencies(
     source: VerifiedDeriveSource,
     *,
@@ -1036,11 +1016,10 @@ def _compare_retrieval_dependencies(
     current_retrieval_dependencies: Mapping[str, Any],
     retrieval_enabled: bool,
     reuse_frozen_context: bool,
-) -> tuple[list[str], list[str], bool]:
-    """Return ``(global_retrieval_reasons, global_source_reasons, legacy_proven)``."""
+) -> tuple[list[str], list[str]]:
+    """Compare recorded dependencies, including the contents of external stores."""
     retrieval_reasons: list[str] = []
     source_reasons: list[str] = []
-    legacy_proven = False
 
     src_ctx = dict(source.plan.get('context_policy') or {})
     cur_ctx = dict(current_plan.get('context_policy') or {})
@@ -1114,21 +1093,22 @@ def _compare_retrieval_dependencies(
         if bool(src_pa.get('inject_published_brief')) != bool(cur_pa.get('inject_published_brief')):
             retrieval_reasons.append('retrieval_policy_changed')
         elif cur_pa.get('inject_published_brief') and (
-            str(src_pa.get('brief_digest') or '') != str(cur_pa.get('brief_digest') or '')
+            cur_pa.get('brief_digest') in (None, '', 'unavailable')
+            or str(src_pa.get('brief_digest') or '') != str(cur_pa.get('brief_digest') or '')
         ):
             retrieval_reasons.append('project_analysis_changed')
 
         if str(src_deps.get('mv_context_metadata_digest') or '') != str(cur_deps.get('mv_context_metadata_digest') or ''):
             retrieval_reasons.append('mv_context_metadata_changed')
-    else:
-        legacy_proven = _legacy_config_fingerprint_matches(source.plan, current_config_snapshot)
-        if retrieval_enabled and not legacy_proven:
-            retrieval_reasons.append('retrieval_compatibility_unprovable')
+    elif retrieval_enabled:
+        # Legacy config fingerprints cover settings, not the contents of
+        # external stores. Never certify those stores from settings alone.
+        retrieval_reasons.append('retrieval_compatibility_unprovable')
 
     if retrieval_enabled and not reuse_frozen_context:
         retrieval_reasons.append('context_refresh_requested')
 
-    return retrieval_reasons, source_reasons, legacy_proven
+    return retrieval_reasons, source_reasons
 
 
 def _compare_mv_material(
@@ -1210,6 +1190,8 @@ def _evaluate_winner_item(
 def _extract_outcome_unknown_mode(
     unknown_ids: frozenset[str],
     *,
+    source_run_id: str,
+    decisions: Sequence[ChunkDeriveDecision],
     retry_unknown: bool,
     exclude_unknown: bool,
 ) -> tuple[bool, str]:
@@ -1218,6 +1200,11 @@ def _extract_outcome_unknown_mode(
     if retry_unknown:
         return False, 'retry_unknown'
     if exclude_unknown:
+        from execution.sync_run_service import validate_unknown_exclusion
+
+        validate_unknown_exclusion(
+            source_run_id, unknown_ids, {item for d in decisions for item in d.expected_ids},
+        )
         return False, 'exclude_unknown'
     return True, 'undecided'
 
@@ -1236,6 +1223,7 @@ def analyze_derive_reuse(
     retry_unknown: bool = False,
     exclude_unknown: bool = False,
     retrieval_enabled: bool = False,
+    resolve_analysis_text: Callable[[Mapping[str, Any]], str | None] | None = None,
 ) -> DeriveReusePlan:
     """Analyze compatibility across all 5 #746 layers for Ren'Py and MV runs."""
     cur_plan = (
@@ -1274,7 +1262,7 @@ def analyze_derive_reuse(
     if str(src_identity.get('adapter_version') or '') != str(cur_identity.get('adapter_version') or ''):
         global_source_reasons.append('adapter_version_changed')
 
-    dep_retrieval_reasons, dep_source_reasons, legacy_proven = _compare_retrieval_dependencies(
+    dep_retrieval_reasons, dep_source_reasons = _compare_retrieval_dependencies(
         source,
         current_plan=cur_plan,
         current_config_snapshot=current_config_snapshot,
@@ -1286,10 +1274,7 @@ def analyze_derive_reuse(
     global_glossary_ctx_reasons.extend(dep_retrieval_reasons)
 
     if source.compatibility_manifest is None and retrieval_enabled:
-        if legacy_proven:
-            warnings.append('来源运行为旧版本（无兼容清单），已通过配置指纹证明检索依赖一致。')
-        else:
-            warnings.append('来源运行为旧版本且无法证明检索依赖一致，已拒绝复用冻结检索层。')
+        warnings.append('旧运行缺少检索依赖清单，无法核对检索内容，须重新检索并翻译相关分块。')
 
     mv_file_changed: dict[str, bool] = {}
     mv_target_changed: dict[str, bool] = {}
@@ -1382,6 +1367,16 @@ def analyze_derive_reuse(
                     chunk_ctx_reasons.append('glossary_changed')
                 else:
                     chunk_ctx_reasons.append('source_retrieval_unusable')
+
+            if (current_retrieval_dependencies.get('project_analysis') or {}).get('inject_published_brief'):
+                # Global brief identity does not include labels/routes selected
+                # by file and line. Compare the actual bounded prompt fragment.
+                current_analysis = resolve_analysis_text(cur_capture) if resolve_analysis_text else None
+                if current_analysis is None or current_analysis != frozen_analysis_text:
+                    chunk_ctx_reasons.append('project_analysis_changed')
+
+            if not retrieval_enabled and (frozen_retrieval_text or frozen_analysis_text):
+                chunk_ctx_reasons.append('retrieval_policy_changed')
 
             # Structure protection comparison (mode, version, mapping).
             src_has_prot = structure_protection.KEY in (src_req.transport_metadata or {})
@@ -1567,6 +1562,8 @@ def analyze_derive_reuse(
 
     decision_required, unknown_mode = _extract_outcome_unknown_mode(
         source.outcome_unknown_ids,
+        source_run_id=source.run_id,
+        decisions=chunk_decisions,
         retry_unknown=retry_unknown,
         exclude_unknown=exclude_unknown,
     )
@@ -1779,6 +1776,8 @@ def analyze_sugarcube_derive_reuse(
 
     decision_required, unknown_mode = _extract_outcome_unknown_mode(
         source.outcome_unknown_ids,
+        source_run_id=source.run_id,
+        decisions=chunk_decisions,
         retry_unknown=retry_unknown,
         exclude_unknown=exclude_unknown,
     )

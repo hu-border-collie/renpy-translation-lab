@@ -159,6 +159,23 @@ def validate_derive_source(source: SyncRunStore) -> None:
         )
 
 
+def validate_unknown_exclusion(
+    run_id: str, unknown_ids: set[str] | frozenset[str], current_ids: set[str],
+) -> None:
+    """Apply the same scoped exclusion check to preview and execution."""
+    if current_ids & unknown_ids:
+        conflicting_ids = sorted(current_ids & unknown_ids)
+        raise SyncRunError(
+            ErrorCode.SYNC_RUN_OUTCOME_UNKNOWN,
+            'exclude_unknown requires a current scoped plan that omits every unknown ID',
+            safe_details={
+                'run_id': run_id,
+                'unknown_count': len(conflicting_ids),
+                'unknown_item_ids': conflicting_ids[:20],
+            },
+        )
+
+
 class SyncRunService:
     """GUI/CLI-neutral facade; all methods return JSON-safe snapshots.
 
@@ -344,17 +361,8 @@ class SyncRunService:
                     'unknown_count': len(unknown_ids),
                 },
             )
-        if exclude_unknown and current_ids & unknown_ids:
-            conflicting_ids = sorted(current_ids & unknown_ids)
-            raise SyncRunError(
-                ErrorCode.SYNC_RUN_OUTCOME_UNKNOWN,
-                'exclude_unknown requires a current scoped plan that omits every unknown ID',
-                safe_details={
-                    'run_id': run_id,
-                    'unknown_count': len(conflicting_ids),
-                    'unknown_item_ids': conflicting_ids[:20],
-                },
-            )
+        if exclude_unknown:
+            validate_unknown_exclusion(run_id, unknown_ids, current_ids)
 
         selected_policy = self.default_policy if policy is None else policy
         frozen_policy = (

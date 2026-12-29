@@ -618,6 +618,13 @@ def build_cli_commands(
             ),
         ),
         DiagnosticsCommand(
+            label=DURABLE_SYNC_RUN_COPY['derive_exclusion_preview_command'],
+            command=format_cli_command(
+                python_exe, batch_script_path,
+                ['sync-derive', '<RUN>', '--preview', '--exclude-unknown', '--output', 'json'],
+            ),
+        ),
+        DiagnosticsCommand(
             label=DURABLE_SYNC_COPY['derive'],
             command=format_cli_command(
                 python_exe, batch_script_path,
@@ -1607,6 +1614,9 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
     commands.append((DURABLE_SYNC_RUN_COPY['derive_preview_command'], [
         'sync-derive', '<RUN>', '--preview', '--output', 'json',
     ]))
+    commands.append((DURABLE_SYNC_RUN_COPY['derive_exclusion_preview_command'], [
+        'sync-derive', '<RUN>', '--preview', '--exclude-unknown', '--output', 'json',
+    ]))
     commands.append((DURABLE_SYNC_RUN_COPY['derive_model_change_command'], [
         'sync-derive', '<RUN>', '--profile', '<PROFILE_ID>', '--reuse-accepted-on-model-change', '--run-id-file', '<NEW_JSON_FILE>',
     ]))
@@ -1650,6 +1660,9 @@ def sugarcube_cli_commands(python_exe: str, batch_script_path: str) -> list[Diag
         ('SugarCube 同步翻译', ['sync-start']),
         (SUGARCUBE_PROJECT_COPY['resume_command'], ['sync-resume', '<RUN>']),
         (DURABLE_SYNC_RUN_COPY['derive_preview_command'], ['sync-derive', '<RUN>', '--preview', '--output', 'json']),
+        (DURABLE_SYNC_RUN_COPY['derive_exclusion_preview_command'], [
+            'sync-derive', '<RUN>', '--preview', '--exclude-unknown', '--output', 'json',
+        ]),
         (SUGARCUBE_PROJECT_COPY['derive_command'], ['sync-derive', '<RUN>']),
         (SUGARCUBE_PROJECT_COPY['sync_check_command'], ['check', '<RUN>']),
         ('写出 SugarCube 译版 HTML', ['apply', '<RUN>']),
