@@ -451,7 +451,7 @@ def _summarize_latency_samples(
     if not ordered:
         return HistoricalLatencySummary()
     count = len(ordered)
-    confident = count >= MIN_LATENCY_CONFIDENT_SAMPLES
+    confident = scope == 'same_model' and count >= MIN_LATENCY_CONFIDENT_SAMPLES
     return HistoricalLatencySummary(
         sample_count=count,
         sample_scope=scope,
@@ -460,7 +460,10 @@ def _summarize_latency_samples(
         p90_seconds=_percentile(ordered, 0.9),
         mean_seconds=sum(ordered) / count,
         confident=confident,
-        uncertainty_reason='' if confident else 'insufficient_historical_samples',
+        uncertainty_reason=(
+            'project_fallback' if scope == 'project_fallback'
+            else '' if confident else 'insufficient_historical_samples'
+        ),
     )
 
 
@@ -535,7 +538,7 @@ def collect_historical_attempt_latencies(
             if (
                 target_model
                 and row_model == target_model
-                and (not target_provider or not row_provider or row_provider == target_provider)
+                and (not target_provider or row_provider == target_provider)
                 and len(same_model_samples) < max_samples
             ):
                 same_model_samples.append(dt)
@@ -931,6 +934,8 @@ def evaluate_sync_run_budget(
             reason_text = (
                 '当前无历史延迟样本'
                 if uncertainty_reason == 'no_historical_samples'
+                else '当前模型与提供方的样本不足，仅参考项目历史耗时'
+                if uncertainty_reason == 'project_fallback'
                 else f'历史延迟样本不足（{lat.sample_count}/{MIN_LATENCY_CONFIDENT_SAMPLES}）'
             )
             risks.append(_risk_entry(
@@ -952,6 +957,27 @@ def evaluate_sync_run_budget(
                 f'{format_duration_human(attempt_timeout_seconds)}；单次请求尚未超时前整轮可能已到期停止。',
             ))
 
+    # Retrieval can change a prompt without changing its ID. Keep the
+    # optimistic minimum visible, but guard the no-reuse case before billing.
+    provisional = bool(reuse_summary and not reuse_summary.exact_payload_matched and reused_items)
+    if provisional:
+        full_seconds = math.ceil(math.ceil(total_reqs / max_in_flight) * per_req_est)
+        needs_consent = not blocking_reasons and (
+            total_reqs > attempt_limit or (not uncertain and full_seconds > max_elapsed_seconds)
+        )
+        if needs_consent:
+            segmented_supported = True
+            if not allow_segmented_run:
+                blocking_reasons.append('conditional_reuse_budget')
+        risks.append(_risk_entry(
+            'SYNC_RUN_REUSE_UNCONFIRMED',
+            'error' if needs_consent and not allow_segmented_run else 'warning',
+            f'检索前仅按 ID 预计可复用 {reused_items} 条。检索后将核对完整请求和译文。'
+            f'若无法复用，首轮需要 {total_reqs} 次请求，预计耗时约 {format_duration_human(full_seconds)}。'
+            + ('请调整预算或显式传入 --allow-segmented-run 分段执行。'
+               if needs_consent and not allow_segmented_run else ''),
+        ))
+
     blocked = bool(blocking_reasons)
     decision = (
         'block'
@@ -972,6 +998,7 @@ def evaluate_sync_run_budget(
         'initial_requests': minimum_requests,
         'minimum_requests': minimum_requests,
         'total_plan_requests': total_reqs,
+        'reuse_provisional': provisional,
         'reused_complete_requests': reused_complete_requests,
         'reused_partial_requests': reused_partial_requests,
         'reused_items': reused_items,
@@ -1055,6 +1082,8 @@ def format_run_budget_detail_lines(budget: Mapping[str, Any]) -> list[str]:
         reuse_parts = [f'类型：{kind_label}（{mode_label}）']
         if budget.get('source_run_id'):
             reuse_parts.append(f"来源 {budget['source_run_id']}")
+        if budget.get('reuse_provisional'):
+            reuse_parts.append(f"检索前暂估，若无法复用需 {budget['total_plan_requests']} 次请求")
         reuse_parts.append(f'完全复用 {reused_reqs} 个请求')
         if reused_partial:
             reuse_parts.append(f'部分复用 {reused_partial} 个请求')
@@ -1115,6 +1144,8 @@ def format_run_budget_detail_lines(budget: Mapping[str, Any]) -> list[str]:
             reason = (
                 '无历史延迟样本'
                 if time_est.get('uncertainty_reason') == 'no_historical_samples'
+                else '当前模型与提供方的样本不足，仅参考项目历史耗时'
+                if time_est.get('uncertainty_reason') == 'project_fallback'
                 else f'历史延迟样本不足（{samples}/{MIN_LATENCY_CONFIDENT_SAMPLES}）'
             )
             lines.append(

@@ -5557,6 +5557,16 @@ def _render_sync_retrieval_reference_text(history_hits, story_hits, source_hits=
     )
 
 
+def sync_plan_retrieval_enabled():
+    """Whether materializing this plan can change the local request payloads."""
+    return (
+        SYNC_RAG_ENABLED
+        or SYNC_STORY_MEMORY_ENABLED
+        or SYNC_SOURCE_INDEX_ENABLED
+        or SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF
+    )
+
+
 def build_sync_translation_plan(
     file_jobs,
     adapter_snapshot,
@@ -5585,12 +5595,7 @@ def build_sync_translation_plan(
     non_translatable_exact = set(NON_TRANSLATABLE_EXACT)
     glossary_case_sensitive = dict(GLOSSARY_CASE_SENSITIVE)
     macro_setting = str(SYNC_MACRO_SETTING or '')
-    retrieval_enabled = (
-        SYNC_RAG_ENABLED
-        or SYNC_STORY_MEMORY_ENABLED
-        or SYNC_SOURCE_INDEX_ENABLED
-        or SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF
-    )
+    retrieval_enabled = sync_plan_retrieval_enabled()
     capabilities = routing_plan.capabilities.get(route.profile_id)
     budget = (
         capabilities.context_budget_tokens

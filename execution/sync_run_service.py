@@ -141,6 +141,24 @@ def find_latest_run(root_dir: str | Path) -> str:
     return latest[0]
 
 
+def validate_derive_source(source: SyncRunStore) -> None:
+    """Check source eligibility before retrieval and again when creating the child."""
+    run_id = source.run_id
+    violations = source.verify_integrity()
+    if violations:
+        raise SyncRunError(
+            ErrorCode.SYNC_RUN_STORAGE_ERROR,
+            'source durable run failed integrity verification',
+            safe_details={'run_id': run_id, 'violations': violations[:20]},
+        )
+    if RunStatus(str(source.get_run()['status'])) not in contracts.RUN_TERMINAL_STATES:
+        raise SyncRunError(
+            ErrorCode.SYNC_RUN_STORAGE_ERROR,
+            'derive requires a terminal source run',
+            safe_details={'run_id': run_id},
+        )
+
+
 class SyncRunService:
     """GUI/CLI-neutral facade; all methods return JSON-safe snapshots.
 
@@ -306,19 +324,7 @@ class SyncRunService:
                 'ack_duplicate_billing_risk is only valid with retry_unknown'
             )
         source = SyncRunStore(self.root_dir, run_id)
-        violations = source.verify_integrity()
-        if violations:
-            raise SyncRunError(
-                ErrorCode.SYNC_RUN_STORAGE_ERROR,
-                'source durable run failed integrity verification',
-                safe_details={'run_id': run_id, 'violations': violations[:20]},
-            )
-        if RunStatus(str(source.get_run()['status'])) not in contracts.RUN_TERMINAL_STATES:
-            raise SyncRunError(
-                ErrorCode.SYNC_RUN_STORAGE_ERROR,
-                'derive requires a terminal source run',
-                safe_details={'run_id': run_id},
-            )
+        validate_derive_source(source)
         plan, requests = _plan_build_payload(current_plan_build)
         if not requests:
             raise ValueError('durable Sync derive has no pending translation requests')

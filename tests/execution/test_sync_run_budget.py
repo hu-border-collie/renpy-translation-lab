@@ -353,6 +353,88 @@ class SyncRunBudgetEvaluationTests(unittest.TestCase):
 
 
 class SyncRunBudgetRuntimeIntegrationTests(unittest.TestCase):
+    def test_project_history_is_advisory_even_with_five_slow_requests(self):
+        import gemini_translate_batch as batch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_historical_run(root, run_id=build_run_id(), model='slow',
+                                 provider='other', latencies_seconds=[90] * 5)
+            for model, provider in [('fast', 'other'), ('slow', 'new')]:
+                evaluation = batch._evaluate_durable_sync_budget(
+                    config={}, engine='rpgmaker_mv', requests=_make_requests(50),
+                    profile_model=model, profile_provider=provider, sync_runs_dir=root,
+                )
+                self.assertFalse(evaluation.blocked)
+                estimate = evaluation.to_dict()['time_estimate']
+                self.assertEqual(estimate['uncertainty_reason'], 'project_fallback')
+                self.assertTrue(estimate['uncertain'])
+                lines = srb.format_run_budget_detail_lines(evaluation.to_dict())
+                self.assertIn('仅参考项目历史耗时', ' '.join(lines))
+                self.assertIn('SYNC_RUN_TIME_BUDGET_RISK', [r['code'] for r in evaluation.risks])
+
+    def test_derive_guards_before_embedding(self):
+        import gemini_translate_batch as batch
+        from execution.sync_run_contracts import SyncRunError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            requests = _make_requests(5)
+            plan = SimpleNamespace(plan=make_plan(plan_id=requests[0]['plan_id']), requests=requests)
+            service = SyncRunService(
+                root, backend_factory=lambda _: _ScriptedBackend(
+                    lambda req, _: ProviderOutcome(accepted_items={
+                        item: {'translation': '译文'} for item in req['expected_ids']
+                    })),
+                derived_builder_factory=lambda _: _FakeDerivedBuilder(),
+                default_policy=ExecutorPolicy(max_total_attempts_per_run=4),
+            )
+            source = service.start(plan)
+            self.assertEqual(source['progress']['items']['accepted'], 8)
+            active = build_run_id()
+            _seed_historical_run(root, run_id=active, model='mock', latencies_seconds=[1])
+            for req in requests:
+                req['user_prompt'] = 'changed reference'
+            embed = mock.Mock()
+
+            def prepare(*, pre_retrieval_guard, **kwargs):
+                pre_retrieval_guard(plan)
+                embed()
+
+            with (
+                mock.patch.object(batch.legacy, 'current_project_engine', return_value='rpgmaker_mv'),
+                mock.patch.object(batch.legacy, 'sync_plan_retrieval_enabled', return_value=True),
+                mock.patch.object(batch, '_read_translator_config_object', return_value={}),
+                mock.patch.object(batch, '_durable_sync_root_dir', return_value=str(root)),
+                mock.patch.object(batch.legacy, 'prepare_sync_translation_execution_context', side_effect=prepare),
+            ):
+                with self.assertRaisesRegex(SyncRunError, 'terminal source'):
+                    batch._durable_sync_production_service(require_provider=True, derive_from_run_id=active)
+                with self.assertRaises(cli_contract.MachineContractError) as ctx:
+                    batch._durable_sync_production_service(
+                        require_provider=True, derive_from_run_id=source['run_id'],
+                        max_total_attempts_override=2,
+                    )
+                embed.assert_not_called()
+                details = ctx.exception.details
+                self.assertEqual(details['minimum_requests'], 1)
+                self.assertEqual(details['total_plan_requests'], 5)
+                self.assertIn('conditional_reuse_budget', details['blocking_reasons'])
+                lines = srb.format_run_budget_detail_lines(details)
+                self.assertIn('若无法复用需 5 次请求', ' '.join(lines))
+            for provisional, segmented, minimum, blocked in (
+                (True, True, 1, False), (False, False, 5, True),
+            ):
+                evaluation = batch._evaluate_durable_sync_budget(
+                    config={}, engine='rpgmaker_mv', requests=requests, profile_model='mock',
+                    profile_provider='fake', sync_runs_dir=root, derive_from_run_id=source['run_id'],
+                    max_total_attempts_override=2, reuse_validator=lambda i, v: bool(v),
+                    match_by_id_only=provisional, allow_segmented_run=segmented,
+                )
+                self.assertEqual(evaluation.blocked, blocked)
+                self.assertEqual(evaluation.to_dict()['minimum_requests'], minimum)
+                self.assertEqual(evaluation.to_dict()['max_total_attempts_per_run'], 2)
+
     def test_pre_retrieval_guard_blocks_520_requests_with_zero_paid_calls(self):
         import gemini_translate_batch as batch
 
@@ -622,7 +704,7 @@ class SyncRunBudgetRuntimeIntegrationTests(unittest.TestCase):
                 sync_runs_dir=root,
                 derive_from_run_id=snap['run_id'],
                 reuse_validator=lambda _id, val: isinstance(val, str) and bool(val.strip()),
-                match_by_id_only=True,
+                match_by_id_only=False,
             )
             self.assertFalse(derive_eval.blocked)
             payload = derive_eval.to_dict()

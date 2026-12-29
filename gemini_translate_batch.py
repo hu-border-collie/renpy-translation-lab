@@ -23297,7 +23297,7 @@ def build_arg_parser():
         '--derive-from',
         default='',
         metavar='RUN',
-        help='Optional terminal durable Sync run ID to subtract reusable results during preflight.',
+        help='Terminal Sync run for reuse estimates. Before retrieval, reuse is provisional and the budget must cover the no-reuse case unless --allow-segmented-run is set.',
     )
     sugarcube_batch_build = subparsers.add_parser(
         'sugarcube-batch-build', help='Build local-only SugarCube Gemini Batch files.',
@@ -25424,7 +25424,10 @@ def _evaluate_durable_sync_budget(
     source_id = str(derive_from_run_id or '').strip()
     if source_id and sync_runs_dir:
         run_kind = 'derive'
+        from execution.sync_run_service import validate_derive_source
+
         source_store = SyncRunStore(sync_runs_dir, source_id)
+        validate_derive_source(source_store)
         if reuse_validator is not None:
             reuse_summary = srb.summarize_derive_reuse(
                 source_store,
@@ -26068,7 +26071,9 @@ def _durable_sync_production_service(
             )
 
     def _pre_retrieval_guard(preflight_build):
-        if resume_store is not None:
+        # Without retrieval the final adapter validator can make an exact
+        # decision before any paid work, without a speculative ID-only pass.
+        if resume_store is not None or (derive_from_run_id and not legacy.sync_plan_retrieval_enabled()):
             return
         from execution.sync_run_service import _plan_build_payload
 
@@ -26091,7 +26096,8 @@ def _durable_sync_production_service(
             queue_run=queue_run,
             queue_limit=queue_limit,
             derive_from_run_id=derive_from_run_id,
-            reuse_validator=(lambda _item_id, text: isinstance(text, str) and bool(text.strip())) if derive_from_run_id else None,
+            # Candidate winners only. The adapter revalidates after retrieval.
+            reuse_validator=(lambda _item_id, _payload: True) if derive_from_run_id else None,
             retry_unknown=retry_unknown,
             match_by_id_only=bool(derive_from_run_id),
         )
@@ -27344,7 +27350,7 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
                 if derive_from_run_id and hasattr(context, 'validate_reused_translation')
                 else None
             ),
-            match_by_id_only=bool(derive_from_run_id),
+            match_by_id_only=bool(derive_from_run_id and legacy.sync_plan_retrieval_enabled()),
         )
         run_budget_payload = budget_eval.to_dict()
         risks.extend(budget_eval.risks)
