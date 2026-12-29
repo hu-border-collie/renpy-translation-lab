@@ -274,6 +274,22 @@ def durable_sync_facts(
             reused=queries.get("reused_queries", 0),
             new=queries.get("new_queries", 0),
         ))
+    plan_prep = _as_mapping(snapshot.get("plan_preparation"))
+    plan_stages = _as_mapping(plan_prep.get("stages"))
+    if plan_stages:
+        loading = _as_mapping(plan_stages.get("loading"))
+        querying = _as_mapping(plan_stages.get("querying"))
+        retrieving = _as_mapping(plan_stages.get("retrieving"))
+        freezing = _as_mapping(plan_stages.get("freezing"))
+        facts.append(DURABLE_SYNC_RUN_COPY["plan_preparation_fact"].format(
+            total=float(plan_prep.get("total_elapsed_seconds") or 0.0),
+            load=float(loading.get("elapsed_seconds") or 0.0),
+            query=float(querying.get("elapsed_seconds") or 0.0),
+            retrieve=float(retrieving.get("elapsed_seconds") or 0.0),
+            freeze=float(freezing.get("elapsed_seconds") or 0.0),
+            source_loads=_as_int(loading.get("source_loads")),
+            history_loads=_as_int(loading.get("history_loads")),
+        ))
     frozen_profile = _as_mapping(snapshot.get("frozen_profile"))
     provider = str(frozen_profile.get("provider") or "").strip()
     model = str(frozen_profile.get("model") or "").strip()

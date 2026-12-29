@@ -2187,7 +2187,7 @@ DURABLE_SYNC_RUN_COPY = {
         "已提交的请求不会重发，可稍后用「继续 / 查看最新任务」恢复。"
     ),
     "command_interrupted_message": "本机命令已中断；可稍后重试，已持久化的运行记录不受影响。",
-    "plan_preparation_interrupted": "建计划已中断。Ren’Py 项目重新点击「开始」时可复用已保存的检索查询。",
+    "plan_preparation_interrupted": "建计划已中断。Ren’Py 与 RPG Maker MV 项目重新点击「开始」时可复用已保存的检索查询。",
     "query_retry_title": "确认重发结果未知的检索请求",
     "query_retry_message": "检索请求已发出，但本地没有保存响应。重发可能重复计费，是否继续？",
     "query_retry_confirm": "确认重发",
@@ -2196,6 +2196,7 @@ DURABLE_SYNC_RUN_COPY = {
     "query_retry_command": "同步翻译·确认重发结果未知的检索请求",
     "query_fresh_start_command": "同步翻译·使用新令牌重新建计划",
     "query_preparation_fact": "检索查询已保存 {saved} 条，复用 {reused} 条，本次新取 {new} 条",
+    "plan_preparation_fact": "计划准备耗时：总计 {total:.2f}s（加载 {load:.2f}s · 查询 {query:.2f}s · 检索 {retrieve:.2f}s · 冻结 {freeze:.2f}s；索引加载：原文 {source_loads} 次 / 历史 {history_loads} 次）",
     "log_hint_fact": "原始输出已保留在诊断与运行日志中",
     "error_fallback": "同步命令执行失败（{code}），请查看诊断与运行日志。",
     "error_messages": {
@@ -2840,6 +2841,11 @@ PROGRESS_DISPLAY_COPY = {
     "batch_remote_waiting_stage": "云端排队与处理",
     "batch_remote_waiting_detail": "正在等待远端批量任务完成",
     "batch_remote_waiting_next": "稍后刷新云端状态",
+    "sync_plan_stage_loading": "加载索引",
+    "sync_plan_stage_querying": "查询向量",
+    "sync_plan_stage_retrieving": "检索上下文",
+    "sync_plan_stage_freezing": "冻结计划",
+    "sync_plan_stage_frozen": "计划已冻结",
 }
 
 TASK_NOTICE_COPY = {

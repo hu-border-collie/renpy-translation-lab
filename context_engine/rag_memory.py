@@ -9,6 +9,13 @@ import stat
 import threading
 from datetime import datetime
 
+try:
+    import numpy as _np
+except ImportError:  # pragma: no cover
+    _np = None
+
+_SUMPROD = getattr(math, 'sumprod', None)
+
 from context_engine.embedding_backend import (
     EmbeddingContractError,
     EmbeddingIdentity,
@@ -59,6 +66,11 @@ def vector_norm(values):
 def dot_product(left, right):
     if not left or not right or len(left) != len(right):
         return 0.0
+    if _SUMPROD is not None:
+        try:
+            return float(_SUMPROD(left, right))
+        except TypeError:
+            pass
     total = 0.0
     for left_value, right_value in zip(left, right):
         try:
@@ -66,6 +78,42 @@ def dot_product(left, right):
         except TypeError:
             total += float(left_value) * float(right_value)
     return total
+
+
+def _build_accel_matrix(candidates):
+    """Build an optional float64 NumPy matrix for vectorized cosine scoring."""
+    if _np is None or not candidates:
+        return None
+    dim = len(candidates[0][1])
+    if dim <= 0:
+        return None
+    for _, vec, _ in candidates:
+        if len(vec) != dim:
+            return None
+    try:
+        matrix = _np.asarray([vec for _, vec, _ in candidates], dtype=_np.float64)
+        norms = _np.asarray([norm for _, _, norm in candidates], dtype=_np.float64)
+    except (TypeError, ValueError):
+        return None
+    if not (_np.all(_np.isfinite(matrix)) and _np.all(_np.isfinite(norms))):
+        return None
+    return (dim, matrix, norms)
+
+
+def _accel_cosine_scores(accel, query_vector, query_norm):
+    """Return a 1-D float64 array of cosine scores, or None to use scalar fallback."""
+    if accel is None or query_norm <= 0.0:
+        return None
+    dim, matrix, norms = accel
+    if len(query_vector) != dim:
+        return None
+    try:
+        q_arr = _np.asarray(query_vector, dtype=_np.float64)
+    except (TypeError, ValueError):
+        return None
+    if q_arr.ndim != 1 or not _np.all(_np.isfinite(q_arr)):
+        return None
+    return (matrix @ q_arr) / (query_norm * norms)
 
 
 def cosine_similarity(left, right):
@@ -244,6 +292,7 @@ class JsonRagStore(_EmbeddingIdentityStoreMixin, object):
         self.metadata = {}
         self.history = {}
         self.file_index = {}
+        self._search_cache = {}
 
     def _warn(self, message):
         print(f'Warning: {message}')
@@ -258,6 +307,7 @@ class JsonRagStore(_EmbeddingIdentityStoreMixin, object):
         self.metadata = {}
         self.history = {}
         self.file_index = {}
+        self._search_cache = {}
         self._loaded = False
         if os.path.exists(self._history_rebuild_journal):
             return
@@ -334,6 +384,7 @@ class JsonRagStore(_EmbeddingIdentityStoreMixin, object):
     def _clear_embedding_records_unlocked(self):
         self.history = {}
         self.file_index = {}
+        self._search_cache = {}
         self._write_history()
 
     def get_history_record(self, memory_id):
@@ -686,6 +737,7 @@ class JsonRagStore(_EmbeddingIdentityStoreMixin, object):
                     deleted += 1
             if upserted or deleted:
                 self._write_history()
+                self._search_cache = {}
             if upserted or deleted or (
                 operation == 'update_history' and self.metadata.get('history_count') != len(self.history)
             ):
@@ -704,19 +756,51 @@ class JsonRagStore(_EmbeddingIdentityStoreMixin, object):
             if self.history.get(memory_id, {}).get('quality_state') == quality_state
         ]
 
-    def search_history(self, query_vector, top_k=4, min_similarity=0.72):
+    def _history_search_bundle(self):
         self.load()
-        results = []
+        cached = self._search_cache.get('history')
+        if cached is not None:
+            return cached
+        candidates = []
         for record in self.history.values():
             vector = record.get('embedding')
             if not isinstance(vector, list) or not vector:
                 continue
-            score = cosine_similarity(query_vector, vector)
-            if score < min_similarity:
+            try:
+                norm = vector_norm(vector)
+            except (TypeError, ValueError):
                 continue
-            result = dict(record)
-            result['score'] = score
-            results.append(result)
+            if norm <= 0.0:
+                continue
+            candidates.append((record, vector, norm))
+        bundle = (candidates, _build_accel_matrix(candidates))
+        self._search_cache['history'] = bundle
+        return bundle
+
+    def search_history(self, query_vector, top_k=4, min_similarity=0.72):
+        candidates, accel = self._history_search_bundle()
+        results = []
+        try:
+            query_norm = vector_norm(query_vector)
+        except (TypeError, ValueError):
+            query_norm = 0.0
+        scores = _accel_cosine_scores(accel, query_vector, query_norm)
+        if scores is not None:
+            for idx in _np.flatnonzero(scores >= min_similarity).tolist():
+                result = dict(candidates[idx][0])
+                result['score'] = float(scores[idx])
+                results.append(result)
+        else:
+            for record, vector, vector_norm_value in candidates:
+                if query_norm > 0.0:
+                    score = dot_product(query_vector, vector) / (query_norm * vector_norm_value)
+                else:
+                    score = 0.0
+                if score < min_similarity:
+                    continue
+                result = dict(record)
+                result['score'] = score
+                results.append(result)
         results.sort(key=self._sort_key, reverse=True)
         if top_k > 0:
             return results[:top_k]
@@ -1216,7 +1300,7 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
         self.load()
         return list(self.file_index.get(file_rel_path, set()))
 
-    def _segment_search_candidates(
+    def _segment_search_bundle(
         self,
         embedding_model=None,
         embedding_task_type=None,
@@ -1226,7 +1310,12 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
         cache_key = (embedding_model, embedding_task_type, embedding_dim)
         cached = self._search_cache.get(cache_key)
         if cached is not None:
-            return cached
+            if len(cached) == 3:
+                return cached
+            candidates, diagnostics = cached
+            bundle = (candidates, diagnostics, _build_accel_matrix(candidates))
+            self._search_cache[cache_key] = bundle
+            return bundle
 
         candidates = []
         diagnostics = {
@@ -1273,9 +1362,22 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
             + diagnostics['filtered_embedding_task_type_count']
             + diagnostics['filtered_embedding_dim_count']
         )
-        cached = (candidates, diagnostics)
-        self._search_cache[cache_key] = cached
-        return cached
+        bundle = (candidates, diagnostics, _build_accel_matrix(candidates))
+        self._search_cache[cache_key] = bundle
+        return bundle
+
+    def _segment_search_candidates(
+        self,
+        embedding_model=None,
+        embedding_task_type=None,
+        embedding_dim=None,
+    ):
+        candidates, diagnostics, _accel = self._segment_search_bundle(
+            embedding_model=embedding_model,
+            embedding_task_type=embedding_task_type,
+            embedding_dim=embedding_dim,
+        )
+        return candidates, diagnostics
 
     def search_segments(
         self,
@@ -1287,7 +1389,7 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
         embedding_dim=None,
         return_diagnostics=False,
     ):
-        candidates, base_diagnostics = self._segment_search_candidates(
+        candidates, base_diagnostics, accel = self._segment_search_bundle(
             embedding_model=embedding_model,
             embedding_task_type=embedding_task_type,
             embedding_dim=embedding_dim,
@@ -1298,17 +1400,26 @@ class JsonSourceIndexStore(_EmbeddingIdentityStoreMixin, object):
             query_norm = vector_norm(query_vector)
         except (TypeError, ValueError):
             query_norm = 0.0
-        for record, vector, vector_norm_value in candidates:
-            if query_norm > 0.0:
-                score = dot_product(query_vector, vector) / (query_norm * vector_norm_value)
-            else:
-                score = 0.0
-            if score < min_similarity:
-                diagnostics['below_similarity_count'] += 1
-                continue
-            result = dict(record)
-            result['score'] = score
-            results.append(result)
+        scores = _accel_cosine_scores(accel, query_vector, query_norm)
+        if scores is not None:
+            passing = _np.flatnonzero(scores >= min_similarity).tolist()
+            diagnostics['below_similarity_count'] += len(candidates) - len(passing)
+            for idx in passing:
+                result = dict(candidates[idx][0])
+                result['score'] = float(scores[idx])
+                results.append(result)
+        else:
+            for record, vector, vector_norm_value in candidates:
+                if query_norm > 0.0:
+                    score = dot_product(query_vector, vector) / (query_norm * vector_norm_value)
+                else:
+                    score = 0.0
+                if score < min_similarity:
+                    diagnostics['below_similarity_count'] += 1
+                    continue
+                result = dict(record)
+                result['score'] = score
+                results.append(result)
         diagnostics['matched_before_top_k'] = len(results)
         results.sort(key=lambda item: float(item.get('score') or 0.0), reverse=True)
         if top_k > 0:

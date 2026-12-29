@@ -43,6 +43,15 @@ class WorkflowProgressState:
     keyword_queue_failed: int = 0
     keyword_queue_incomplete: int = 0
     status: str = ""
+    plan_phase: str = ""
+    plan_load_seconds: float = 0.0
+    plan_query_seconds: float = 0.0
+    plan_retrieve_seconds: float = 0.0
+    plan_freeze_seconds: float = 0.0
+    plan_total_seconds: float = 0.0
+    plan_source_loads: int = 0
+    plan_history_loads: int = 0
+    plan_hits_total: int = 0
 
 
 _ETA_SUFFIX_RE = re.compile(r"\s*·\s*(?:约剩\s+\S.*|即将完成)$")
@@ -83,6 +92,24 @@ _RAG_SCAN_RE = re.compile(
 )
 _RAG_EMBED_RE = re.compile(
     r"RAG update progress:\s*(\d+)/(\d+)\s*records\."
+)
+_SYNC_PLAN_LOADING_RE = re.compile(
+    r"^Sync plan phase: loading store=(source|history)$"
+)
+_SYNC_PLAN_LOADED_RE = re.compile(
+    r"^Sync plan phase: loaded store=(source|history) status=(\S+) records=(\d+) elapsed=([\d.]+)s loads=(\d+)$"
+)
+_SYNC_PLAN_QUERYING_RE = re.compile(
+    r"^Sync plan phase: querying chunk=(\d+)/(\d+) file=(.*)$"
+)
+_SYNC_PLAN_RETRIEVING_RE = re.compile(
+    r"^Sync plan phase: retrieving chunk=(\d+)/(\d+) file=(.*?) query_elapsed=([\d.]+)s retrieve_elapsed=([\d.]+)s hits=(\d+)$"
+)
+_SYNC_PLAN_FREEZING_RE = re.compile(
+    r"^Sync plan phase: freezing chunks=(\d+)$"
+)
+_SYNC_PLAN_FROZEN_RE = re.compile(
+    r"^Sync plan phase: frozen chunks=(\d+) load=([\d.]+)s query=([\d.]+)s retrieve=([\d.]+)s freeze=([\d.]+)s total=([\d.]+)s source_loads=(\d+) history_loads=(\d+)$"
 )
 _WORK_COPY_TOTAL_RE = re.compile(r"Work bootstrap copy progress:\s*0/(\d+)\s*files\.")
 _WORK_COPY_PROGRESS_RE = re.compile(
@@ -127,6 +154,7 @@ def create_workflow_progress_state(kind: str) -> WorkflowProgressState | None:
     if kind in {
         "source_index_build",
         "sync_translation",
+        "sync_plan_preparation",
         "sync_requests",
         "sync_revision",
         "rag_bootstrap",
@@ -148,6 +176,13 @@ def update_workflow_progress_from_line(
         return _with_progress_timing(state, _update_source_index_build_progress(text, state), now=now)
     if state.kind == "sync_translation":
         return _with_progress_timing(state, _update_sync_translation_progress(text, state), now=now)
+    if state.kind == "sync_plan_preparation":
+        updated = _update_sync_plan_preparation_progress(text, state)
+        if updated is state:
+            return state
+        if updated.indeterminate or updated.plan_phase not in {"querying", "retrieving"}:
+            return updated
+        return _with_progress_timing(state, updated, now=now)
     if state.kind == "sync_requests":
         return _with_progress_timing(state, _update_sync_request_progress(text, state), now=now)
     if state.kind == "sync_revision":
@@ -523,6 +558,184 @@ def _update_sync_translation_progress(
             current_file="",
             current_file_done=0,
             current_file_total=0,
+        )
+
+    return state
+
+
+def _sync_plan_store_label(store_kind: str) -> str:
+    return "历史记忆库" if store_kind == "history" else "原文索引"
+
+
+def _sync_plan_facts(
+    state: WorkflowProgressState,
+    *,
+    extra: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    facts: list[str] = list(extra)
+    if (
+        state.plan_load_seconds
+        or state.plan_query_seconds
+        or state.plan_retrieve_seconds
+        or state.plan_freeze_seconds
+        or state.plan_total_seconds
+    ):
+        facts.append(
+            f"阶段耗时：加载 {state.plan_load_seconds:.2f}s · "
+            f"查询 {state.plan_query_seconds:.2f}s · "
+            f"检索 {state.plan_retrieve_seconds:.2f}s · "
+            f"冻结 {state.plan_freeze_seconds:.2f}s"
+        )
+    if state.plan_source_loads or state.plan_history_loads:
+        facts.append(
+            f"索引加载：原文 {state.plan_source_loads} 次 / 历史 {state.plan_history_loads} 次"
+        )
+    if state.plan_hits_total:
+        facts.append(f"累计命中：{state.plan_hits_total} 条")
+    return tuple(facts)
+
+
+def _update_sync_plan_preparation_progress(
+    text: str,
+    state: WorkflowProgressState,
+) -> WorkflowProgressState:
+    match = _SYNC_PLAN_LOADING_RE.match(text)
+    if match:
+        store_label = _sync_plan_store_label(match.group(1))
+        return replace(
+            state,
+            plan_phase="loading",
+            current=0,
+            total=0,
+            indeterminate=True,
+            visible=True,
+            status="preparing",
+            label=f"正在加载{store_label}…",
+            facts=_sync_plan_facts(state, extra=(f"正在校验并加载{store_label}",)),
+        )
+
+    match = _SYNC_PLAN_LOADED_RE.match(text)
+    if match:
+        store_kind = match.group(1)
+        store_status = match.group(2)
+        records = int(match.group(3))
+        elapsed = float(match.group(4))
+        loads = int(match.group(5))
+        store_label = _sync_plan_store_label(store_kind)
+        source_loads = loads if store_kind == "source" else state.plan_source_loads
+        history_loads = loads if store_kind == "history" else state.plan_history_loads
+        updated = replace(
+            state,
+            plan_phase="loaded",
+            current=0,
+            total=0,
+            indeterminate=True,
+            visible=True,
+            status="preparing",
+            plan_load_seconds=state.plan_load_seconds + elapsed,
+            plan_source_loads=source_loads,
+            plan_history_loads=history_loads,
+            label=f"{store_label}已就绪（{records} 条，{elapsed:.2f}s）"
+            if store_status == "ready"
+            else f"{store_label}状态：{store_status}",
+        )
+        return replace(
+            updated,
+            facts=_sync_plan_facts(
+                updated,
+                extra=(f"{store_label}：{store_status}（{records} 条，加载 {loads} 次）",),
+            ),
+        )
+
+    match = _SYNC_PLAN_QUERYING_RE.match(text)
+    if match:
+        current = int(match.group(1))
+        total = int(match.group(2))
+        file_name = match.group(3).strip()
+        updated = replace(
+            state,
+            plan_phase="querying",
+            current=max(0, min(current - 1, total)),
+            total=total,
+            indeterminate=total <= 0,
+            visible=True,
+            status="running",
+            current_file=file_name,
+            label=f"查询向量 {current}/{total}",
+        )
+        extra = (f"当前文件：{file_name}",) if file_name else ()
+        return replace(updated, facts=_sync_plan_facts(updated, extra=extra))
+
+    match = _SYNC_PLAN_RETRIEVING_RE.match(text)
+    if match:
+        current = int(match.group(1))
+        total = int(match.group(2))
+        file_name = match.group(3).strip()
+        query_elapsed = float(match.group(4))
+        retrieve_elapsed = float(match.group(5))
+        hits = int(match.group(6))
+        updated = replace(
+            state,
+            plan_phase="retrieving",
+            current=max(0, min(current, total)),
+            total=total,
+            indeterminate=total <= 0,
+            visible=True,
+            status="running",
+            current_file=file_name,
+            plan_query_seconds=state.plan_query_seconds + query_elapsed,
+            plan_retrieve_seconds=state.plan_retrieve_seconds + retrieve_elapsed,
+            plan_hits_total=state.plan_hits_total + hits,
+            label=f"检索上下文 {current}/{total}",
+        )
+        extra = (f"当前文件：{file_name}",) if file_name else ()
+        return replace(updated, facts=_sync_plan_facts(updated, extra=extra))
+
+    match = _SYNC_PLAN_FREEZING_RE.match(text)
+    if match:
+        chunks = int(match.group(1))
+        return replace(
+            state,
+            plan_phase="freezing",
+            current=chunks,
+            total=chunks,
+            indeterminate=True,
+            visible=True,
+            status="preparing",
+            label=f"正在校验并冻结计划（{chunks} 组）…",
+            facts=_sync_plan_facts(state),
+        )
+
+    match = _SYNC_PLAN_FROZEN_RE.match(text)
+    if match:
+        chunks = int(match.group(1))
+        load_s = float(match.group(2))
+        query_s = float(match.group(3))
+        retrieve_s = float(match.group(4))
+        freeze_s = float(match.group(5))
+        total_s = float(match.group(6))
+        source_loads = int(match.group(7))
+        history_loads = int(match.group(8))
+        updated = replace(
+            state,
+            plan_phase="frozen",
+            current=chunks,
+            total=chunks,
+            indeterminate=chunks <= 0,
+            visible=True,
+            status="preparing",
+            plan_load_seconds=load_s,
+            plan_query_seconds=query_s,
+            plan_retrieve_seconds=retrieve_s,
+            plan_freeze_seconds=freeze_s,
+            plan_total_seconds=total_s,
+            plan_source_loads=source_loads,
+            plan_history_loads=history_loads,
+            label=f"计划已冻结（{chunks} 组，耗时 {total_s:.2f}s）",
+        )
+        return replace(
+            updated,
+            facts=_sync_plan_facts(updated, extra=(f"总准备耗时：{total_s:.2f}s",)),
         )
 
     return state

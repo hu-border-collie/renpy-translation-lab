@@ -565,7 +565,7 @@ def build_cli_commands(
             ]
         )
         return commands
-    if engine == 'renpy':
+    if engine in {'renpy', 'rpgmaker_mv'}:
         commands.append(DiagnosticsCommand(
             label=DURABLE_SYNC_RUN_COPY['query_retry_command'],
             command=format_cli_command(
@@ -599,7 +599,7 @@ def build_cli_commands(
             ),
         ),
         DiagnosticsCommand(
-            label=DURABLE_SYNC_COPY['resume_frozen' if engine == 'renpy' else 'resume'],
+            label=DURABLE_SYNC_COPY['resume_frozen' if engine in {'renpy', 'rpgmaker_mv'} else 'resume'],
             command=format_cli_command(
                 python_exe, batch_script_path, ['sync-resume', '<RUN>']
             ),
@@ -1580,9 +1580,16 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
     commands.append(('MV Batch · 合并补译', [
         'merge-retry', '<PARENT_MANIFEST>', '<RETRY_MANIFEST>', '--require-checked-retry',
     ]))
+    commands.append((DURABLE_SYNC_RUN_COPY['query_retry_command'], [
+        'sync-start', '--retry-unknown-embedding', '<CONFIRMATION_TOKEN>',
+    ]))
+    commands.append((DURABLE_SYNC_RUN_COPY['query_fresh_start_command'], [
+        'sync-start', '--client-token', '<NEW_TOKEN>',
+    ]))
     for name in ('sync-start', 'sync-status', 'sync-resume', 'sync-cancel', 'sync-derive', 'check', 'apply'):
         args = [name, *(['--latest'] if name == 'sync-status' else ([] if name == 'sync-start' else ['<RUN>']))]
-        commands.append((DURABLE_SYNC_COPY.get(name.removeprefix('sync-'), name), args))
+        label_key = 'resume_frozen' if name == 'sync-resume' else name.removeprefix('sync-')
+        commands.append((DURABLE_SYNC_COPY.get(label_key, name), args))
     return _doctor_commands(python_exe, batch_script_path) + [
             DiagnosticsCommand(label=label, command=format_cli_command(python_exe, batch_script_path, args))
             for label, args in commands] + model_catalog_commands(

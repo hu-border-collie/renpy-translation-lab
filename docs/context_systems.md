@@ -373,7 +373,7 @@ Batch 构建时是否检索 source index 由 `batch.source_index.enabled` 控制
 
 Prompt 中 source index 命中会进入独立的 `RELATED PROJECT CONTEXT` 分区，只包含 `Source excerpt`，不会混入 `RETRIEVED MEMORY`，也不会携带译文。`batch.source_index.enabled=false` 时不会读取 source store，也不会增加该 prompt 分区。
 
-普通 Sync 使用同一 Source Index Store，不复制第二套索引格式。项目级开关 `sync_source_index_enabled`（配置键 `sync.source_index.enabled`）默认关闭；开启后为 TARGET 构建 source-only query，只注入与当前 embedding identity 完全兼容的命中，并使用独立的 top-k、相似度阈值、单条截断和总字符预算。没有 store、没有命中、检索失败或 identity 不兼容时降级为空命中，并在 prompt/manifest/doctor 中报告原因。
+普通 Sync 使用同一 Source Index Store，不复制第二套索引格式。项目级开关 `sync_source_index_enabled`（配置键 `sync.source_index.enabled`）默认关闭；开启后为 TARGET 构建 source-only query，只注入与当前 embedding identity 完全兼容的命中，并使用独立的 top-k、相似度阈值、单条截断和总字符预算。没有 store、没有命中、检索失败或 identity 不兼容时降级为空命中，并在 prompt/manifest/doctor 中报告原因。RPG Maker MV 在单次计划准备内通过 `MvPlanRetrievalSession` 共享只读索引视图与检索缓存（冻结前再次做完整哈希校验），可用 `python scripts/benchmark_mv_source_index.py` 在离线合成数据上复现冷启动与热检索对比。
 
 P5 的 provider 诊断在 Sync preview 和 Batch manifest 中保持同一口径：每个 retrieval / analysis layer
 可带脱敏的 provider identity 与状态；plan 摘要汇总 `context_provider_downgrade_count`、

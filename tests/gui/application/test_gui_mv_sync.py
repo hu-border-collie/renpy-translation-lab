@@ -247,6 +247,9 @@ class GuiMvSyncTests(unittest.TestCase):
         self.assertIn('sync-keywords', commands)
         self.assertIn('bootstrap-source-index', commands)
         self.assertIn('bootstrap-rag', commands)
+        self.assertIn('--retry-unknown-embedding', commands)
+        self.assertIn('--client-token', commands)
+        self.assertIn('同步翻译·从已保存的计划继续', [c.label for c in context.commands])
         self.assertNotIn('legacy.py', commands)
         self.assertNotIn('work-export', commands)
         report = {'mode': 'mv_narrative', 'counts': {'json_files': None},

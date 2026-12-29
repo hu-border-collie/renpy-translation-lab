@@ -289,6 +289,21 @@ task 身份必须兼容；修改身份需要显式重新 bootstrap，不会静�
 
 耐久 Sync 通过相同 ContextAssembler 消费已准备的库，保留既有 top-k、相似度、单条字符与
 Source Index 独立总预算，并把命中、诊断及最终 prompt 冻结进请求；恢复不重新检索旧请求。
+在单次 Sync / Batch 计划准备期间，MV 会通过 plan 级只读 `MvPlanRetrievalSession` 共享已校验的
+Source Index / 历史库视图和检索缓存，并在计划冻结前再次执行完整 SHA-256 与现场材料核验；
+不同项目、运行、配置或并发会话互相隔离，准备中途出现源材料、范围、配置或索引文件变更会以
+`SYNC_RUN_FRESHNESS_MISMATCH` 阻断，不把过期内容带入冻结请求。
+`sync-start` 同样启用查询向量检查点恢复：中断后重跑可复用已保存查询，结果未知时须显式确认
+`--retry-unknown-embedding <CONFIRMATION_TOKEN>`，已保存响应校验失败时可用新的 `--client-token`
+重来；未结束的 MV 运行执行 `sync-resume` 时会从冻结请求恢复参考上下文，不再重载索引或重复调用
+embedding。CLI 和 GUI 会分阶段报告 **加载索引 / 查询向量 / 检索上下文 / 冻结计划**（`loading` /
+`querying` / `retrieving` / `freezing`）的进度、耗时与索引加载次数，并在 JSON 快照中输出
+`result.plan_preparation`。可用离线原创合成基准核验冷启动与热检索：
+
+```powershell
+python scripts/benchmark_mv_source_index.py --records 23544 --groups 520 --dim 768 --baseline-groups 3
+```
+
 Macro 和词法 glossary 不依赖 embedding。禁用、缺失、过期、身份不兼容、失败、
 真正的 0 条库及检索零命中分别报告；可选库不可用时降级为空上下文，不把它们显示为 ready。
 `doctor` 和 `translate-preflight` 只读准备状态，不发翻译或 embedding 请求。

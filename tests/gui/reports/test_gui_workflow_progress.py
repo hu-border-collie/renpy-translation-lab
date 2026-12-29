@@ -260,6 +260,66 @@ class GuiWorkflowProgressTests(unittest.TestCase):
         self.assertEqual(state.label, "复制文件 4/7")
         self.assertEqual(state.facts, ("当前文件：game/script.v1.rpy",))
 
+    def test_sync_plan_preparation_tracks_four_stages_and_adapter(self):
+        from gui_qt.reports.p2_progress_adapters import sync_plan_preparation_progress_snapshot
+
+        state = create_workflow_progress_state("sync_plan_preparation")
+        self.assertIsNotNone(state)
+        self.assertFalse(state.visible)
+
+        state = update_workflow_progress_from_line("Sync plan phase: loading store=source", state)
+        self.assertTrue(state.visible)
+        self.assertTrue(state.indeterminate)
+        self.assertEqual(state.plan_phase, "loading")
+        snap = sync_plan_preparation_progress_snapshot(state, project_key="proj")
+        self.assertEqual((snap.stage.index, snap.stage.total), (1, 4))
+
+        state = update_workflow_progress_from_line(
+            "Sync plan phase: loaded store=source status=ready records=200 elapsed=1.250s loads=1",
+            state,
+        )
+        self.assertEqual(state.plan_source_loads, 1)
+        self.assertAlmostEqual(state.plan_load_seconds, 1.25)
+
+        state = update_workflow_progress_from_line(
+            "Sync plan phase: querying chunk=1/4 file=data/Map001.json",
+            state,
+            now=10.0,
+        )
+        self.assertEqual(state.plan_phase, "querying")
+        self.assertEqual((state.current, state.total), (0, 4))
+        self.assertFalse(state.indeterminate)
+        snap = sync_plan_preparation_progress_snapshot(state, project_key="proj")
+        self.assertEqual((snap.stage.index, snap.stage.total), (2, 4))
+
+        state = update_workflow_progress_from_line(
+            "Sync plan phase: retrieving chunk=2/4 file=data/Map002.json query_elapsed=0.300s retrieve_elapsed=0.050s hits=3",
+            state,
+            now=12.0,
+        )
+        self.assertEqual(state.plan_phase, "retrieving")
+        self.assertEqual((state.current, state.total), (2, 4))
+        self.assertEqual(state.plan_hits_total, 3)
+        self.assertAlmostEqual(state.plan_query_seconds, 0.3)
+        self.assertAlmostEqual(state.plan_retrieve_seconds, 0.05)
+        snap = sync_plan_preparation_progress_snapshot(state, project_key="proj")
+        self.assertEqual((snap.stage.index, snap.stage.total), (3, 4))
+
+        state = update_workflow_progress_from_line("Sync plan phase: freezing chunks=4", state)
+        self.assertEqual(state.plan_phase, "freezing")
+        self.assertTrue(state.indeterminate)
+        snap = sync_plan_preparation_progress_snapshot(state, project_key="proj")
+        self.assertEqual((snap.stage.index, snap.stage.total), (4, 4))
+
+        state = update_workflow_progress_from_line(
+            "Sync plan phase: frozen chunks=4 load=1.250s query=0.600s retrieve=0.100s freeze=0.050s total=2.000s source_loads=1 history_loads=1",
+            state,
+        )
+        self.assertEqual(state.plan_phase, "frozen")
+        self.assertEqual((state.plan_source_loads, state.plan_history_loads), (1, 1))
+        self.assertAlmostEqual(state.plan_total_seconds, 2.0)
+        self.assertIn("总准备耗时：2.00s", state.facts)
+
 
 if __name__ == "__main__":
     unittest.main()

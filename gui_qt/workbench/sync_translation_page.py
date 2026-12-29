@@ -221,6 +221,16 @@ class SyncTranslationPage(QFrame):
 
     def set_workflow_progress(self, state: object | None) -> None:
         """Render an optional progress bar inside the page."""
+        if state is None and self._run_progress is not None and self._run_progress.source in {
+            "durable_sync_preparing",
+            "durable_sync_snapshot",
+            "workflow_sync_plan_preparation",
+        }:
+            return
+        if isinstance(state, UnifiedProgressSnapshot) and state.source == "workflow_sync_plan_preparation":
+            if self._run_snapshot:
+                return
+            self._run_progress = state
         self.status_section.set_progress(state)
 
     def set_workflow_facts(self, facts: list[str]) -> None:
@@ -327,7 +337,8 @@ class SyncTranslationPage(QFrame):
             self._project_key = str(project_key)
         effective_project = project_key or self._project_key
         if self._run_snapshot and (
-            self._run_progress is None or self._run_progress.source != "durable_sync_preparing"
+            self._run_progress is None
+            or self._run_progress.source not in {"durable_sync_preparing", "workflow_sync_plan_preparation"}
         ):
             self._run_progress = durable_sync_progress_snapshot(
                 self._run_snapshot,

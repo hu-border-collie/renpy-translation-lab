@@ -9,12 +9,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
+import threading
 import time
-from pathlib import Path
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
+from uuid import uuid4
 
 from context_engine import advanced_context, embedding_runtime
 from context_engine.embedding_backend import EmbeddingBatchRequest, check_persisted_store_query_compatibility
@@ -26,11 +29,456 @@ from execution.sync_rag_embedding import (
     SyncRagDispatchScopeChanged, SyncRagEmbeddingCheckpoint, SyncRagInvalidResponse,
     SyncRagRecovery, SyncRagRetryDeferred, SyncRagStaleConfirmation, SyncRagUnknownOutcome,
 )
+from execution.sync_run_contracts import SyncRunError
 from foundation import cli_contract
 from quality_review import translation_core
 
 
 CONTEXT_SCHEMA_VERSION = 1
+_HASH_CHUNK_BYTES = 1024 * 1024
+
+
+class MvPlanPreparationDriftError(ValueError):
+    """Raised when MV material or context stores change during plan preparation."""
+
+
+def _file_sig(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        while True:
+            chunk = handle.read(_HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _canonical_path(path: str | Path) -> str:
+    return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+
+
+def _store_files(directory: str | Path, kind: str) -> tuple[Path, Path, Path]:
+    base = Path(directory)
+    if kind == 'history':
+        return base / 'metadata.json', base / 'history.jsonl', base / '.history-rebuild.json'
+    return base / 'source_metadata.json', base / 'source_segments.jsonl', base / '.source-index-rebuild.json'
+
+
+def _store_settings_key(settings) -> str:
+    return digest_json({
+        'query_identity': settings.query_identity().to_dict(),
+        'model': settings.model,
+        'doc_task': settings.native_document_task_type,
+        'dim': settings.output_dimension,
+    })
+
+
+@dataclass
+class _SessionStoreEntry:
+    kind: str
+    directory: str
+    stats: dict[str, Any]
+    view: Any
+    meta_path: Path
+    data_path: Path
+    journal_path: Path
+    meta_sha256: str
+    data_sha256: str
+    meta_sig: tuple[int, int, int, int]
+    data_sig: tuple[int, int, int, int]
+    history_inputs: dict[str, str]
+    history_input_sigs: dict[str, tuple[int, int, int, int] | None]
+    settings_key: str
+    binding_digest: str
+    load_elapsed_seconds: float
+
+
+@dataclass
+class _CachedStoreSlot:
+    canonical_dir: str
+    settings_key: str
+    enabled: bool
+    stats: dict[str, Any]
+    entry: _SessionStoreEntry | None
+
+
+class MvPlanRetrievalSession:
+    """Plan-scoped read-only MV context store and query cache.
+
+    Bound strictly to one snapshot, execution strategy, config file and optional
+    run ID. Never stored globally; closing clears all cached records, vectors
+    and search matrices so memory is released once the plan is frozen.
+    """
+
+    def __init__(
+        self,
+        snapshot,
+        *,
+        execution: str = 'sync',
+        config_file: str | Path | None = None,
+        run_id: str = '',
+        on_phase: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        if execution not in {'sync', 'gemini_batch'}:
+            raise ValueError('Unsupported MV context execution strategy.')
+        self.session_id = uuid4().hex
+        self.execution = execution
+        self.config_file = _canonical_path(config_file) if config_file else ''
+        self.run_id = str(run_id or '')
+        self._snapshot = snapshot
+        self._source_root = _canonical_path(snapshot.project.project_root)
+        self._target_root = _canonical_path(snapshot.project.localization_root)
+        self._source_binding_digest = digest_json(source_binding(snapshot))
+        self._reviewed_history_selection = snapshot.reviewed_history_selection
+        self._material_identity = copy.deepcopy(material_identity(snapshot))
+        self._config_sha256: str = ''
+        self._material_sigs: dict[str, tuple[int, int, int, int] | None] = {}
+        self._material_dirs: dict[str, tuple[str, ...]] = {}
+        self._material_snapshot_ready = False
+        self._capture_material_sigs(snapshot, config_file)
+        self._on_phase = on_phase
+        self._lock = threading.RLock()
+        self._closed = False
+        self._entries: dict[str, _CachedStoreSlot] = {}
+        self._query_vector_cache: dict[tuple[str, str], list[float]] = {}
+        self._loads: dict[str, int] = {'source': 0, 'history': 0}
+        self._cache_hits: dict[str, int] = {'source': 0, 'history': 0}
+        self._load_seconds: float = 0.0
+        self._load_seconds_by_kind: dict[str, float] = {'source': 0.0, 'history': 0.0}
+        self._query_embed_seconds: float = 0.0
+        self._query_embed_calls: int = 0
+        self._query_cache_hits: int = 0
+        self._retrieve_seconds: float = 0.0
+        self._retrieve_seconds_by_kind: dict[str, float] = {'source': 0.0, 'history': 0.0}
+        self._hits_by_kind: dict[str, int] = {'source': 0, 'history': 0}
+
+    def __enter__(self) -> 'MvPlanRetrievalSession':
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Release all cached store views, search matrices and query vectors."""
+        with self._lock:
+            self._closed = True
+            for slot in self._entries.values():
+                if slot.entry is not None and slot.entry.view is not None:
+                    view = slot.entry.view
+                    if hasattr(view, '_search_cache'):
+                        view._search_cache.clear()
+                    if hasattr(view, 'segments'):
+                        view.segments.clear()
+                    if hasattr(view, 'history'):
+                        view.history.clear()
+                    if hasattr(view, 'file_index'):
+                        view.file_index.clear()
+                    slot.entry.view = None
+            self._entries.clear()
+            self._query_vector_cache.clear()
+
+    def _emit_phase(self, payload: dict[str, Any]) -> None:
+        callback = self._on_phase
+        if callback is None:
+            return
+        try:
+            callback(dict(payload))
+        except Exception:
+            pass
+
+    def _assert_binding(self, snapshot, execution: str, config_file: str | Path | None) -> None:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('MV retrieval session is closed.')
+        if execution != self.execution:
+            raise ValueError('MV retrieval session cannot be reused across execution strategies.')
+        if config_file and self.config_file and _canonical_path(config_file) != self.config_file:
+            raise ValueError('MV retrieval session cannot be reused across configurations.')
+        if (
+            _canonical_path(snapshot.project.project_root) != self._source_root
+            or _canonical_path(snapshot.project.localization_root) != self._target_root
+            or digest_json(source_binding(snapshot)) != self._source_binding_digest
+            or snapshot.reviewed_history_selection != self._reviewed_history_selection
+            or material_identity(snapshot) != self._material_identity
+        ):
+            raise ValueError('MV retrieval session cannot be reused across projects, runs, or changed material.')
+
+    def _verify_entry_fast(self, entry: _SessionStoreEntry) -> None:
+        if entry.journal_path.exists():
+            raise MvPlanPreparationDriftError(
+                f'MV {entry.kind} store rebuild started during plan preparation.'
+            )
+        if not entry.meta_path.is_file():
+            raise MvPlanPreparationDriftError(
+                f'MV {entry.kind} store metadata disappeared during plan preparation.'
+            )
+        try:
+            current_meta_sha = _file_sha256(entry.meta_path)
+        except OSError as exc:
+            raise MvPlanPreparationDriftError(
+                f'MV {entry.kind} store metadata became unreadable during plan preparation.'
+            ) from exc
+        if current_meta_sha != entry.meta_sha256:
+            raise MvPlanPreparationDriftError(
+                f'MV {entry.kind} store metadata changed during plan preparation.'
+            )
+        if not entry.data_path.is_file() or _file_sig(entry.data_path) != entry.data_sig:
+            raise MvPlanPreparationDriftError(
+                f'MV {entry.kind} store records changed during plan preparation.'
+            )
+        if entry.kind == 'history':
+            for path_str, expected_sig in entry.history_input_sigs.items():
+                path = Path(path_str)
+                if not path.is_file() or _file_sig(path) != expected_sig:
+                    raise MvPlanPreparationDriftError(
+                        'MV reviewed history input changed during plan preparation.'
+                    )
+
+    def _capture_material_sigs(self, snapshot, config_file: str | Path | None) -> None:
+        if not config_file:
+            return
+        try:
+            cfg_path = Path(config_file)
+            cfg_data = _load_json(cfg_path)
+            settings = read_mv_project_config(cfg_data, cfg_path)
+            from engine_adapters.coverage import default_coverage_review_path
+
+            self._config_sha256 = _file_sha256(cfg_path)
+            tracked: list[Path] = [
+                cfg_path,
+                Path(settings.window_file),
+                Path(default_coverage_review_path(settings.target_root)),
+            ]
+            if settings.occurrence_scope_file is not None:
+                tracked.append(Path(settings.occurrence_scope_file))
+            if settings.reviewed_history_file is not None:
+                tracked.append(Path(settings.reviewed_history_file))
+            for doc in snapshot.project.source_documents:
+                tracked.append(Path(settings.source_root) / doc.file_rel_path)
+            for doc in snapshot.project.target_documents:
+                tracked.append(Path(settings.target_root) / doc.file_rel_path)
+            self._material_sigs = {str(p): _file_sig(p) for p in tracked}
+            dir_candidates = [
+                Path(settings.source_root) / 'data',
+                Path(settings.source_root) / 'js',
+                Path(settings.source_root) / 'js' / 'plugins',
+                Path(settings.target_root) / 'data',
+                Path(settings.target_root) / 'js',
+                Path(settings.target_root) / 'js' / 'plugins',
+            ]
+            self._material_dirs = {
+                str(d): (tuple(sorted(entry.name for entry in os.scandir(d))) if d.is_dir() else ())
+                for d in dir_candidates
+            }
+            self._material_snapshot_ready = True
+        except (OSError, ValueError, TypeError, KeyError):
+            self._material_snapshot_ready = False
+
+    def _verify_material_fast(self, snapshot, config_file: str | Path) -> None:
+        if (
+            not self._material_snapshot_ready
+            or not self.config_file
+            or _canonical_path(config_file) != self.config_file
+        ):
+            self._verify_material_live(snapshot, config_file)
+            return
+        try:
+            if _file_sha256(Path(config_file)) != self._config_sha256:
+                self._verify_material_live(snapshot, config_file)
+                return
+            for dir_str, expected_names in self._material_dirs.items():
+                d = Path(dir_str)
+                current_names = tuple(sorted(entry.name for entry in os.scandir(d))) if d.is_dir() else ()
+                if current_names != expected_names:
+                    self._verify_material_live(snapshot, config_file)
+                    return
+            for path_str, expected_sig in self._material_sigs.items():
+                if _file_sig(Path(path_str)) != expected_sig:
+                    self._verify_material_live(snapshot, config_file)
+                    return
+        except MvPlanPreparationDriftError:
+            raise
+        except OSError:
+            self._verify_material_live(snapshot, config_file)
+
+    def _verify_material_live(self, snapshot, config_file: str | Path) -> None:
+        try:
+            require_material_fresh(
+                self._material_identity,
+                live_material_identity(snapshot, _load_json(Path(config_file)), config_file),
+            )
+        except MvPlanPreparationDriftError:
+            raise
+        except (OSError, ValueError, TypeError) as exc:
+            raise MvPlanPreparationDriftError(
+                f'MV material changed during plan preparation: {exc}'
+            ) from exc
+
+    def prepare_store(self, runtime, snapshot, kind: str, *, execution: str | None = None,
+                      config_file: str | Path | None = None) -> dict[str, Any]:
+        """Eagerly load and validate one MV store before per-chunk retrieval begins."""
+        effective_execution = execution or self.execution
+        effective_config = config_file or self.config_file or runtime.TRANSLATOR_CONFIG
+        self._assert_binding(snapshot, effective_execution, effective_config)
+        batch = effective_execution == 'gemini_batch'
+        settings = runtime.current_batch_embedding_settings() if batch else runtime.current_sync_embedding_settings()
+        enabled = ((runtime.RAG_ENABLED if kind == 'history' else runtime.SOURCE_INDEX_ENABLED) if batch
+                   else (runtime.SYNC_RAG_ENABLED if kind == 'history' else runtime.SYNC_SOURCE_INDEX_ENABLED))
+        directory = store_paths(_load_json(Path(effective_config)), effective_config,
+                                execution=effective_execution)[kind]
+        slot = self.get_store_entry(kind, snapshot, directory, settings, enabled=enabled)
+        return dict(slot.stats)
+
+    def has_ready_store(self) -> bool:
+        with self._lock:
+            return any(
+                slot.entry is not None and slot.stats.get('prepared') and slot.stats.get('record_count')
+                for slot in self._entries.values()
+            )
+
+    def get_store_entry(self, kind: str, snapshot, directory, settings, *, enabled: bool = True) -> _CachedStoreSlot:
+        canonical_dir = _canonical_path(directory)
+        settings_key = _store_settings_key(settings)
+        enabled_flag = bool(enabled)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('MV retrieval session is closed.')
+            existing = self._entries.get(kind)
+            if existing is not None:
+                if (existing.canonical_dir, existing.settings_key) != (canonical_dir, settings_key) or existing.enabled != enabled_flag:
+                    raise MvPlanPreparationDriftError(
+                        f'MV {kind} store path or embedding identity changed during plan preparation.'
+                    )
+                if existing.entry is not None:
+                    self._verify_entry_fast(existing.entry)
+                self._cache_hits[kind] = self._cache_hits.get(kind, 0) + 1
+                return existing
+            self._emit_phase({'phase': 'loading', 'store': kind})
+            started = time.monotonic()
+            stats, entry = _load_and_validate_store(
+                snapshot, directory, settings, kind, enabled=enabled_flag, load_records=True,
+            )
+            elapsed = time.monotonic() - started
+            self._load_seconds += elapsed
+            self._load_seconds_by_kind[kind] = self._load_seconds_by_kind.get(kind, 0.0) + elapsed
+            if entry is not None:
+                entry.load_elapsed_seconds = elapsed
+                self._loads[kind] = self._loads.get(kind, 0) + 1
+            slot = _CachedStoreSlot(
+                canonical_dir=canonical_dir,
+                settings_key=settings_key,
+                enabled=enabled_flag,
+                stats=dict(stats),
+                entry=entry,
+            )
+            self._entries[kind] = slot
+            self._emit_phase({
+                'phase': 'loaded',
+                'store': kind,
+                'status': stats.get('status', ''),
+                'records': int(stats.get('record_count') or 0),
+                'elapsed_seconds': elapsed,
+                'loads': self._loads.get(kind, 0),
+            })
+            return slot
+
+    def embed_query(self, runtime, snapshot, query: str, settings, *, batch: bool,
+                    config_file: str | Path, query_embedder=None) -> list[float]:
+        compact_query = advanced_context.compact_text(query)
+        cache_key = (compact_query, settings.query_identity().fingerprint)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('MV retrieval session is closed.')
+            cached = self._query_vector_cache.get(cache_key)
+            if cached is not None:
+                self._query_cache_hits += 1
+                return list(cached)
+        self._verify_material_fast(snapshot, config_file)
+        started = time.monotonic()
+        if query_embedder is not None:
+            vector = query_embedder(query)
+        elif batch:
+            vector = runtime.embed_query_text(query)
+        else:
+            vector = runtime.embed_sync_query_text(query)
+        elapsed = time.monotonic() - started
+        self._verify_material_fast(snapshot, config_file)
+        materialized = list(vector)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('MV retrieval session is closed.')
+            self._query_embed_seconds += elapsed
+            self._query_embed_calls += 1
+            self._query_vector_cache[cache_key] = list(materialized)
+        return materialized
+
+    def record_search(self, kind: str, elapsed_seconds: float, hit_count: int) -> None:
+        with self._lock:
+            self._retrieve_seconds += elapsed_seconds
+            self._retrieve_seconds_by_kind[kind] = self._retrieve_seconds_by_kind.get(kind, 0.0) + elapsed_seconds
+            self._hits_by_kind[kind] = self._hits_by_kind.get(kind, 0) + int(hit_count)
+
+    def verify_before_freeze(self, *, config_file: str | Path | None = None) -> None:
+        """Run full SHA-256 verification on cached stores and live MV material."""
+        effective_config = config_file or self.config_file
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('MV retrieval session is closed.')
+            entries = [slot.entry for slot in self._entries.values() if slot.entry is not None]
+        if effective_config:
+            self._verify_material_live(self._snapshot, effective_config)
+        for entry in entries:
+            if entry.journal_path.exists():
+                raise MvPlanPreparationDriftError(
+                    f'MV {entry.kind} store rebuild started before plan freeze.'
+                )
+            try:
+                if not entry.meta_path.is_file() or _file_sha256(entry.meta_path) != entry.meta_sha256:
+                    raise MvPlanPreparationDriftError(
+                        f'MV {entry.kind} store metadata changed before plan freeze.'
+                    )
+                if not entry.data_path.is_file() or _file_sha256(entry.data_path) != entry.data_sha256:
+                    raise MvPlanPreparationDriftError(
+                        f'MV {entry.kind} store records changed before plan freeze.'
+                    )
+                if entry.kind == 'history':
+                    for path_str, expected_sha in entry.history_inputs.items():
+                        path = Path(path_str)
+                        if not path.is_file() or _file_sha256(path) != expected_sha:
+                            raise MvPlanPreparationDriftError(
+                                'MV reviewed history input changed before plan freeze.'
+                            )
+            except MvPlanPreparationDriftError:
+                raise
+            except OSError as exc:
+                raise MvPlanPreparationDriftError(
+                    f'MV {entry.kind} store became unreadable before plan freeze.'
+                ) from exc
+
+    def metrics_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                'session_id': self.session_id,
+                'execution': self.execution,
+                'loads': dict(self._loads),
+                'cache_hits': dict(self._cache_hits),
+                'load_seconds': self._load_seconds,
+                'load_seconds_by_kind': dict(self._load_seconds_by_kind),
+                'query_embed_seconds': self._query_embed_seconds,
+                'query_embed_calls': self._query_embed_calls,
+                'query_cache_hits': self._query_cache_hits,
+                'retrieve_seconds': self._retrieve_seconds,
+                'retrieve_seconds_by_kind': dict(self._retrieve_seconds_by_kind),
+                'hits_by_kind': dict(self._hits_by_kind),
+            }
 
 
 def store_paths(config, config_file, *, execution='sync') -> dict[str, Path]:
@@ -546,6 +994,168 @@ def _bootstrap_store(runtime, snapshot, settings, kind, records, summary, store,
     return summary
 
 
+def _load_and_validate_store(
+    snapshot,
+    directory,
+    settings,
+    kind: str,
+    *,
+    enabled: bool = True,
+    load_records: bool = False,
+) -> tuple[dict[str, Any], _SessionStoreEntry | None]:
+    """Validate an MV store in a single streaming pass; optionally return a read-only view."""
+    result: dict[str, Any] = {
+        'enabled': bool(enabled),
+        'prepared': False,
+        'store_dir': str(directory),
+        'record_count': None,
+    }
+    if not enabled:
+        return {**result, 'status': 'disabled', 'reason': 'disabled'}, None
+    meta, data, journal = _store_files(directory, kind)
+    if journal.exists():
+        return {**result, 'status': 'stale', 'reason': 'preparation_changed'}, None
+    if not meta.is_file():
+        return {**result, 'status': 'missing', 'reason': 'missing_store'}, None
+    try:
+        meta_sig_before = _file_sig(meta) if load_records else None
+        meta_bytes_before = meta.read_bytes()
+        meta_sha256 = hashlib.sha256(meta_bytes_before).hexdigest()
+        metadata = json.loads(
+            meta_bytes_before.decode('utf-8-sig'),
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+        if not isinstance(metadata, dict):
+            return {**result, 'status': 'failed', 'reason': 'store_unreadable'}, None
+        state = metadata.get('mv_preparation') or {}
+        if state.get('status') != 'ready':
+            return {**result, 'status': 'failed' if state.get('status') == 'failed' else 'missing',
+                    'reason': 'preparation_not_complete'}, None
+        if not data.is_file():
+            return {**result, 'status': 'missing', 'reason': 'missing_store'}, None
+        if state.get('binding_digest') != digest_json(state.get('binding')):
+            return {**result, 'status': 'failed', 'reason': 'store_binding_changed'}, None
+        if state.get('kind') != kind or state.get('binding') != source_binding(snapshot):
+            return {**result, 'status': 'stale', 'reason': 'source_material_changed'}, None
+        if kind == 'history' and state.get('history_selection') != snapshot.reviewed_history_selection:
+            return {**result, 'status': 'stale', 'reason': 'reviewed_history_selection_changed'}, None
+        history_inputs = dict(state.get('history_inputs') or {})
+        history_input_sigs: dict[str, tuple[int, int, int, int] | None] = {}
+        for path, digest in history_inputs.items():
+            input_path = Path(path)
+            if not input_path.is_file():
+                return {**result, 'status': 'stale', 'reason': 'reviewed_history_changed'}, None
+            if load_records:
+                history_input_sigs[path] = _file_sig(input_path)
+            if _file_sha256(input_path) != digest:
+                return {**result, 'status': 'stale', 'reason': 'reviewed_history_changed'}, None
+        compatibility = check_persisted_store_query_compatibility(
+            metadata.get('embedding_identity'), settings.query_identity(),
+        )
+        if not compatibility.compatible:
+            return {**result, 'status': 'incompatible', 'reason': 'rebuild_store',
+                    'embedding_compatibility': compatibility.to_dict()}, None
+
+        data_sig_before = _file_sig(data) if load_records else None
+        binding_digest = state['binding_digest']
+        id_key = 'memory_id' if kind == 'history' else 'source_id'
+        filtered_records: dict[str, dict[str, Any]] | None = {} if load_records else None
+        count = 0
+        sha = hashlib.sha256()
+        with open(data, 'rb') as handle:
+            first_line = True
+            for raw_line in handle:
+                sha.update(raw_line)
+                line_bytes = raw_line
+                if first_line:
+                    first_line = False
+                    if line_bytes.startswith(b'\xef\xbb\xbf'):
+                        line_bytes = line_bytes[3:]
+                text = line_bytes.decode('utf-8').strip()
+                if not text:
+                    continue
+                row = json.loads(text)
+                if row.get('mv_source_binding') == binding_digest:
+                    count += 1
+                    if filtered_records is not None:
+                        record_id = row.get(id_key)
+                        if record_id:
+                            filtered_records[record_id] = row
+        data_sha256 = sha.hexdigest()
+        if data_sha256 != state.get('data_sha256'):
+            return {**result, 'status': 'failed', 'reason': 'store_records_changed'}, None
+        if count != state.get('record_count'):
+            return {**result, 'status': 'failed', 'reason': 'store_records_incomplete'}, None
+        if load_records:
+            if (
+                journal.exists()
+                or _file_sig(meta) != meta_sig_before
+                or _file_sig(data) != data_sig_before
+                or meta.read_bytes() != meta_bytes_before
+            ):
+                return {**result, 'status': 'stale', 'reason': 'preparation_changed'}, None
+            if kind == 'history':
+                for path, expected_sig in history_input_sigs.items():
+                    if _file_sig(Path(path)) != expected_sig:
+                        return {**result, 'status': 'stale', 'reason': 'reviewed_history_changed'}, None
+
+        stats = {
+            **result,
+            'prepared': True,
+            'status': 'ready',
+            'reason': '',
+            'record_count': count,
+            'data_sha256': state['data_sha256'],
+            'binding_digest': binding_digest,
+            'embedding_compatibility': compatibility.to_dict(),
+        }
+        if not load_records or count == 0:
+            return stats, None
+
+        view = JsonRagStore(directory) if kind == 'history' else JsonSourceIndexStore(directory)
+        view.metadata = metadata
+        if kind == 'history':
+            view.history = filtered_records if filtered_records is not None else {}
+        else:
+            view.segments = filtered_records if filtered_records is not None else {}
+        view._search_cache = {}
+        view._loaded = True
+        view._disk_snapshot = (
+            (meta_sig_before[0], meta_sig_before[2]) if meta_sig_before else None,
+            (data_sig_before[0], data_sig_before[2]) if data_sig_before else None,
+        )
+        if kind == 'history':
+            view._history_search_bundle()
+        else:
+            view._segment_search_bundle(
+                embedding_model=settings.model,
+                embedding_task_type=settings.native_document_task_type,
+                embedding_dim=settings.output_dimension,
+            )
+        entry = _SessionStoreEntry(
+            kind=kind,
+            directory=str(directory),
+            stats=dict(stats),
+            view=view,
+            meta_path=meta,
+            data_path=data,
+            journal_path=journal,
+            meta_sha256=meta_sha256,
+            data_sha256=data_sha256,
+            meta_sig=meta_sig_before,
+            data_sig=data_sig_before,
+            history_inputs=history_inputs,
+            history_input_sigs=history_input_sigs,
+            settings_key=_store_settings_key(settings),
+            binding_digest=binding_digest,
+            load_elapsed_seconds=0.0,
+        )
+        return stats, entry
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {**result, 'status': 'failed', 'reason': 'store_unreadable'}, None
+
+
 def inspect_store(snapshot, directory, settings, kind: str, *, enabled=True) -> dict:
     """Read preparation status without writes or provider calls.
 
@@ -553,100 +1163,103 @@ def inspect_store(snapshot, directory, settings, kind: str, *, enabled=True) -> 
     seed inputs. A missing selection binding is stale, including seed-only
     stores, rather than inferring approval from the previous input file list.
     """
-    result = {'enabled': bool(enabled), 'prepared': False, 'store_dir': str(directory), 'record_count': None}
-    if not enabled:
-        return {**result, 'status': 'disabled', 'reason': 'disabled'}
-    meta = Path(directory) / ('metadata.json' if kind == 'history' else 'source_metadata.json')
-    data = Path(directory) / ('history.jsonl' if kind == 'history' else 'source_segments.jsonl')
-    if not meta.is_file():
-        return {**result, 'status': 'missing', 'reason': 'missing_store'}
-    try:
-        metadata = _load_json(meta)
-        state = metadata.get('mv_preparation') or {}
-        if state.get('status') != 'ready':
-            return {**result, 'status': 'failed' if state.get('status') == 'failed' else 'missing',
-                    'reason': 'preparation_not_complete'}
-        if not data.is_file():
-            return {**result, 'status': 'missing', 'reason': 'missing_store'}
-        if state.get('binding_digest') != digest_json(state.get('binding')):
-            return {**result, 'status': 'failed', 'reason': 'store_binding_changed'}
-        if state.get('kind') != kind or state.get('binding') != source_binding(snapshot):
-            return {**result, 'status': 'stale', 'reason': 'source_material_changed'}
-        if kind == 'history' and state.get('history_selection') != snapshot.reviewed_history_selection:
-            return {**result, 'status': 'stale', 'reason': 'reviewed_history_selection_changed'}
-        for path, digest in state.get('history_inputs', {}).items():
-            if not Path(path).is_file() or hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest:
-                return {**result, 'status': 'stale', 'reason': 'reviewed_history_changed'}
-        compatibility = check_persisted_store_query_compatibility(metadata.get('embedding_identity'), settings.query_identity())
-        if not compatibility.compatible:
-            return {**result, 'status': 'incompatible', 'reason': 'rebuild_store',
-                    'embedding_compatibility': compatibility.to_dict()}
-        raw = data.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != state.get('data_sha256'):
-            return {**result, 'status': 'failed', 'reason': 'store_records_changed'}
-        records = [json.loads(line) for line in raw.decode('utf-8-sig').splitlines() if line.strip()]
-        count = sum(row.get('mv_source_binding') == state.get('binding_digest') for row in records)
-        if count != state.get('record_count'):
-            return {**result, 'status': 'failed', 'reason': 'store_records_incomplete'}
-        return {**result, 'prepared': True, 'status': 'ready', 'reason': '', 'record_count': count,
-                'data_sha256': state['data_sha256'],
-                'binding_digest': state['binding_digest'], 'embedding_compatibility': compatibility.to_dict()}
-    except (OSError, ValueError, TypeError, AttributeError):
-        return {**result, 'status': 'failed', 'reason': 'store_unreadable'}
+    stats, _entry = _load_and_validate_store(
+        snapshot, directory, settings, kind, enabled=enabled, load_records=False,
+    )
+    return stats
 
 
-def retrieve(runtime, snapshot, target_items, kind: str, *, execution='sync', config_file=None):
+def _run_mv_search(runtime, view, vector, settings, query: str, kind: str, *, batch: bool):
+    if kind == 'history':
+        return advanced_context.retrieve_history_hits_compatible(
+            view, vector, settings.query_identity(),
+            top_k=runtime.RAG_TOP_K_HISTORY if batch else runtime.SYNC_RAG_TOP_K_HISTORY,
+            min_similarity=runtime.RAG_MIN_SIMILARITY if batch else runtime.SYNC_RAG_MIN_SIMILARITY,
+            char_limit=runtime.RAG_HISTORY_CHAR_LIMIT if batch else runtime.SYNC_RAG_HISTORY_CHAR_LIMIT,
+            query_text=query,
+        )
+    return advanced_context.retrieve_source_hits_compatible(
+        view, vector, settings.query_identity(),
+        top_k=runtime.SOURCE_INDEX_TOP_K if batch else runtime.SYNC_SOURCE_INDEX_TOP_K,
+        min_similarity=runtime.SOURCE_INDEX_MIN_SIMILARITY if batch else runtime.SYNC_SOURCE_INDEX_MIN_SIMILARITY,
+        char_limit=runtime.SOURCE_INDEX_CHAR_LIMIT if batch else runtime.SYNC_SOURCE_INDEX_CHAR_LIMIT,
+        query_text=query,
+        embedding_model=settings.model, embedding_task_type=settings.native_document_task_type,
+        embedding_dim=settings.output_dimension,
+        char_budget=runtime.get_source_index_char_budget() if batch else runtime.get_sync_source_index_char_budget(),
+    )
+
+
+def retrieve(
+    runtime,
+    snapshot,
+    target_items,
+    kind: str,
+    *,
+    execution='sync',
+    config_file=None,
+    query_embedder=None,
+    session: MvPlanRetrievalSession | None = None,
+):
     """Gate material and embedding identity before using shared ranked retrieval."""
     batch = execution == 'gemini_batch'
+    config_file = config_file or runtime.TRANSLATOR_CONFIG
+    if session is not None:
+        session._assert_binding(snapshot, execution, config_file)
     settings = runtime.current_batch_embedding_settings() if batch else runtime.current_sync_embedding_settings()
     enabled = ((runtime.RAG_ENABLED if kind == 'history' else runtime.SOURCE_INDEX_ENABLED) if batch
                else (runtime.SYNC_RAG_ENABLED if kind == 'history' else runtime.SYNC_SOURCE_INDEX_ENABLED))
-    config_file = config_file or runtime.TRANSLATOR_CONFIG
     directory = store_paths(_load_json(Path(config_file)), config_file, execution=execution)[kind]
-    stats = inspect_store(snapshot, directory, settings, kind, enabled=enabled)
-    stats['embedding_provider'] = advanced_context.embedding_provider_diagnostics(settings)
-    if not stats['prepared'] or not stats['record_count']:
+    provider_diag = advanced_context.embedding_provider_diagnostics(settings)
+    if session is not None:
+        slot = session.get_store_entry(kind, snapshot, directory, settings, enabled=enabled)
+        stats = {**slot.stats, 'embedding_provider': provider_diag}
+        if not stats['prepared'] or not stats['record_count']:
+            if stats['prepared']:
+                stats['reason'] = 'prepared_empty_store'
+            return [], stats
+        entry = slot.entry
+        try:
+            query = advanced_context.build_source_only_query_text(target_items)
+            if not query:
+                return [], {**stats, 'reason': 'empty_query'}
+            vector = session.embed_query(
+                runtime, snapshot, query, settings, batch=batch,
+                config_file=config_file, query_embedder=query_embedder,
+            )
+            t_search = time.monotonic()
+            hits, diagnostics = _run_mv_search(runtime, entry.view, vector, settings, query, kind, batch=batch)
+            session.record_search(kind, time.monotonic() - t_search, len(hits))
+            return hits, {**stats, **diagnostics, 'reason': '' if hits else 'zero_hits'}
+        except (SyncRunError, MvPlanPreparationDriftError):
+            raise
+        except Exception as exc:
+            return [], {**stats, 'status': 'failed', 'reason': 'retrieval_failed',
+                        **embedding_runtime.public_error_diagnostics(exc)}
+
+    stats, entry = _load_and_validate_store(snapshot, directory, settings, kind, enabled=enabled, load_records=True)
+    stats['embedding_provider'] = provider_diag
+    if not stats['prepared'] or not stats['record_count'] or entry is None:
         if stats['prepared']:
             stats['reason'] = 'prepared_empty_store'
         return [], stats
     try:
-        store = JsonRagStore(directory) if kind == 'history' else JsonSourceIndexStore(directory)
-        store.load()
-        state = store.metadata.get('mv_preparation') or {}
-        after_load = inspect_store(snapshot, directory, settings, kind, enabled=enabled)
-        if (state.get('status') != 'ready' or state.get('binding_digest') != stats['binding_digest']
-                or not after_load['prepared'] or after_load.get('data_sha256') != stats['data_sha256']):
-            return [], {**stats, 'prepared': False, 'status': 'stale', 'reason': 'preparation_changed'}
-        # A query-only view of the same store excludes retained stale records
-        # before ranking/top-k; no second format, index or write path is created.
-        view = copy.copy(store)
-        attribute = 'history' if kind == 'history' else 'segments'
-        setattr(view, attribute, {key: row for key, row in getattr(store, attribute).items()
-            if row.get('mv_source_binding') == stats['binding_digest']})
-        view._search_cache = {}
         query = advanced_context.build_source_only_query_text(target_items)
         if not query:
             return [], {**stats, 'reason': 'empty_query'}
         expected = material_identity(snapshot)
         require_material_fresh(expected, live_material_identity(snapshot, _load_json(Path(config_file)), config_file))
-        vector = runtime.embed_query_text(query) if batch else runtime.embed_sync_query_text(query)
-        require_material_fresh(expected, live_material_identity(snapshot, _load_json(Path(config_file)), config_file))
-        if kind == 'history':
-            hits, diagnostics = advanced_context.retrieve_history_hits_compatible(view, vector, settings.query_identity(),
-                top_k=runtime.RAG_TOP_K_HISTORY if batch else runtime.SYNC_RAG_TOP_K_HISTORY,
-                min_similarity=runtime.RAG_MIN_SIMILARITY if batch else runtime.SYNC_RAG_MIN_SIMILARITY,
-                char_limit=runtime.RAG_HISTORY_CHAR_LIMIT if batch else runtime.SYNC_RAG_HISTORY_CHAR_LIMIT,
-                query_text=query)
+        if query_embedder is not None:
+            vector = query_embedder(query)
+        elif batch:
+            vector = runtime.embed_query_text(query)
         else:
-            hits, diagnostics = advanced_context.retrieve_source_hits_compatible(view, vector, settings.query_identity(),
-                top_k=runtime.SOURCE_INDEX_TOP_K if batch else runtime.SYNC_SOURCE_INDEX_TOP_K,
-                min_similarity=runtime.SOURCE_INDEX_MIN_SIMILARITY if batch else runtime.SYNC_SOURCE_INDEX_MIN_SIMILARITY,
-                char_limit=runtime.SOURCE_INDEX_CHAR_LIMIT if batch else runtime.SYNC_SOURCE_INDEX_CHAR_LIMIT,
-                query_text=query,
-                embedding_model=settings.model, embedding_task_type=settings.native_document_task_type,
-                embedding_dim=settings.output_dimension,
-                char_budget=runtime.get_source_index_char_budget() if batch else runtime.get_sync_source_index_char_budget())
+            vector = runtime.embed_sync_query_text(query)
+        require_material_fresh(expected, live_material_identity(snapshot, _load_json(Path(config_file)), config_file))
+        hits, diagnostics = _run_mv_search(runtime, entry.view, vector, settings, query, kind, batch=batch)
         return hits, {**stats, **diagnostics, 'reason': '' if hits else 'zero_hits'}
+    except (SyncRunError, MvPlanPreparationDriftError):
+        raise
     except Exception as exc:
         return [], {**stats, 'status': 'failed', 'reason': 'retrieval_failed',
                     **embedding_runtime.public_error_diagnostics(exc)}

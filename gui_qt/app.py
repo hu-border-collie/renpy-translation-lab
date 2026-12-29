@@ -123,6 +123,7 @@ from gui_qt.reports.progress_display import (
 from gui_qt.reports.p2_progress_adapters import (
     batch_remote_waiting_snapshot,
     install_task_progress_snapshot,
+    sync_plan_preparation_progress_snapshot,
     workflow_progress_snapshot,
 )
 from gui_qt.dialogs.apply_failure_dialog import ApplyFailureDialog
@@ -11002,6 +11003,13 @@ class MainWindow(QMainWindow):
                 run_id=run_id,
                 stopping=stopping and active_cmd == CommandKind.TRANSLATION_WORKFLOW,
             )
+        if getattr(state, "kind", "") == "sync_plan_preparation":
+            return sync_plan_preparation_progress_snapshot(
+                state,
+                project_key=project_key,
+                run_id=run_id,
+                stopping=stopping and active_cmd == CommandKind.TRANSLATION_WORKFLOW,
+            )
         if isinstance(state, WorkflowProgressState):
             return workflow_progress_snapshot(
                 state,
@@ -11017,6 +11025,12 @@ class MainWindow(QMainWindow):
 
         adapted = self._adapt_workflow_progress_for_display()
         page = self._workflow_status_page()
+        if (
+            adapted is None
+            and page is getattr(self, "sync_translation_page", None)
+            and getattr(self._workflow_progress, "kind", "") == "sync_plan_preparation"
+        ):
+            return
         if page is not None and callable(getattr(page, "set_workflow_progress", None)):
             page.set_workflow_progress(adapted)
             if adapted is not None and hasattr(adapted, "extra_facts"):
@@ -11126,6 +11140,8 @@ class MainWindow(QMainWindow):
             return "source_index_build"
         if spec.mode == WorkMode.SYNC_TRANSLATION and step.key in {"preview", "apply"}:
             return "sync_translation"
+        if spec.mode == WorkMode.SYNC_TRANSLATION and step.key in {"sync-start", "sync-derive"}:
+            return "sync_plan_preparation"
         if spec.mode == WorkMode.SYNC_KEYWORD_EXTRACTION:
             return "sync_keywords"
         if spec.mode == WorkMode.SYNC_REVISION:
