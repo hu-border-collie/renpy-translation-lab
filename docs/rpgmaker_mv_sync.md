@@ -99,8 +99,8 @@ Sync 风格文件可位于目标内容目录，或可识别为同一目标的游
 检索与提示词约束：
 
 - **本地排序与边界**：MV 本地 `CONTEXT BEFORE / BETWEEN / AFTER` 按 `json_path` 真实事件顺序排列，并在事件页、`act`、`route`、`segment` 边界停止，每条邻近行标注 `[LOCAL neighbor | role=... | speaker=... | act=... | segment=... | route=... | evidence=...]`。
-- **菜单噪声隔离与可见文本去重**：仅逐条区分 `narrative` / `choice` / `menu` / `title` / `display`，不整块误杀混合事件；对叙事／混合请求聚焦叙事查询并过滤 `menu`/`title` 噪声命中；按可见文本去重仅剥离展示控制码（`\C[n]`、`\I[n]`、`\pop[n]`、`\{`/`\}`、等待/速度码、`\ `），保留语义占位符（`\V[n]`、`\N[n]`、`\P[n]`、`\G`、`%N`、`\\`）及原始控制码文本。
-- **保留跨幕检索与防剧透**：跨幕、后幕与跨路线命中保留在 `RELATED PROJECT CONTEXT` / `RETRIEVED MEMORY` 中并附带 `Provenance:` 与 `Boundary:` 提示；`check` 汇总 `mv_context_summary` 并执行 `quality.mv.epistemic_leak` 审计。
+- **菜单噪声隔离与可见文本去重**：逐条区分 `narrative` / `choice` / `menu` / `title` / `display`。纯菜单和标题分块跳过向量查询，仍正常翻译。混合分块保留剧情和剧情选项，检索时过滤 `menu`/`title` 噪声命中。原文索引排除与待译项可见文本相同的参考，保留可复用的双语历史。去重时只剥离展示控制码（`\C[n]`、`\I[n]`、`\pop[n]`、`\{`/`\}`、等待/速度码、`\ `），保留语义占位符（`\V[n]`、`\N[n]`、`\P[n]`、`\G`、`%N`、`\\`）及原始控制码文本。
+- **保留跨幕检索与防剧透**：跨幕、后幕与跨路线命中保留在 `RELATED PROJECT CONTEXT` / `RETRIEVED MEMORY` 中并附带 `Provenance:` 与 `Boundary:` 提示；`check` 仅根据字符预算裁剪后保留的检索证据汇总 `mv_context_summary` 并执行 `quality.mv.epistemic_leak` 审计。
 
 ### 重复点击事件复用（可选）
 

@@ -148,6 +148,7 @@ class MvPlanRetrievalSession:
         self._lock = threading.RLock()
         self._closed = False
         self._entries: dict[str, _CachedStoreSlot] = {}
+        self._occurrence_by_id: dict | None = None
         self._query_vector_cache: dict[tuple[str, str], list[float]] = {}
         self._loads: dict[str, int] = {'source': 0, 'history': 0}
         self._cache_hits: dict[str, int] = {'source': 0, 'history': 0}
@@ -184,6 +185,16 @@ class MvPlanRetrievalSession:
                     slot.entry.view = None
             self._entries.clear()
             self._query_vector_cache.clear()
+            self._occurrence_by_id = None
+
+    def occurrence_map(self) -> dict:
+        """Share one evidence projection across source and history queries in this plan."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('MV retrieval session is closed.')
+            if self._occurrence_by_id is None:
+                self._occurrence_by_id = _enriched_occurrence_map(self._snapshot)
+            return self._occurrence_by_id
 
     def _emit_phase(self, payload: dict[str, Any]) -> None:
         callback = self._on_phase
@@ -1228,7 +1239,7 @@ def _build_mv_query_text(target_items, target_summary: dict, occurrence_by_id: d
         if isinstance(item, dict):
             item_id = str(item.get('id') or '')
             row = occurrence_by_id.get(item_id)
-            meta = row.unit.metadata if row is not None else (item.get('metadata') or {})
+            meta = row.unit.metadata if row is not None else (item.get('metadata') or item)
             raw_text = str((row.unit.source_text if row is not None else (item.get('text') or item.get('source'))) or '')
         else:
             meta = getattr(item, 'metadata', None) or {}
@@ -1297,7 +1308,7 @@ def _run_mv_search(
     occurrence_by_id: dict | None = None,
     target_summary: dict | None = None,
 ):
-    from engine_adapters.mv_context_evidence import postprocess_mv_hits, summarize_target_metadata
+    from engine_adapters.mv_context_evidence import mv_scope_diagnostics, postprocess_mv_hits, summarize_target_metadata
 
     occ_map = occurrence_by_id
     if occ_map is None and snapshot is not None:
@@ -1330,6 +1341,8 @@ def _run_mv_search(
     char_limit = runtime.SOURCE_INDEX_CHAR_LIMIT if batch else runtime.SYNC_SOURCE_INDEX_CHAR_LIMIT
     char_budget = runtime.get_source_index_char_budget() if batch else runtime.get_sync_source_index_char_budget()
     candidate_top_k = max(top_k * 6, top_k + 20) if top_k > 0 else top_k
+    if top_k > 0:
+        candidate_top_k += len(target_items or ())
     raw_hits, diagnostics = advanced_context.retrieve_source_hits_compatible(
         view, vector, settings.query_identity(),
         top_k=candidate_top_k,
@@ -1350,12 +1363,16 @@ def _run_mv_search(
         normalized_budget = max(0, int(char_budget or 0))
     except (TypeError, ValueError):
         normalized_budget = 0
+    if len(budgeted_hits) != len(kept_hits):
+        mv_diag.update(mv_scope_diagnostics(budgeted_hits))
     return budgeted_hits, {
         **diagnostics,
         'hit_count': len(budgeted_hits),
         'truncated_count': truncated_count,
         'source_context_chars': total_chars,
         'source_context_char_budget': normalized_budget,
+        'source_context_budget_dropped_count': len(kept_hits) - len(budgeted_hits),
+        'source_context_budget_exhausted': bool(normalized_budget and total_chars >= normalized_budget),
         'mv_context_diagnostics': mv_diag,
     }
 
@@ -1372,7 +1389,7 @@ def retrieve(
     session: MvPlanRetrievalSession | None = None,
 ):
     """Gate material and embedding identity before using shared ranked retrieval."""
-    from engine_adapters.mv_context_evidence import summarize_target_metadata
+    from engine_adapters.mv_context_evidence import MENU_NOISE_ROLES, summarize_target_metadata
 
     batch = execution == 'gemini_batch'
     config_file = config_file or runtime.TRANSLATOR_CONFIG
@@ -1383,8 +1400,12 @@ def retrieve(
                else (runtime.SYNC_RAG_ENABLED if kind == 'history' else runtime.SYNC_SOURCE_INDEX_ENABLED))
     directory = store_paths(_load_json(Path(config_file)), config_file, execution=execution)[kind]
     provider_diag = advanced_context.embedding_provider_diagnostics(settings)
-    occurrence_by_id = _enriched_occurrence_map(snapshot)
+    occurrence_by_id = session.occurrence_map() if session is not None else _enriched_occurrence_map(snapshot)
     target_summary = summarize_target_metadata(target_items, occurrence_by_id)
+    roles = target_summary['target_roles']
+    if enabled and roles and MENU_NOISE_ROLES.issuperset(roles):
+        return [], {'enabled': True, 'reason': 'menu_or_title', 'hit_count': 0,
+                    'embedding_provider': provider_diag, 'source_context_chars': 0}
     if session is not None:
         slot = session.get_store_entry(kind, snapshot, directory, settings, enabled=enabled)
         stats = {**slot.stats, 'embedding_provider': provider_diag}

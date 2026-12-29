@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from context_engine import advanced_context, prompt_context
@@ -94,6 +95,46 @@ def _make_event(event_id: int, pages_commands: list[list[dict]], *, name: str = 
 
 
 class MvContextEvidenceUnitTests(unittest.TestCase):
+    def test_target_visible_duplicates_exclude_source_but_keep_bilingual_memory(self):
+        summary = ev.summarize_target_metadata([{"text": r"\C[1]Found \V[2]"}])
+        same = {"source_id": "same", "source_text": r"\C[3]Found \V[2]"}
+        other = {"source_id": "other", "source_text": r"Found \V[3]"}
+        hits, diag = ev.postprocess_mv_hits([same, other], summary, top_k=1)
+        self.assertEqual([h["source_id"] for h in hits], ["other"])
+        self.assertEqual(diag["dedup_dropped_count"], 1)
+        memory = dict(same, memory_id="same", translated_text=r"找到 \V[2]")
+        hits, _ = ev.postprocess_mv_hits([memory], summary)
+        self.assertEqual(hits[0]["translated_text"], memory["translated_text"])
+
+    def test_only_budgeted_evidence_can_trigger_retrieved_name_blocker(self):
+        settings = SimpleNamespace(query_identity=lambda: None, model="test",
+                                   native_document_task_type="test", output_dimension=3)
+        snapshot = SimpleNamespace(context_metadata=SimpleNamespace(act_order=("first", "last")))
+        raw = [
+            dict(source_id="a", source_text="A clue.", act="first"),
+            dict(source_id="b", source_text="The heir.", act="last", speaker_name="Cedric"),
+        ]
+        for budget, expected in ((7, 0), (8, 1)):
+            rt = SimpleNamespace(SYNC_SOURCE_INDEX_TOP_K=2, SYNC_SOURCE_INDEX_MIN_SIMILARITY=0.1,
+                                 SYNC_SOURCE_INDEX_CHAR_LIMIT=100, get_sync_source_index_char_budget=lambda: budget)
+            with mock.patch.object(advanced_context, "retrieve_source_hits_compatible", return_value=(raw, {})):
+                hits, stats = mv._run_mv_search(
+                    rt, None, [], settings, "query", "source", batch=False, snapshot=snapshot,
+                    occurrence_by_id={}, target_summary={"act": "first"},
+                )
+            diag = stats["mv_context_diagnostics"]
+            self.assertEqual([d["id"] for d in diag["kept_hit_scopes"]], [h["source_id"] for h in hits])
+            self.assertEqual(diag["later_act_hit_count"], expected)
+            self.assertEqual(diag["cross_act_spoiler_risk"], bool(expected))
+            self.assertEqual(stats["source_context_budget_dropped_count"], 1 - expected)
+            self.assertTrue(stats["source_context_budget_exhausted"])
+            manifest = {"chunks": [{"items": [{"id": "t"}], "source_index_stats": stats}]}
+            findings = ev.audit_mv_epistemic_leakage(
+                [{"item_id": "t", "source": "Who?", "translation": "Cedric", "file": "sample", "line": 1}],
+                manifest=manifest, policy={"enabled": True, "rules": {"mv_epistemic_leak": "blocker"}},
+            )
+            self.assertEqual([f["disposition"] for f in findings], ["blocker"] * expected)
+
     def test_visible_text_key_strips_display_codes_and_preserves_semantic_placeholders(self):
         # Display-only differences collapse to the exact same dedup key.
         v1, k1 = ev.mv_visible_text_key(r"\C[2]\I[5]Open Archive\!", message_styles=True)
@@ -371,6 +412,36 @@ class MvContextEvidenceIntegrationTests(unittest.TestCase):
             ],
         })
         return meta_path
+
+    def test_menu_and_title_skip_queries_but_mixed_chunks_keep_dialogue(self):
+        snap = self.snapshot
+        rows = mv._enriched_occurrence_map(snap)
+        def item(role):
+            unit = next(r.unit for r in rows.values() if r.unit.metadata["mv_content_role"] == role)
+            return {"id": unit.id, "text": unit.source_text}
+
+        ui = [item("menu"), item("title")]
+        with (
+            mock.patch.object(runtime, "SYNC_SOURCE_INDEX_ENABLED", True),
+            mock.patch.object(runtime, "SYNC_RAG_ENABLED", True),
+            mock.patch.object(mv, "_load_and_validate_store") as load,
+            mv.MvPlanRetrievalSession(snap, config_file=self.file) as session,
+        ):
+            embed = mock.Mock()
+            for kind in ("source", "history"):
+                for subset in (ui, ui[:1], ui[1:]):
+                    hits, stats = mv.retrieve(runtime, snap, subset, kind, config_file=self.file,
+                                              session=session, query_embedder=embed)
+                    self.assertEqual(hits, [])
+                    self.assertEqual(stats["reason"], "menu_or_title")
+            embed.assert_not_called()
+            load.assert_not_called()
+            self.assertIs(session.occurrence_map(), session.occurrence_map())
+        self.assertIsNone(session._occurrence_by_id)
+        story = item("narrative")
+        mixed = ui + [story]
+        self.assertEqual(mv._build_mv_query_text(mixed, ev.summarize_target_metadata(mixed, rows), rows),
+                         mv._build_mv_query_text([story], ev.summarize_target_metadata([story], rows), rows))
 
     def test_without_metadata_all_fields_stay_unknown_despite_face_and_popup(self):
         for row in self.snapshot.selected_occurrences:

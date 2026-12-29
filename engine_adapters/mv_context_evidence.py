@@ -7,6 +7,7 @@ or popup bubble IDs (``\\pop[N]``).
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
@@ -841,6 +842,7 @@ def summarize_target_metadata(
 ) -> dict[str, Any]:
     """Summarize target roles and evidenced narrative metadata for a chunk."""
     role_counts: dict[str, int] = {}
+    target_keys: set[str] = set()
     acts: set[str] = set()
     segments: set[str] = set()
     routes: set[str] = set()
@@ -853,7 +855,7 @@ def summarize_target_metadata(
             item_id = str(item.get("id") or "")
             if occurrence_by_id and item_id in occurrence_by_id:
                 row = occurrence_by_id[item_id]
-            meta = row.unit.metadata if row is not None else (item.get("metadata") or {})
+            meta = row.unit.metadata if row is not None else (item.get("metadata") or item)
             file_rel = str((row.unit.file_rel_path if row is not None else item.get("file_rel_path")) or "")
         else:
             meta = getattr(item, "metadata", None) or {}
@@ -864,6 +866,16 @@ def summarize_target_metadata(
         if role not in VALID_CONTENT_ROLES:
             role = classify_mv_occurrence(row if row is not None else item)
         role_counts[role] = role_counts.get(role, 0) + 1
+        key = mv_ctx.get("visible_dedup_key")
+        if not key:
+            _, text, styles, text_role = _extract_mv_meta_and_text(row if row is not None else item)
+            if not text and isinstance(item, Mapping):
+                text = str(item.get("source") or "")
+            _, key = mv_visible_text_key(
+                text, message_styles=styles, text_role=text_role if text_role in DISPLAY_ROLES else "",
+            )
+        if key:
+            target_keys.add(key)
         if file_rel:
             files.add(file_rel)
         block = str(mv_ctx.get("block_name") or meta.get("mv_block_name") or "")
@@ -876,6 +888,7 @@ def summarize_target_metadata(
 
     return {
         "target_roles": role_counts,
+        "target_visible_keys": sorted(target_keys),
         "has_narrative_targets": any(role_counts.get(r, 0) > 0 for r in NARRATIVE_ROLES),
         "file_rel_path": next(iter(files)) if len(files) == 1 else "",
         "block_name": next(iter(blocks)) if len(blocks) == 1 else "",
@@ -909,15 +922,7 @@ def postprocess_mv_hits(
     seen_keys: set[tuple[str, str]] = set()
     menu_filtered = 0
     dedup_dropped = 0
-    scope_counts: dict[str, int] = {
-        "same_scene": 0,
-        "cross_scene": 0,
-        "cross_act": 0,
-        "later_act": 0,
-        "earlier_act": 0,
-        "other_route": 0,
-        "timeline_unknown": 0,
-    }
+    target_keys = set(target_summary.get("target_visible_keys") or ())
 
     for match in matches or []:
         rec = dict(match)
@@ -947,7 +952,10 @@ def postprocess_mv_hits(
             )
 
         pair = (_dedup_role_group(content_role), str(dedup_key))
-        if dedup_key and pair in seen_keys:
+        # A reviewed bilingual history match can supply a useful translation.
+        # Only source-only references duplicate the TARGET without adding one.
+        is_target_copy = not rec.get("memory_id") and dedup_key in target_keys
+        if dedup_key and (pair in seen_keys or is_target_copy):
             dedup_dropped += 1
             continue
         if dedup_key:
@@ -970,7 +978,6 @@ def postprocess_mv_hits(
             "route": route,
         }
         scope = classify_hit_relation(target_summary, hit_meta, act_order=act_order)
-        scope_counts[scope] = scope_counts.get(scope, 0) + 1
         cross_act_warning = scope in {"later_act", "cross_act", "other_route"}
 
         rec.update({
@@ -997,6 +1004,15 @@ def postprocess_mv_hits(
         "target_roles": dict(target_summary.get("target_roles") or {}),
         "menu_hits_filtered_count": menu_filtered,
         "dedup_dropped_count": dedup_dropped,
+        **mv_scope_diagnostics(kept),
+    }
+    return kept, diagnostics
+
+
+def mv_scope_diagnostics(kept: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Audit only evidence actually retained for the prompt, including partial excerpts."""
+    scope_counts = Counter(row["mv_scope"] for row in kept)
+    return {
         "same_scene_hit_count": scope_counts["same_scene"],
         "cross_scene_hit_count": scope_counts["cross_scene"],
         "cross_act_hit_count": scope_counts["cross_act"],
@@ -1022,7 +1038,6 @@ def postprocess_mv_hits(
             for row in kept
         ],
     }
-    return kept, diagnostics
 
 
 def _subject_local_text(subject: Mapping[str, Any], chunk: Mapping[str, Any] | None) -> str:
