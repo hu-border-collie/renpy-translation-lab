@@ -354,6 +354,31 @@ def probe_profile(
             "" if has_reasoning else "provider_did_not_report",
         )
     )
+    reasoning_effort_diag: dict[str, Any] | None = None
+    if request.adapter == routing.ADAPTER_OPENAI_COMPATIBLE:
+        from providers.openai_compatible_contract import validate_reasoning_effort
+
+        params = dict(declared["profile"].get("params") or {})
+        overrides = dict(declared["profile"].get("capability_overrides") or {})
+        assessment = validate_reasoning_effort(
+            params.get("reasoning_effort"),
+            provider=request.provider,
+            base_url=request.api_base,
+            model=request.model,
+            capability_overrides=overrides,
+        )
+        reasoning_effort_diag = assessment.to_diagnostics()
+        results.append(
+            _capability(
+                "reasoning_effort",
+                "configured" if assessment.valid and assessment.requested else (
+                    "default" if assessment.valid else "fail"
+                ),
+                assessment.requested or assessment.verification_status
+                if assessment.valid
+                else assessment.issue_code,
+            )
+        )
     results.append(
         _capability(
             "remote_batch",
@@ -376,7 +401,7 @@ def probe_profile(
     }
     if "fail" in severe.values():
         overall = "failed"
-    return {
+    payload = {
         "profile_id": profile_id,
         "model": request.model,
         "adapter": request.adapter,
@@ -385,6 +410,9 @@ def probe_profile(
         "status": overall,
         "capabilities": results,
     }
+    if reasoning_effort_diag is not None:
+        payload["reasoning_effort"] = reasoning_effort_diag
+    return payload
 
 
 def _translation_schema() -> dict[str, Any]:

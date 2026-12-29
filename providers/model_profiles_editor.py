@@ -348,29 +348,41 @@ def editor_view(section: Mapping[str, Any] | None) -> dict[str, Any]:
             capabilities = _capabilities_for(data, str(profile_id))
         except ModelProfilesEditorError:
             capabilities = {}
-        profiles.append(
-            {
-                "id": str(profile_id),
-                "label": str(raw.get("label") or profile_id),
-                "purpose": str(raw.get("purpose") or "generation"),
-                "provider_id": provider_id,
-                "provider_label": str(provider.get("label") or provider_id),
-                "adapter": str(provider.get("adapter") or ""),
-                "model": str(raw.get("model") or ""),
-                "models": tuple(str(item) for item in raw.get("models") or ()),
-                "rotation_extras": tuple(
-                    str(item)
-                    for item in raw.get("models") or ()
-                    if str(item) != str(raw.get("model") or "")
-                ),
-                "embedding_profile_id": str(raw.get("embedding_profile_id") or ""),
-                "capability_overrides": dict(raw.get("capability_overrides") or {}),
-                "params": dict(raw.get("params") or {}),
-                "referenced_by": tuple(_profile_references(data, str(profile_id))),
-                "strategies": strategy_choices(data).get(str(profile_id), ()),
-                "capabilities": capabilities,
-            }
-        )
+        reasoning_effort_diag = None
+        if str(provider.get("adapter") or "") == routing.ADAPTER_OPENAI_COMPATIBLE:
+            from providers.openai_compatible_contract import validate_reasoning_effort
+
+            reasoning_effort_diag = validate_reasoning_effort(
+                (raw.get("params") or {}).get("reasoning_effort"),
+                provider=str(provider.get("provider") or ""),
+                base_url=str(provider.get("base_url") or ""),
+                model=str(raw.get("model") or ""),
+                capability_overrides=raw.get("capability_overrides") or {},
+            ).to_diagnostics()
+        profile_entry = {
+            "id": str(profile_id),
+            "label": str(raw.get("label") or profile_id),
+            "purpose": str(raw.get("purpose") or "generation"),
+            "provider_id": provider_id,
+            "provider_label": str(provider.get("label") or provider_id),
+            "adapter": str(provider.get("adapter") or ""),
+            "model": str(raw.get("model") or ""),
+            "models": tuple(str(item) for item in raw.get("models") or ()),
+            "rotation_extras": tuple(
+                str(item)
+                for item in raw.get("models") or ()
+                if str(item) != str(raw.get("model") or "")
+            ),
+            "embedding_profile_id": str(raw.get("embedding_profile_id") or ""),
+            "capability_overrides": dict(raw.get("capability_overrides") or {}),
+            "params": dict(raw.get("params") or {}),
+            "referenced_by": tuple(_profile_references(data, str(profile_id))),
+            "strategies": strategy_choices(data).get(str(profile_id), ()),
+            "capabilities": capabilities,
+        }
+        if reasoning_effort_diag is not None:
+            profile_entry["reasoning_effort"] = reasoning_effort_diag
+        profiles.append(profile_entry)
     providers: list[dict[str, Any]] = []
     for provider_id, raw in (data.get("providers") or {}).items():
         raw = dict(raw) if isinstance(raw, Mapping) else {}

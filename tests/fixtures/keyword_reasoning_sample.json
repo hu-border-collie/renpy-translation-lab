@@ -1,0 +1,29 @@
+{
+  "description": "Fixed original MV-style keyword extraction sample for offline reasoning_effort comparison (#735).",
+  "items": [
+    {
+      "id": "s1",
+      "file": "data/Map901.json",
+      "text": "Bring the Copper Compass back to Lantern Keep before the fog rolls in.",
+      "expected_terms": ["Copper Compass", "Lantern Keep"]
+    },
+    {
+      "id": "s2",
+      "file": "data/Map901.json",
+      "text": "Only the Harbor Warden holds the Brass Seal to the Floodgate.",
+      "expected_terms": ["Harbor Warden", "Brass Seal", "Floodgate"]
+    },
+    {
+      "id": "s3",
+      "file": "data/Map902.json",
+      "text": "The Tidecaller's lantern flickers whenever Saltglass ruins stir.",
+      "expected_terms": ["Tidecaller", "Saltglass"]
+    },
+    {
+      "id": "s4",
+      "file": "data/Map902.json",
+      "text": "Leave a Silver Token on the Bell Altar before boarding the Skiff.",
+      "expected_terms": ["Silver Token", "Bell Altar"]
+    }
+  ]
+}

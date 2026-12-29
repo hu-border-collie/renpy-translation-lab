@@ -410,6 +410,7 @@
           "gpt-4.1-mini"
         ],
         "params": {
+          "reasoning_effort": "",
           "temperature": 0.2,
           "max_output_tokens": 4096
         },

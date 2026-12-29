@@ -1299,6 +1299,44 @@ class ProfilesPageDirectAdapterTests(unittest.TestCase):
         ]
         self.assertNotIn("structured_output", overrides)
 
+    def test_reasoning_effort_round_trip_and_clears_key(self) -> None:
+        from providers import model_profiles_editor as editor_mod
+
+        self.page._section = editor_mod.add_provider(
+            self.page._section,
+            label="Gateway",
+            adapter="openai_compatible",
+            provider="custom",
+            base_url="https://gateway.example/v1",
+            credential_kind="none",
+        )
+        gw_provider = editor_mod.provider_ids(self.page._section)[-1]
+        self.page._section = editor_mod.add_profile(
+            self.page._section,
+            label="Gateway Model",
+            provider_id=gw_provider,
+            model="gpt-5-mini",
+            params={},
+        )
+        gw_profile = editor_mod.profile_ids(self.page._section)[-1]
+        self.page._refresh_profiles_list()
+        for row in range(self.page.profiles_list.count()):
+            if self.page.profiles_list.item(row).data(256) == gw_profile:
+                self.page.profiles_list.setCurrentRow(row)
+                break
+
+        combo = self.page.profile_reasoning_effort_combo
+        self.assertFalse(combo.isHidden())
+        combo.setCurrentIndex(combo.findData("low"))
+        self.page._on_profile_reasoning_effort_changed()
+        params = self.page.collect()["model_routing"]["profiles"][gw_profile]["params"]
+        self.assertEqual(params["reasoning_effort"], "low")
+
+        combo.setCurrentIndex(0)
+        self.page._on_profile_reasoning_effort_changed()
+        params = self.page.collect()["model_routing"]["profiles"][gw_profile]["params"]
+        self.assertNotIn("reasoning_effort", params)
+
 
 if __name__ == "__main__":
     unittest.main()

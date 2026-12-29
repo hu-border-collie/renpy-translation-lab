@@ -330,5 +330,64 @@ class PresetTests(unittest.TestCase):
         self.assertTrue(callable(getattr(module, "load_provider_api_key", None)))
 
 
+class ReasoningEffortConfigAndRoutingTests(unittest.TestCase):
+    def test_validation_accepts_omitted_and_rejects_invalid_or_unsupported(self) -> None:
+        section, _provider_id, profile_id = direct_section(params={"temperature": 0.2})
+        self.assertEqual(config.validate_model_routing_section(section), ())
+
+        # OpenAI gpt-4.1-mini does not support reasoning_effort.
+        section["profiles"][profile_id]["params"]["reasoning_effort"] = "low"
+        self.assertIn("reasoning_effort_unsupported_model", issue_codes(section))
+
+        # OpenAI reasoning model accepts low/medium/high, rejects xhigh.
+        section["profiles"][profile_id]["model"] = "o3-mini"
+        section["profiles"][profile_id]["models"] = ["o3-mini"]
+        section["profiles"][profile_id]["params"]["reasoning_effort"] = "low"
+        self.assertEqual(config.validate_model_routing_section(section), ())
+        section["profiles"][profile_id]["params"]["reasoning_effort"] = "xhigh"
+        self.assertIn("reasoning_effort_unsupported_level", issue_codes(section))
+
+        # Invalid value rejected clearly.
+        section["profiles"][profile_id]["params"]["reasoning_effort"] = "ultra"
+        self.assertIn("invalid_reasoning_effort", issue_codes(section))
+
+        # Override levels respected.
+        section["profiles"][profile_id]["capability_overrides"]["reasoning_effort_levels"] = ["low"]
+        section["profiles"][profile_id]["params"]["reasoning_effort"] = "high"
+        self.assertIn("reasoning_effort_unsupported_level", issue_codes(section))
+        section["profiles"][profile_id]["params"]["reasoning_effort"] = "low"
+        self.assertEqual(config.validate_model_routing_section(section), ())
+
+    def test_stage_routing_and_frozen_plan_isolation(self) -> None:
+        section, _gw_id, tr_id = direct_section(params={"reasoning_effort": "high"})
+        section["profiles"][tr_id]["model"] = "o3-mini"
+        section["profiles"][tr_id]["models"] = ["o3-mini"]
+        gw_id = section["profiles"][tr_id]["provider_id"]
+        section = editor.add_profile(
+            section,
+            label="Keyword Low",
+            provider_id=gw_id,
+            model="o3-mini",
+            params={"reasoning_effort": "low"},
+        )
+        kw_id = editor.profile_ids(section)[-1]
+        section = editor.set_route(section, "keyword", enabled=True, profile_id=kw_id, strategy="sync")
+
+        plan = routing.resolve_routing_plan_from_runtime(
+            sync_backend="gemini",
+            model_routing_config=section,
+            execution=routing.ExecutionStrategy.SYNC,
+        )
+        frozen = plan.to_manifest_dict()
+        self.assertEqual(plan.profiles[plan.routes["keyword"].profile_id].params["reasoning_effort"], "low")
+        self.assertEqual(plan.profiles[plan.routes["translation"].profile_id].params["reasoning_effort"], "high")
+
+        # Mutate live config after freeze; frozen manifest plan MUST stay unchanged.
+        section["profiles"][kw_id]["params"]["reasoning_effort"] = "xhigh"
+        restored = routing.ModelRoutingPlan.from_manifest_dict(frozen)
+        self.assertEqual(restored.profiles[restored.routes["keyword"].profile_id].params["reasoning_effort"], "low")
+        self.assertEqual(restored.profiles[restored.routes["translation"].profile_id].params["reasoning_effort"], "high")
+
+
 if __name__ == "__main__":
     unittest.main()
