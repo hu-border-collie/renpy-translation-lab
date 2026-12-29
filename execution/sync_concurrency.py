@@ -6,6 +6,7 @@ executor so parallel requests share rate-limit cooldowns, throttle down on
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from email.utils import parsedate_to_datetime
 import math
 import threading
@@ -82,6 +83,8 @@ class SharedConcurrencyGate:
         self._base_cooldown = max(0.0, float(base_cooldown_seconds))
         self._cap_cooldown = max(self._base_cooldown, float(cap_cooldown_seconds))
         self._lock = threading.RLock()
+        self._slots = threading.Condition(self._lock)
+        self._active_calls = 0
         self._effective_limit = self.max_in_flight
         self._cooldown_until = 0.0
         self._consecutive_successes = 0
@@ -126,6 +129,31 @@ class SharedConcurrencyGate:
             if in_flight >= self._effective_limit:
                 return False, 0.0
             return True, 0.0
+
+    @contextmanager
+    def request_slot(self):
+        """Admit individual calls, including retries inside an existing worker.
+
+        Waiting workers do not occupy a slot when a throttle lowers the limit.
+        A cancelled waiter yields False before any checkpoint dispatch marker.
+        """
+        with self._slots:
+            while not self._cancelled:
+                allowed, delay = self.can_dispatch(self._active_calls)
+                if allowed:
+                    break
+                self._slots.wait(timeout=delay or None)
+            admitted = not self._cancelled
+            if admitted:
+                self._active_calls += 1
+                self.record_in_flight(self._active_calls)
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with self._slots:
+                    self._active_calls -= 1
+                    self._slots.notify_all()
 
     def available_slots(self, in_flight: int) -> int:
         """Return how many new dispatches are allowed right now."""
@@ -203,6 +231,7 @@ class SharedConcurrencyGate:
         """Stop all new dispatches immediately while allowing in-flight cleanup."""
         with self._lock:
             self._cancelled = True
+            self._slots.notify_all()
             if reason and not self._cancel_reason:
                 self._cancel_reason = str(reason)
 

@@ -18703,7 +18703,28 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                 raise SyncResponseCheckpointError(str(exc)) from exc
             print(f'Sync keyword phase: waiting {key}', flush=True)
 
-        return keyword_checkpoint.call(key, phase, request, send, before_dispatch=validate_material)
+        # Publish throttling before releasing the slot, even if the coordinator
+        # has not collected this row yet. Never sleep under the checkpoint lock.
+        with concurrency_gate.request_slot() as admitted:
+            if not admitted:
+                raise SyncResponseCheckpointError('Keyword dispatch cancelled.')
+            try:
+                return keyword_checkpoint.call(key, phase, request, send, before_dispatch=validate_material)
+            except SyncResponseCheckpointError as exc:
+                concurrency_gate.request_cancel(type(exc).__name__)
+                raise
+            except Exception as exc:
+                category = sync_error_category(exc)
+                if category == 'rate_limit':
+                    concurrency_gate.on_rate_limit(getattr(exc, 'retry_after_seconds', None))
+                elif category in {'timeout', 'service_unavailable'}:
+                    concurrency_gate.on_timeout_or_transient(
+                        cooldown_seconds=getattr(exc, 'retry_after_seconds', None),
+                    )
+                raise
+            except BaseException as exc:
+                concurrency_gate.request_cancel(type(exc).__name__)
+                raise
 
     import threading
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
@@ -18730,7 +18751,6 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             keyword_checkpoint.begin_repair(key)
         result_row = {'key': key}
         outcome_kind = 'success'
-        retry_after = None
         try:
             result = dispatch_request(key, 'first_pass', row.get('request') or {})
             result_row['response'] = result.get('response_payload') or {}
@@ -18893,7 +18913,6 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                     error_category = sync_error_category(exc)
                     if error_category == 'rate_limit':
                         outcome_kind = 'rate_limit'
-                        retry_after = getattr(exc, 'retry_after_seconds', None)
                     elif error_category in {'timeout', 'service_unavailable'}:
                         outcome_kind = 'timeout'
                     result_row['provider_response_attempts'].append({
@@ -18964,7 +18983,6 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             error_category = sync_error_category(exc)
             if error_category == 'rate_limit':
                 outcome_kind = 'rate_limit'
-                retry_after = getattr(exc, 'retry_after_seconds', None)
             elif error_category in {'timeout', 'service_unavailable'}:
                 outcome_kind = 'timeout'
             else:
@@ -18988,7 +19006,7 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             with state_lock:
                 print(f'Sync keyword progress: {index}/{len(pending_rows)} pending blocks processed.',
                       flush=True)
-        return result_row, outcome_kind, retry_after
+        return result_row, outcome_kind
 
     print_keyword_progress()
     if keyword_checkpoint is not None and effective_max_in_flight > 1 and len(pending_rows) > 1:
@@ -19013,7 +19031,6 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                         cursor += 1
                         fut = pool.submit(process_one_row, idx, pending_row)
                         futures[fut] = pending_row.get('key', f'sync-{idx}')
-                        concurrency_gate.record_in_flight(len(futures))
                     if not futures:
                         if concurrency_gate.cancelled:
                             break
@@ -19026,15 +19043,11 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
                     for fut in done:
                         futures.pop(fut, None)
                         try:
-                            row_result, outcome_kind, retry_after = fut.result()
+                            row_result, outcome_kind = fut.result()
                             result_rows.append(row_result)
-                            if outcome_kind == 'rate_limit':
-                                concurrency_gate.on_rate_limit(retry_after)
-                            elif outcome_kind == 'timeout':
-                                concurrency_gate.on_timeout_or_transient()
-                            elif outcome_kind == 'partial':
+                            if outcome_kind == 'partial':
                                 concurrency_gate.on_partial_failure()
-                            else:
+                            elif outcome_kind == 'success':
                                 concurrency_gate.on_success()
                         except BaseException as exc:
                             concurrency_gate.request_cancel(type(exc).__name__)
@@ -19049,9 +19062,8 @@ def _execute_sync_request_rows(manifest_path, request_rows, api_key_index=None, 
             raise first_fatal
     else:
         for index, row in enumerate(pending_rows, start=1):
-            row_result, _outcome_kind, _retry_after = process_one_row(index, row)
+            row_result, _outcome_kind = process_one_row(index, row)
             result_rows.append(row_result)
-            concurrency_gate.record_in_flight(1)
 
     if revision_checkpoint is not None:
         material_check()

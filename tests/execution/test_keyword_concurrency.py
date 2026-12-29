@@ -192,6 +192,36 @@ class KeywordConcurrencyTests(unittest.TestCase):
         self.assertNotIn('item-0', replayed_calls)
         self.assertIn('item-1', replayed_calls)
 
+    def test_targeted_retry_obeys_another_workers_retry_after(self) -> None:
+        self.rows = self.rows[:2]
+        self.chunks = self.chunks[:2]
+        _, path = self._make_package('retry-throttle', max_in_flight=2)
+        both_started = threading.Barrier(2, timeout=5)
+        limited = threading.Event()
+        times = []
+        delay = 0.4
+
+        def dispatch(request, *_args, **_kwargs):
+            item = request['contents'][0]['parts'][0]['text']
+            if item == 'item-0':
+                both_started.wait()
+                times.append(time.monotonic())
+                limited.set()
+                raise SyncBackendError('rate_limit', retry_after_seconds=delay)
+            if not limited.is_set():
+                both_started.wait()
+                limited.wait(timeout=5)
+                return {'response_text': '{', 'response_payload': {}}
+            times.append(time.monotonic())
+            return self._make_response(item)
+
+        with mock.patch.object(batch, 'run_sync_request', side_effect=dispatch):
+            manifest = batch.execute_sync_request_rows(path, self.rows)
+        self.assertEqual(len(times), 2)
+        self.assertGreaterEqual(times[1] - times[0], delay)
+        self.assertEqual(manifest['sync_summary']['rate_limit_events'], 1)
+        self.assertEqual(manifest['sync_summary']['targeted_retry_requests'], 1)
+
     def test_rate_limit_with_retry_after_throttles_new_dispatches(self) -> None:
         _, manifest_path = self._make_package('throttle', max_in_flight=4)
 
