@@ -465,7 +465,8 @@ def validate_keyword_candidate_evidence(
                 suggested_item_ids=tuple(suggested),
             )
         accepted = dict(candidate)
-        accepted['source_item_ids'] = list(supporting_cited_ids)
+        # Inferred support is not a citation supplied by the legacy model.
+        accepted['source_item_ids'] = list(supporting_cited_ids) if dedup_raw_ids else []
         warnings: tuple[str, ...] = ()
         if unknown_ids:
             warnings = (DIAG_PARTIAL_UNKNOWN_SOURCE_ID,)
