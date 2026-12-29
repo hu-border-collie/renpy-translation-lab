@@ -364,8 +364,8 @@ def run_benchmark(
 
         # Plan-scoped session benchmark (wall-clock measured without tracemalloc overhead).
         session_latencies: list[float] = []
-        session_hits_prefix: list[list[dict[str, Any]]] = []
-        session_stats_prefix: list[dict[str, Any]] = []
+        session_hits: list[list[dict[str, Any]]] = []
+        session_stats: list[dict[str, Any]] = []
         if use_tracemalloc:
             tracemalloc.start()
         t_total_start = time.perf_counter()
@@ -380,9 +380,11 @@ def run_benchmark(
                         session=session,
                     )
                     session_latencies.append(time.perf_counter() - t0)
+                    if not stats.get('prepared') or stats.get('status') != 'ready':
+                        raise RuntimeError(f"Session retrieval failed for group {idx}")
+                    session_hits.append(_canonical_hits(hits))
                     if idx < actual_baseline_groups:
-                        session_hits_prefix.append(_canonical_hits(hits))
-                        session_stats_prefix.append({
+                        session_stats.append({
                             'hit_count': stats.get('hit_count', 0),
                             'source_context_chars': stats.get('source_context_chars', 0),
                         })
@@ -398,24 +400,27 @@ def run_benchmark(
         else:
             session_peak_mb = _process_peak_rss_mb()
 
-        # Verify a second independent session returns identical results.
-        repeat_consistent = True
-        if actual_baseline_groups > 0:
-            with mv.MvPlanRetrievalSession(snapshot, execution='sync', config_file=config_file) as session2:
-                for idx in range(actual_baseline_groups):
-                    hits2, _stats2 = mv.retrieve(
-                        runtime, snapshot, query_items[idx], 'source',
-                        execution='sync', config_file=config_file,
-                        query_embedder=lambda _q, v=query_vectors[idx]: v,
-                        session=session2,
-                    )
-                    if not _hits_equal(session_hits_prefix[idx], _canonical_hits(hits2)):
-                        repeat_consistent = False
-                        break
+        # Exclude the independent scalar replay from measured session time.
+        # Even --baseline-groups 0 must verify every query and its ordering.
+        scalar_matches = 0
+        with (
+            mock.patch('context_engine.rag_memory._np', None),
+            mv.MvPlanRetrievalSession(snapshot, execution='sync', config_file=config_file) as session2,
+        ):
+            for idx in range(groups):
+                hits2, stats2 = mv.retrieve(
+                    runtime, snapshot, query_items[idx], 'source',
+                    execution='sync', config_file=config_file,
+                    query_embedder=lambda _q, v=query_vectors[idx]: v,
+                    session=session2,
+                )
+                if stats2.get('prepared') and stats2.get('status') == 'ready' and session_hits[idx] == _canonical_hits(hits2):
+                    scalar_matches += 1
+            session2.verify_before_freeze(config_file=config_file)
 
-        consistent = repeat_consistent and all(
-            _hits_equal(baseline_hits[idx], session_hits_prefix[idx])
-            and baseline_stats[idx] == session_stats_prefix[idx]
+        consistent = scalar_matches == groups and all(
+            _hits_equal(baseline_hits[idx], session_hits[idx])
+            and baseline_stats[idx] == session_stats[idx]
             for idx in range(actual_baseline_groups)
         )
         cold_seconds = session_latencies[0] if session_latencies else 0.0
@@ -432,6 +437,7 @@ def run_benchmark(
             'min_similarity': min_similarity,
             'store_file_mb': round(store_file_mb, 2),
             'baseline_groups': actual_baseline_groups,
+            'scalar_matches': scalar_matches,
             'baseline_source_loads': baseline_source_loads,
             'baseline_total_seconds': round(sum(baseline_latencies), 4),
             'baseline_mean_ms': round(baseline_mean * 1000.0, 2),

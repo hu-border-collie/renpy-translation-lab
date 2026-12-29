@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from unittest import mock
 
 import gemini_translate_batch as batch
 import translator_runtime as runtime
+from context_engine import rag_memory
 from execution import mv_preprocessing as mv
 from execution.sync_plan_query_checkpoint import SyncPlanQueryCheckpoint
 from execution.sync_run_contracts import ErrorCode, SyncRunError
@@ -23,6 +25,33 @@ from execution.sync_run_store import SyncRunStore
 from foundation import cli_contract
 from quality_review import structure_protection
 from tests.support.mv_project import make_mv_project, review_mv_project, write_mv_scope
+
+
+class RankingParityTests(unittest.TestCase):
+    def test_ties_and_exact_cutoffs_match_sequential_scores(self):
+        for seed in (18, 23):
+            rng = random.Random(seed)
+            vector = [rng.random() for _ in range(768)]
+            query = vector if seed == 18 else [rng.random() for _ in vector]
+            dot = 0.0
+            for x, y in zip(query, vector):
+                dot += x * y
+            expected = dot / (rag_memory.vector_norm(query) * rag_memory.vector_norm(vector))
+            for backend in (None, rag_memory._np):
+                with mock.patch.object(rag_memory, '_np', backend), tempfile.TemporaryDirectory() as tmp:
+                    source = rag_memory.JsonSourceIndexStore(tmp)
+                    history = rag_memory.JsonRagStore(tmp)
+                    source.load()
+                    history.load()
+                    for i in range(5):
+                        row = {'id': i, 'embedding': vector}
+                        source.segments[str(i)] = row
+                        history.history[str(i)] = row
+                    for search in (source.search_segments, history.search_history):
+                        for cutoff in (0.0, expected):
+                            hits = search(query, top_k=4, min_similarity=cutoff)
+                            self.assertEqual([(h['id'], h['score']) for h in hits],
+                                             [(i, expected) for i in range(4)])
 
 
 def _vec_for_text(text: str) -> list[float]:
@@ -519,6 +548,7 @@ with (
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         report = json.loads(proc.stdout)
         self.assertTrue(report['result_consistent'])
+        self.assertEqual(report['scalar_matches'], 6)
         self.assertEqual(report['session_source_loads'], 1)
         self.assertEqual(report['baseline_source_loads'], 3)
         self.assertEqual(report['session_cache_hits'], 5)

@@ -304,6 +304,8 @@ embedding。CLI 和 GUI 会分阶段报告 **加载索引 / 查询向量 / 检�
 python scripts/benchmark_mv_source_index.py --records 23544 --groups 520 --dim 768 --baseline-groups 3
 ```
 
+基准中的 `--baseline-groups` 只限制逐组重新加载索引的计时样本。计时结束后，工具会关闭 NumPy 加速，逐组复核全部检索结果的顺序、分数和文本。`scalar_matches` 显示一致的组数。大规模标量复核可能需要数分钟。
+
 Macro 和词法 glossary 不依赖 embedding。禁用、缺失、过期、身份不兼容、失败、
 真正的 0 条库及检索零命中分别报告；可选库不可用时降级为空上下文，不把它们显示为 ready。
 `doctor` 和 `translate-preflight` 只读准备状态，不发翻译或 embedding 请求。

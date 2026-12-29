@@ -14,7 +14,6 @@ try:
 except ImportError:  # pragma: no cover
     _np = None
 
-_SUMPROD = getattr(math, 'sumprod', None)
 
 from context_engine.embedding_backend import (
     EmbeddingContractError,
@@ -66,11 +65,6 @@ def vector_norm(values):
 def dot_product(left, right):
     if not left or not right or len(left) != len(right):
         return 0.0
-    if _SUMPROD is not None:
-        try:
-            return float(_SUMPROD(left, right))
-        except TypeError:
-            pass
     total = 0.0
     for left_value, right_value in zip(left, right):
         try:
@@ -91,7 +85,7 @@ def _build_accel_matrix(candidates):
         if len(vec) != dim:
             return None
     try:
-        matrix = _np.asarray([vec for _, vec, _ in candidates], dtype=_np.float64)
+        matrix = _np.asarray([vec for _, vec, _ in candidates], dtype=_np.float64, order="F")
         norms = _np.asarray([norm for _, _, norm in candidates], dtype=_np.float64)
     except (TypeError, ValueError):
         return None
@@ -113,7 +107,15 @@ def _accel_cosine_scores(accel, query_vector, query_norm):
         return None
     if q_arr.ndim != 1 or not _np.all(_np.isfinite(q_arr)):
         return None
-    return (matrix @ q_arr) / (query_norm * norms)
+    # Vectorize across records, preserving the scalar left-to-right operation
+    # order within each dot product. BLAS reductions can split exact ties and
+    # move a score across min_similarity depending on the row of the matrix.
+    totals = _np.zeros(len(norms), dtype=_np.float64)
+    products = _np.empty_like(totals)
+    for column, value in zip(matrix.T, q_arr):
+        _np.multiply(column, value, out=products)
+        _np.add(totals, products, out=totals)
+    return totals / (query_norm * norms)
 
 
 def cosine_similarity(left, right):
