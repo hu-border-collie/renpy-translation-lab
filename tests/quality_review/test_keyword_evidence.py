@@ -40,6 +40,25 @@ class KeywordEvidenceUnitTests(unittest.TestCase):
             },
         ]
 
+    def test_legacy_unindexed_requires_grounding_and_retains_inferred_ids(self):
+        candidates = [
+            dict(source=term, suggested_target='fixture', category='item',
+                 confidence=0.9, evidence='s1')
+            for term in ('data/Map901.json', 'Invented Artifact', 'Copper Compass', 'logs/debug.log')
+        ]
+        for payload in (candidates, {'keywords': candidates}, {'items': candidates}):
+            with self.subTest(envelope=type(payload)):
+                report = translation_core.validate_model_response(
+                    payload, mode=translation_core.MODE_KEYWORD_EXTRACTION,
+                    expected_units=self._mv_units(),
+                )
+                self.assertEqual([item['source'] for item in report.items],
+                                 ['Copper Compass', 'logs/debug.log'])
+                self.assertIn('s1', report.items[0]['source_item_ids'])
+                self.assertEqual(report.items[1]['source_item_ids'], ['s4'])
+                self.assertEqual(len(report.metadata['quarantined_candidates']), 2)
+                self.assertFalse(report.metadata['chunk_retry_required'])
+
     def test_prompt_and_schema_separate_term_from_path_metadata(self):
         units = translation_core.units_from_items(self._mv_units(), translation_core.MODE_KEYWORD_EXTRACTION)
         sys_inst = translation_core.build_keyword_system_instruction(max_candidates_per_chunk=8)

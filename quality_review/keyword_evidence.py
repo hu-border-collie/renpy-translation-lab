@@ -403,50 +403,11 @@ def validate_keyword_candidate_evidence(
     valid_ids = [item_id for item_id in dedup_raw_ids if item_id in units_by_id]
     unknown_ids = [item_id for item_id in dedup_raw_ids if item_id not in units_by_id]
 
-    if not all_units and allow_legacy_unindexed:
-        return CandidateEvidenceResult(
-            accepted=True,
-            candidate=dict(candidate),
-            valid_source_item_ids=tuple(valid_ids),
-            unknown_source_item_ids=tuple(unknown_ids),
-        )
-
+    # Legacy responses may omit IDs. Only infer them from actual source text,
+    # then apply the same locator and grounding checks as for explicit IDs.
+    if allow_legacy_unindexed and not dedup_raw_ids:
+        valid_ids = _find_supporting_unit_ids(source, all_units)
     if not valid_ids:
-        if allow_legacy_unindexed and not dedup_raw_ids:
-            suggested = _find_supporting_unit_ids(source, all_units)
-            if suggested:
-                locator_kind = looks_like_path_or_locator(source, item_metadata=all_units)
-                if locator_kind and not any(
-                    _contains_literal_match(source, _unit_text(units_by_id[uid]))
-                    for uid in suggested
-                    if uid in units_by_id
-                ):
-                    return CandidateEvidenceResult(
-                        accepted=False,
-                        quarantine_entry=_build_quarantine_entry(
-                            candidate,
-                            raw_source_ids=dedup_raw_ids,
-                            valid_source_ids=(),
-                            unknown_source_ids=unknown_ids,
-                            reasons=(locator_kind,),
-                            suggested_item_ids=suggested,
-                            units_by_id=units_by_id,
-                        ),
-                        reasons=(locator_kind,),
-                        suggested_item_ids=tuple(suggested),
-                    )
-                accepted = dict(candidate)
-                accepted['source_item_ids'] = []
-                return CandidateEvidenceResult(
-                    accepted=True,
-                    candidate=accepted,
-                    valid_source_item_ids=tuple(suggested),
-                    suggested_item_ids=tuple(suggested),
-                )
-            return CandidateEvidenceResult(
-                accepted=True,
-                candidate=dict(candidate),
-            )
         reasons: list[str] = []
         if not dedup_raw_ids:
             reasons.append(REASON_MISSING_SOURCE_ITEM_IDS)
