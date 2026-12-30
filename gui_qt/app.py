@@ -13432,6 +13432,17 @@ class MainWindow(QMainWindow):
         args = ["review-keywords", target, "--output", "json", "--non-interactive"]
         if str(output_dir or "").strip():
             args.extend(["--output-dir", str(output_dir).strip()])
+        self._pending_keyword_review_identity = self._readiness_task_identity()
+        started = bool(
+            self._start_cli_command(
+                CommandKind.REVIEW_KEYWORDS,
+                self.state.get_batch_script_path(),
+                args,
+            )
+        )
+        if not started:
+            self._pending_keyword_review_identity = None
+            return False
         page = getattr(self, "keywords_page", None)
         if page is not None:
             page.set_workflow_status(
@@ -13441,15 +13452,15 @@ class MainWindow(QMainWindow):
                 [f"任务记录：{target}"],
             )
             page.set_project_ready(True)
-        return bool(
-            self._start_cli_command(
-                CommandKind.REVIEW_KEYWORDS,
-                self.state.get_batch_script_path(),
-                args,
-            )
-        )
+        return True
 
     def _finish_review_keywords_command(self, exit_code: int, _buf: object = None) -> None:
+        requested_identity = getattr(self, "_pending_keyword_review_identity", None)
+        self._pending_keyword_review_identity = None
+        self._active_command = ""
+        self._set_task_running(False)
+        if requested_identity is not None and requested_identity != self._readiness_task_identity():
+            return
         buf = self._command_dispatcher().buffer_for(CommandKind.REVIEW_KEYWORDS)
         raw_stdout = buf.stdout_text()
         raw_lines = buf.lines_text()
@@ -13463,8 +13474,6 @@ class MainWindow(QMainWindow):
             exit_code=exit_code,
             raw_output=raw_lines or raw_stdout,
         )
-        self._active_command = ""
-        self._set_task_running(False)
         page = getattr(self, "keywords_page", None)
         if page is not None:
             page.set_workflow_status(

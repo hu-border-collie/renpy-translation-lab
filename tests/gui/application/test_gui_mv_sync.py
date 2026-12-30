@@ -510,6 +510,83 @@ class GuiMvSyncTests(unittest.TestCase):
                 self.assertEqual(results_path.read_bytes(), before_results)
                 self.assertEqual(glossary_path.read_bytes(), before_glossary)
 
+    def test_review_saved_keywords_start_failure_keeps_page_status_and_clears_identity(self):
+        from gui_qt.command_dispatch import CommandKind
+        from gui_qt.user_copy import KEYWORD_CANDIDATE_COPY
+
+        pkg = self.root / 'gui_mv_kw_fail'
+        pkg.mkdir()
+        manifest_path = pkg / 'manifest.json'
+        manifest_path.write_text('{}', encoding='utf-8')
+        self.window._set_work_mode(WorkMode.SYNC_KEYWORD_EXTRACTION, refresh_manifest_writeback=False)
+        self.window._context_library_config_snapshot = self.config
+        self.window.keywords_page.set_workflow_status(
+            'done',
+            '保留状态',
+            '启动失败不应覆盖',
+            ['保留事实'],
+        )
+        status_section = self.window.keywords_page.status_section
+
+        with mock.patch.object(self.window, '_start_cli_command', return_value=False) as start:
+            started = self.window._on_review_saved_keywords(str(manifest_path))
+
+        self.assertFalse(started)
+        self.assertEqual(start.call_args.args[0], CommandKind.REVIEW_KEYWORDS)
+        self.assertIsNone(getattr(self.window, '_pending_keyword_review_identity', None))
+        self.assertNotEqual(
+            status_section.status_badge.text(),
+            KEYWORD_CANDIDATE_COPY['review_running_heading'],
+        )
+        self.assertEqual(status_section.status_badge.text(), '保留状态')
+        self.assertEqual(status_section.facts_label.text(), '保留事实')
+
+    def test_review_saved_keywords_stale_finish_resets_running_without_overwriting_page(self):
+        from gui_qt.command_dispatch import CommandKind
+
+        pkg = self.root / 'gui_mv_kw_stale'
+        pkg.mkdir()
+        manifest_path = pkg / 'manifest.json'
+        manifest_path.write_text('{}', encoding='utf-8')
+        self.window._set_work_mode(WorkMode.SYNC_KEYWORD_EXTRACTION, refresh_manifest_writeback=False)
+        self.window._context_library_config_snapshot = self.config
+
+        identity_a = ('proj-a', WorkMode.SYNC_KEYWORD_EXTRACTION, '', '', 1)
+        identity_b = ('proj-b', WorkMode.SYNC_KEYWORD_EXTRACTION, '', '', 2)
+        with (
+            mock.patch.object(self.window, '_readiness_task_identity', return_value=identity_a),
+            mock.patch.object(self.window, '_start_cli_command', return_value=True),
+        ):
+            self.assertTrue(self.window._on_review_saved_keywords(str(manifest_path)))
+
+        self.assertEqual(self.window._pending_keyword_review_identity, identity_a)
+        self.window._active_command = CommandKind.REVIEW_KEYWORDS.value
+        self.window._set_task_running(True)
+        self.window.keywords_page.set_workflow_status(
+            'done',
+            '新项目状态',
+            '新项目说明',
+            ['新项目事实'],
+        )
+        buf = self.window._command_dispatcher().buffer_for(CommandKind.REVIEW_KEYWORDS)
+        buf.clear()
+        buf.stdout_lines.append(json.dumps({
+            'ok': True,
+            'command': 'review-keywords',
+            'result': {'summary': '旧项目结果'},
+        }, ensure_ascii=False))
+
+        with mock.patch.object(self.window, '_readiness_task_identity', return_value=identity_b):
+            self.window._finish_review_keywords_command(0, buf)
+
+        self.assertIsNone(self.window._pending_keyword_review_identity)
+        self.assertEqual(self.window._active_command, '')
+        self.assertFalse(bool(self.window._task_running))
+        status_section = self.window.keywords_page.status_section
+        self.assertEqual(status_section.status_badge.text(), '新项目状态')
+        self.assertEqual(status_section.message_label.text(), '新项目说明')
+        self.assertEqual(status_section.facts_label.text(), '新项目事实')
+
 
 if __name__ == '__main__':
     unittest.main()
