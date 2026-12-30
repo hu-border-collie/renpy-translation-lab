@@ -5686,7 +5686,10 @@ def current_sync_analysis_text(capture):
         [unit.display_line_number for unit in capture['target_units']],
     )
     if not context.get('injectable'):
-        return None
+        reason = str(context.get('reason') or '')
+        if reason == 'source_fingerprint_unavailable' or reason.startswith('load_error'):
+            return None
+        return ''
     text = translation_plan.normalize_context_provider_text(
         advanced_context.render_analysis_reference_text(context)
     )
@@ -5956,6 +5959,17 @@ def build_sync_translation_plan(
             frozen_context_reused_chunks += 1
             r_diag = dict(reused_decision.frozen_retrieval_diagnostics or {})
             a_diag = dict(reused_decision.frozen_analysis_diagnostics or {})
+            frozen_retrieval_text = str(reused_decision.frozen_retrieval_text or '')
+            if 'story_memory_applied' in r_diag:
+                story_memory_applied = bool(r_diag.get('story_memory_applied'))
+            else:
+                story_memory_applied = bool(
+                    SYNC_STORY_MEMORY_ENABLED
+                    and (
+                        frozen_retrieval_text.startswith('STORY MEMORY:\n')
+                        or '\n\nSTORY MEMORY:\n' in frozen_retrieval_text
+                    )
+                )
             captures.append({
                 'file_rel_path': chunk_input.file_rel_path,
                 'expected_ids': expected_ids,
@@ -5972,7 +5986,7 @@ def build_sync_translation_plan(
                 'project_analysis': dict(a_diag.get('published_project_analysis') or {}),
                 'history_hit_count': int((r_diag.get('rag') or {}).get('hit_count') or 0),
                 'source_hit_count': int((r_diag.get('source_index') or {}).get('hit_count') or 0),
-                'story_memory_applied': False,
+                'story_memory_applied': story_memory_applied,
                 'frozen_context_reused': True,
                 'legacy_glossary_matching': bool(reused_decision.frozen_legacy_glossary_matching),
                 'context_policy': context_policy,

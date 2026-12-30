@@ -1402,8 +1402,12 @@ def analyze_derive_reuse(
             src_sys_base = src_req.system_instruction.removesuffix(structure_protection.INSTRUCTION)
             cur_sys_base = cur_req.system_instruction.removesuffix(structure_protection.INSTRUCTION)
             if src_sys_base != cur_sys_base:
-                # Distinguish macro setting change vs preserve_terms change.
-                if 'Setting' in src_sys_base or 'Setting' in cur_sys_base:
+                # When a compatibility manifest is present, _compare_retrieval_dependencies
+                # has already verified macro_fingerprint; remaining diffs are glossary changes.
+                if source.compatibility_manifest is not None:
+                    if 'macro_setting_changed' not in chunk_ctx_reasons:
+                        chunk_ctx_reasons.append('glossary_changed')
+                elif 'Setting' in src_sys_base or 'Setting' in cur_sys_base:
                     chunk_ctx_reasons.append('macro_setting_changed')
                 else:
                     chunk_ctx_reasons.append('glossary_changed')

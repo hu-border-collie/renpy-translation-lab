@@ -1390,6 +1390,108 @@ class SyncDeriveReuseTests(unittest.TestCase):
         src_r, ret_r, _fc, _tc = sdr._compare_mv_material(src_id, cur_id, source_index_enabled=False)
         self.assertEqual(ret_r, ['mv_reviewed_history_changed'])
 
+    def test_non_injectable_published_brief_reuses_and_unavailable_fp_fails_closed(self):
+        from functools import partial
+        from quality_review import project_analysis
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch(__name__ + '._renpy_runtime_patches', partial(_renpy_runtime_patches, analysis_enabled=True)),
+            mock.patch.object(project_analysis, 'compute_current_project_analysis_fingerprint', return_value='fp-1'),
+            mock.patch.object(
+                project_analysis,
+                'load_injectable_project_context',
+                return_value={'injectable': False, 'reason': 'brief_not_published:missing', 'text': ''},
+            ),
+        ):
+            root = Path(tmp).resolve()
+            _write_renpy_two_files(root)
+            _seed_stores(root)
+            profile = _make_profile('p0', model='demo-a', reasoning_effort='low')
+            backend = _ScriptedBackend(lambda req, _: ProviderOutcome(accepted_items={
+                i: {'translation': '你好 {name}' if len(req['expected_ids']) == 1 else '译文'}
+                for i in req['expected_ids']
+            }))
+            run, _ = self._run_initial_renpy(root, profile, backend)
+
+            # Both source and current have no injectable brief (legitimate skip) -> clean reuse.
+            preview_ok = self._preview_renpy(root, run['run_id'], profile)
+            self.assertEqual(preview_ok.summary_dict()['reusable_retrieval_chunks'], 2)
+            self.assertEqual(preview_ok.summary_dict()['reusable_translation_items'], 3)
+            self.assertNotIn(
+                'project_analysis_changed',
+                preview_ok.dimensions[sdr.DIM_GLOSSARY_AND_CONTEXT].reasons,
+            )
+
+            # source_fingerprint_unavailable must fail closed with project_analysis_changed.
+            with mock.patch.object(project_analysis, 'compute_current_project_analysis_fingerprint', return_value=''):
+                preview_fail = self._preview_renpy(root, run['run_id'], profile)
+            self.assertEqual(preview_fail.summary_dict()['reusable_retrieval_chunks'], 0)
+            self.assertEqual(preview_fail.summary_dict()['reusable_translation_items'], 0)
+            self.assertIn(
+                'project_analysis_changed',
+                preview_fail.dimensions[sdr.DIM_GLOSSARY_AND_CONTEXT].reasons,
+            )
+            for decision in preview_fail.chunk_decisions:
+                self.assertIn('project_analysis_changed', decision.retrieval_reasons)
+
+    def test_preserve_terms_change_with_unchanged_macro_setting_reports_glossary_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _write_renpy_two_files(root)
+            _seed_stores(root)
+            profile = _make_profile('p0', model='demo-a', reasoning_effort='low')
+            run_root = root / 'logs' / 'sync_runs'
+            macro_text = 'Setting: Fantasy adventure tone.'
+            macro_fp = hashlib.sha256(macro_text.encode('utf-8')).hexdigest()
+
+            p_rt, p_bind, p_attach = _renpy_runtime_patches(root, profile)
+            with (
+                p_rt,
+                p_bind,
+                p_attach,
+                mock.patch.object(runtime, 'SYNC_MACRO_SETTING', macro_text),
+                mock.patch.object(runtime, 'SYNC_MACRO_FINGERPRINT', macro_fp),
+                mock.patch.object(runtime, 'PRESERVE_TERMS', ['Hero']),
+                mock.patch.object(runtime, 'embed_sync_query_text', return_value=[1.0, 0.0, 0.0]),
+                mock.patch.object(runtime.embedding_runtime, 'store_compatibility_report', side_effect=_fake_compat_report),
+            ):
+                ctx0 = runtime.prepare_sync_translation_execution_context(require_provider=False)
+                backend = _ScriptedBackend(lambda req, _: ProviderOutcome(accepted_items={
+                    i: {'translation': '你好 {name}' if len(req['expected_ids']) == 1 else '译文'}
+                    for i in req['expected_ids']
+                }))
+                service = _build_service_for_context(run_root, ctx0, backend)
+                run0 = service.start(ctx0.plan_build)
+
+            store0 = SyncRunStore(run_root, run0['run_id'])
+            verified = sdr.load_verified_derive_source(store0)
+            p_rt, p_bind, p_attach = _renpy_runtime_patches(root, profile)
+            with (
+                p_rt,
+                p_bind,
+                p_attach,
+                mock.patch.object(runtime, 'SYNC_MACRO_SETTING', macro_text),
+                mock.patch.object(runtime, 'SYNC_MACRO_FINGERPRINT', macro_fp),
+                mock.patch.object(runtime, 'PRESERVE_TERMS', ['Hero', 'Gatekeeper']),
+            ):
+                ctx1 = runtime.prepare_sync_translation_execution_context(require_provider=False, preflight=True)
+                preview = sdr.analyze_derive_reuse(
+                    verified,
+                    ctx1.plan_build,
+                    ctx1.captures,
+                    current_config_snapshot=ctx1.config_snapshot,
+                    current_retrieval_dependencies=ctx1.retrieval_dependencies,
+                    reuse_validator=ctx1.validate_reused_translation,
+                    retrieval_enabled=True,
+                )
+
+            self.assertIn('glossary_changed', preview.dimensions[sdr.DIM_GLOSSARY_AND_CONTEXT].reasons)
+            self.assertNotIn('macro_setting_changed', preview.dimensions[sdr.DIM_GLOSSARY_AND_CONTEXT].reasons)
+            for decision in preview.chunk_decisions:
+                self.assertIn('glossary_changed', decision.retrieval_reasons)
+                self.assertNotIn('macro_setting_changed', decision.retrieval_reasons)
+
 
 if __name__ == '__main__':
     unittest.main()

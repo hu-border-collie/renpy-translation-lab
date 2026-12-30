@@ -15094,6 +15094,11 @@ class MainWindow(QMainWindow):
             # Explicit opt-in only: default unchecked.
             model_reuse_cb.setChecked(False)
             layout.addWidget(model_reuse_cb)
+            model_reuse_hint = QLabel(
+                copy["derive_reuse_model_change_budget_hint"].format(count=opt_in_count)
+            )
+            model_reuse_hint.setWordWrap(True)
+            layout.addWidget(model_reuse_hint)
 
         context_reuse_cb: QCheckBox | None = None
         if reusable_retrieval_chunks > 0:

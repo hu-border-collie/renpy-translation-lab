@@ -2314,6 +2314,7 @@ DURABLE_SYNC_RUN_COPY = {
     "derive_preview_failed_title": "无法生成派生复用预览",
     "derive_preview_failed_message": "派生复用预览失败，未创建新任务。请查看诊断与运行日志中的错误详情。",
     "derive_reuse_model_change_checkbox": "模型/推理强度/生成参数已变更，显式沿用通过当前适配器复验的 {count} 条已验收译文",
+    "derive_reuse_model_change_budget_hint": "提示：上方预算按未勾选跨模型复用估算；勾选后实际派生将扣减这 {count} 条已验收译文。",
     "derive_reuse_frozen_context_checkbox": "复用 {count} 个分块的冻结检索参考（避免重复调用 embedding）",
     "derive_reuse_fact": "派生复用：译文 {reused_items}/{total_items} 条 · 冻结检索 {reused_chunks} 块 · 重检 {re_retrieve_chunks} 块",
     "derive_exclusion_preview_command": "同步翻译·核对当前范围是否已排除结果未知条目",

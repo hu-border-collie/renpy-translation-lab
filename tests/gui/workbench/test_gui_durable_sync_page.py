@@ -1266,7 +1266,7 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.assertEqual(result, {"retry_unknown": True})
 
     def test_derive_preview_dialog_defaults_model_reuse_unchecked(self) -> None:
-        from PySide6.QtWidgets import QCheckBox, QDialog
+        from PySide6.QtWidgets import QCheckBox, QDialog, QLabel
 
         payload = {
             "preview_only": True,
@@ -1301,10 +1301,13 @@ class DurableSyncAppWiringTests(unittest.TestCase):
             "outcome_unknown": {"count": 0, "decision_required": False},
         }
         observed: list[tuple[str, bool]] = []
+        labels: list[str] = []
 
         def fake_exec(dialog):
             for cb in dialog.findChildren(QCheckBox):
                 observed.append((cb.text(), cb.isChecked()))
+            for lbl in dialog.findChildren(QLabel):
+                labels.append(lbl.text())
             return QDialog.DialogCode.Accepted
 
         with mock.patch("gui_qt.app.QDialog.exec", new=fake_exec):
@@ -1313,6 +1316,10 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.assertEqual(len(observed), 2)
         self.assertFalse(observed[0][1])  # model-change reuse defaults unchecked
         self.assertTrue(observed[1][1])   # frozen context reuse defaults checked
+        self.assertTrue(
+            any("上方预算按未勾选跨模型复用估算" in text and "7" in text for text in labels),
+            labels,
+        )
 
     def test_resume_requires_the_environment_check(self) -> None:
         self.window._doctor_check_completed = False

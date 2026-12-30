@@ -26635,16 +26635,18 @@ def run_durable_sync_command(args):
                         max_in_flight_override=(max_in_flight_override or None),
                         attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
                     )
-                    reuse_plan = analyze_sugarcube_derive_reuse(
-                        verified_source,
-                        context.plan_build,
-                        current_policy=resolved_policy.policy.to_dict(),
-                        reuse_validator=_sc_valid,
-                        reuse_accepted_on_model_change=reuse_on_model_change,
-                        retry_unknown=retry_unknown,
-                        exclude_unknown=exclude_unknown,
-                        current_baseline_texts=getattr(context.plan_build, 'baseline_texts', None),
-                    )
+                    reuse_plan = getattr(context, 'derive_reuse_plan', None)
+                    if reuse_plan is None:
+                        reuse_plan = analyze_sugarcube_derive_reuse(
+                            verified_source,
+                            context.plan_build,
+                            current_policy=resolved_policy.policy.to_dict(),
+                            reuse_validator=_sc_valid,
+                            reuse_accepted_on_model_change=reuse_on_model_change,
+                            retry_unknown=retry_unknown,
+                            exclude_unknown=exclude_unknown,
+                            current_baseline_texts=getattr(context.plan_build, 'baseline_texts', None),
+                        )
                 else:
                     context = legacy.prepare_sync_translation_execution_context(
                         prepare=False,
