@@ -488,6 +488,23 @@ KEYWORD_CANDIDATE_COPY = {
         "打开已有的关键词候选 JSONL（外部生成或此前导出的报告），"
         "查看来源、条数与术语表目标后再审核合并；打开和预览都不会写入术语表。"
     ),
+    "review_action": "离线复核结果",
+    "review_tooltip": (
+        "对已保存的关键词 manifest / 检查点执行只读离线证据复核（零模型调用），"
+        "区分去重前后计数与定位证据，不修改原始任务包或词表。"
+    ),
+    "review_dialog_title": "选择已保存的关键词 manifest.json",
+    "review_dialog_filter": "关键词任务记录 (manifest.json);;JSON 文件 (*.json);;所有文件 (*)",
+    "review_running": "当前有任务正在运行；请先停止或等待完成，再执行离线复核。",
+    "review_no_project": "请先在「项目与环境」选择 Ren'Py 或 RPG Maker MV 项目，再执行离线复核。",
+    "review_unsupported": "当前项目引擎不支持 review-keywords 离线复核。",
+    "review_unavailable_title": "暂时无法离线复核",
+    "review_running_heading": "正在离线复核关键词证据",
+    "review_running_message": "正在只读核对已保存的关键词响应与定位证据（零模型调用）。",
+    "review_done_heading": "关键词离线复核完成",
+    "review_warning_heading": "关键词离线复核完成（存在待复核或需重试项）",
+    "review_failed_heading": "关键词离线复核失败",
+    "review_failed_message": "未能完成只读离线复核，请查看下方诊断信息。",
     "open_dialog_title": "选择关键词候选 JSONL 文件",
     "open_dialog_filter": "关键词候选 JSONL (*.jsonl);;所有文件 (*)",
     "open_running": "关键词任务正在运行；请先停止或等待完成，再打开候选文件。",

@@ -98,6 +98,7 @@ python gemini_translate_batch.py preview-revisions <manifest> --output json
 python gemini_translate_batch.py sync-revisions --output json
 python gemini_translate_batch.py build-keywords --output json
 python gemini_translate_batch.py export-keywords <manifest> --output json
+python gemini_translate_batch.py review-keywords <manifest> --output json
 python gemini_translate_batch.py sync-keywords --output json
 python gemini_translate_batch.py merge-keywords-to-glossary <candidates> --yes --output json
 python gemini_translate_batch.py final-review-build --output json
@@ -180,6 +181,12 @@ python gemini_translate_batch.py profiles-list-models --profile <PROFILE_ID> --o
   `result.reason=no_source_items`。
 - `sync-keywords` 的 envelope 与 `export-keywords` 相同（四份候选/概要报告），但
   `manifest_path` 来自本次返回值，不会读取 latest manifest。
+- `review-keywords` 支持 Ren'Py 与 RPG Maker MV 的已保存关键词包（`results.jsonl` 或
+  `keyword_checkpoint/completed/`），零模型调用且严格只读。`result` 暴露去重前后的
+  `valid_candidates_raw / valid_candidates_deduped`、`quarantined_candidates_raw / quarantined_candidates_deduped`、
+  `chunk_summaries`、`retry_needed_chunks`、`retry_needed_reason_counts`、`whole_chunk_retry_requests`
+  与 `location_evidence`（区分显式引用定位与旧式无 ID 候选的文本推断定位）；传 `--output-dir` 时
+  写入独立目录且拒绝覆盖既有同名报告或写入原任务包 / MV `source_root`。
 - `final-review-status` 的 `status` 是 campaign 聚合状态（`pending / running / done / failed / stale`）；
   严格模式下 `failed` 退出 `4`、`stale` 退出 `3`。`result.failure_reason_counts` 按稳定分类
   （`failed_to_parse_model_json` / `missing_findings` / `schema` / `duplicate_item` 等）汇总失败 unit，
@@ -265,7 +272,7 @@ python gemini_translate_batch.py status <manifest> --output json --non-interacti
 ```
 
 在 `submit / status / download / check / apply / quality-ack / quality-unack` 以及
-`preview-revisions / export-keywords / final-review-status / final-review-export / final-review-resume / final-review-run-sync / final-review-ingest-results / final-review-create-revisions`
+`preview-revisions / export-keywords / review-keywords / final-review-status / final-review-export / final-review-resume / final-review-run-sync / final-review-ingest-results / final-review-create-revisions`
 中，`--non-interactive` 要求显式传入 manifest 路径或 package 目录：
 
 - 不再读取 `latest_manifest.txt` 或扫描最新 package；

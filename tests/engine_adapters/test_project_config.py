@@ -156,9 +156,11 @@ class ProjectConfigTests(unittest.TestCase):
                           'submit', 'recover-submit', 'status', 'download', 'probe', 'estimate-cost',
                           'split', 'build-retry', 'merge-retry', 'quality-ack', 'quality-unack',
                           'sync-cancel', 'check', 'apply', 'doctor', 'coverage-status',
-                          'sync-keywords', 'export-keywords', 'merge-keywords-to-glossary',
+                          'sync-keywords', 'export-keywords', 'review-keywords', 'merge-keywords-to-glossary',
                           'bootstrap-rag', 'bootstrap-source-index'):
             require_engine_operation({'engine': 'rpgmaker_mv'}, operation)
+        with self.assertRaisesRegex(ValueError, 'SugarCube does not support review-keywords'):
+            require_engine_operation({'engine': 'sugarcube'}, 'review-keywords')
 
     def test_malformed_configuration_is_not_interpreted_as_default_renpy(self):
         with tempfile.TemporaryDirectory() as temporary:

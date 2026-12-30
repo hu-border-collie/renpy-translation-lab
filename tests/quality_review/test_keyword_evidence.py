@@ -262,7 +262,10 @@ class KeywordEvidenceUnitTests(unittest.TestCase):
             manifest_before = manifest_path.read_text(encoding='utf-8')
             results_before = result_path.read_text(encoding='utf-8')
 
-            with mock.patch.object(batch_mod, 'run_sync_request') as dispatch:
+            with (
+                mock.patch.object(batch_mod.legacy, 'current_project_engine', return_value='renpy'),
+                mock.patch.object(batch_mod, 'run_sync_request') as dispatch,
+            ):
                 review = batch_mod.review_keyword_candidates(str(manifest_path), output_dir=str(out_dir))
             dispatch.assert_not_called()
             self.assertEqual(manifest_path.read_text(encoding='utf-8'), manifest_before)
