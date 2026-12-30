@@ -20,7 +20,7 @@ from foundation.atomic_io import (
     sha256_text,
 )
 
-from quality_review import translation_quality
+from quality_review import durable_quality_ack, translation_quality
 from quality_review import translation_plan
 
 
@@ -611,6 +611,14 @@ def _validate_durable_check_binding(binding):
         raise ValueError('Durable Sync check fingerprint is stale.')
     if (check_summary.get('writeback_gate') or {}).get('decision') != translation_quality.GATE_ALLOW:
         raise ValueError('Durable Sync check no longer allows writeback.')
+    # Older checks predate the separate digest of the run-level findings report.
+    findings_sha = check_summary.get('quality_findings_sha256')
+    if findings_sha:
+        report = check_path.with_name('quality_findings.jsonl')
+        if not report.is_file() or file_sha256(report) != findings_sha:
+            raise ValueError('Durable Sync quality findings changed after check.')
+    reviewed = durable_quality_ack.restore(check_manifest, check_path)
+    return reviewed['last_check_summary'].get('quality_gate')
 
 
 def prepare_sync_preview_apply(
@@ -627,8 +635,9 @@ def prepare_sync_preview_apply(
     manifest = loaded_manifest if loaded_manifest is not None else load_sync_preview(manifest_path)
     _validate_translation_plan_binding(manifest)
     durable_binding = manifest.get('durable_check_binding')
+    reviewed_gate = None
     if durable_binding is not None:
-        _validate_durable_check_binding(durable_binding)
+        reviewed_gate = _validate_durable_check_binding(durable_binding)
     external_binding = manifest.get('external_check_binding')
     if external_binding is not None:
         from execution.external_translation_work import validate_preview_binding
@@ -799,6 +808,10 @@ def prepare_sync_preview_apply(
                 "already_applied": current_sha == preview_sha,
             }
         )
+    # Keep preview validation on the original bytes. Only the returned status
+    # reflects review decisions, which cannot authorize or alter a write.
+    if reviewed_gate is not None:
+        manifest = {**manifest, "summary": {**summary, "quality_gate": reviewed_gate}}
     return manifest, prepared
 
 

@@ -2168,6 +2168,8 @@ DURABLE_SYNC_RUN_COPY = {
     "run_label": "运行 ID",
     "run_dir_label": "运行目录",
     "check_manifest_label": "检查清单",
+    "ack_warning": "同步翻译·确认指定质量报警",
+    "unack_warning": "同步翻译·撤销指定质量报警的确认",
     "status_label": "运行状态",
     "status_unknown": "未知",
     "model_fact": "模型：{provider} / {model}",

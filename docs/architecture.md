@@ -122,6 +122,10 @@ translation validation 和声明式 writeback plan。公共层复核材料 / 结
 提升为 blocker 的规则必须阻断。`--force` 不能绕过 stale check、源快照、结构 blocker
 或 adapter plan 验证。检查与 apply 在各执行路径中的实现仍分别维护，不能只凭模型完成状态授权。
 
+Ren’Py 与 MV 耐久 Sync 的检查清单按完整文件摘要绑定。`quality_review/durable_quality_ack.py`
+分别保存每条已确认报警的 ID 和内容摘要。CLI 与 GUI 读取时合并仍匹配的决定，写回时先校验原始清单、
+报警报告和预览，再更新返回给调用方的质量摘要。确认记录不参与写回授权。
+
 公共源 JSON schema 2 由 PR #568 合并，支持独立源 / 目标快照与数组路径。
 `RpgMakerMvAdapter` 在显式材料窗口上提供 MV 叙事共享核心，复用该计划消费者与结构保护；
 `execution/mv_sync.py` 将其接入共享 TranslationPlan、耐久 Sync 和现有双快照原子写回；

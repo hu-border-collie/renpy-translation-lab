@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from gui_qt.project_state import ProjectState
 from gui_qt.reports.quality_findings_report import (
     acknowledged_finding_ids_from_manifest,
     build_quality_findings_report,
@@ -48,6 +49,46 @@ REPORT_TEXT = "\n".join(json.dumps(item, ensure_ascii=False) for item in (FINDIN
 
 
 class QualityFindingsReportTests(unittest.TestCase):
+    def test_durable_ack_refreshes_cached_full_and_lite_views_without_changing_gate(self):
+        import gemini_translate_batch as batch
+        from execution.sync_run_contracts import build_run_id
+        from quality_review import translation_quality
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / build_run_id()
+            root.mkdir()
+            (root / "state.sqlite3").touch()
+            path = root / "check_manifest.json"
+            report = root / "quality_findings.jsonl"
+            findings = [translation_quality.normalize_finding(f) for f in (FINDING_1, FINDING_2)]
+            report.write_text("".join(json.dumps(f) + "\n" for f in findings), encoding="utf-8")
+            gate = {"decision": "deny", "can_apply": False, "quality_blocker_count": 1}
+            path.write_text(json.dumps({
+                "durable_sync": True, "execution": "sync", "chunks": ["x" * 300000],
+                "last_quality_findings_path": str(report),
+                "last_check_summary": {
+                    "quality_gate": translation_quality.summarize_quality_gate(findings),
+                    "writeback_gate": gate,
+                },
+            }), encoding="utf-8")
+            state = ProjectState()
+            original = path.read_bytes()
+            with mock.patch.object(batch, "require_manifest_project_match"):
+                for lite in (True, False):
+                    state.load_manifest_file(path, lite=lite)
+                for unack, count in ((False, 1), (True, 0)):
+                    updated = persist_quality_acknowledgement(
+                        str(path), finding_ids=["f1", "f2"], unack=unack,
+                    )
+                    self.assertEqual(updated["quality_gate"]["acknowledged_count"], count)
+                    for lite in (True, False):
+                        loaded = state.load_manifest_file(path, lite=lite)
+                        summary = loaded["last_check_summary"]
+                        self.assertEqual(summary["quality_gate"], updated["quality_gate"])
+                        self.assertEqual(summary["writeback_gate"], gate)
+                        self.assertEqual(loaded["quality_acknowledged_finding_ids"], [] if unack else ["f1"])
+            self.assertEqual(path.read_bytes(), original)
+
     def test_parse_and_normalize_report(self):
         entries = parse_quality_findings_jsonl(REPORT_TEXT)
         items = [normalize_quality_finding(entry) for entry in entries]

@@ -381,6 +381,18 @@ def _translate_preflight_command(
     )
 
 
+def _sync_quality_commands(python_exe: str, script: str) -> list[DiagnosticsCommand]:
+    return [
+        DiagnosticsCommand(
+            label=DURABLE_SYNC_RUN_COPY[key],
+            command=format_cli_command(
+                python_exe, script, [command, '<CHECK_MANIFEST.json>', '--finding', '<ID>', '--output', 'json'],
+            ),
+        )
+        for command, key in (('quality-ack', 'ack_warning'), ('quality-unack', 'unack_warning'))
+    ]
+
+
 def build_cli_commands(
     *,
     python_exe: str,
@@ -441,6 +453,7 @@ def build_cli_commands(
         commands.extend(_isolated_project_run_commands(python_exe, batch_script_path))
         commands.extend(_queue_management_commands(python_exe, batch_script_path))
         commands.extend(recovery_commands)
+        commands.extend(_sync_quality_commands(python_exe, batch_script_path))
         commands.append(DiagnosticsCommand(
             label='导出覆盖材料（Ren\'Py / MV）',
             command=format_cli_command(python_exe, batch_script_path,
@@ -466,6 +479,7 @@ def build_cli_commands(
 
     commands: list[DiagnosticsCommand] = [
         *recovery_commands,
+        *_sync_quality_commands(python_exe, batch_script_path),
         *model_config_migration_commands(python_exe=python_exe, script_path=batch_script_path),
         *model_catalog_commands(python_exe=python_exe, script_path=batch_script_path),
         *_doctor_commands(python_exe, batch_script_path),
@@ -1594,7 +1608,7 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
         args = [name, *(['--latest'] if name == 'sync-status' else ([] if name == 'sync-start' else ['<RUN>']))]
         label_key = 'resume_frozen' if name == 'sync-resume' else name.removeprefix('sync-')
         commands.append((DURABLE_SYNC_COPY.get(label_key, name), args))
-    return _doctor_commands(python_exe, batch_script_path) + [
+    return _doctor_commands(python_exe, batch_script_path) + _sync_quality_commands(python_exe, batch_script_path) + [
             DiagnosticsCommand(label=label, command=format_cli_command(python_exe, batch_script_path, args))
             for label, args in commands] + model_catalog_commands(
                 python_exe=python_exe, script_path=batch_script_path,
@@ -1662,6 +1676,7 @@ def idle_diagnostics_context(
     elif engine == 'sugarcube':
         commands = sugarcube_cli_commands(python_exe, batch_script_path)
     else:
+        commands.extend(_sync_quality_commands(python_exe, batch_script_path))
         commands.extend(_isolated_project_run_commands(python_exe, batch_script_path))
         commands.extend(_queue_management_commands(python_exe, batch_script_path))
     return DiagnosticsContext(
