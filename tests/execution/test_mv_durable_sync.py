@@ -161,6 +161,33 @@ class MvDurableSyncTests(unittest.TestCase):
             with self.assertRaises(cli_contract.MachineContractError):
                 batch.apply_durable_sync_results(store)
 
+    def test_tampered_quality_findings_returns_stale_check_contract_error(self):
+        self.positions[0]['translation'] += '测试ABC'
+        store = self.checked()
+        self.quality_command(store, '--all')
+        report = store.run_dir / 'quality_findings.jsonl'
+        report.write_bytes(report.read_bytes() + b'\n')
+        parser = batch.build_arg_parser()
+        args = parser.parse_args([
+            'quality-ack', str(store.run_dir / 'check_manifest.json'), '--all', '--output', 'json',
+        ])
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+            code = batch.run_machine_command(parser, args)
+        self.assertNotEqual(code, 0)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload['error']['code'], 'STALE_CHECK')
+        self.assertEqual(payload['error']['suggested_action'], 'run_check_again')
+
+    def test_recheck_rewrites_corrupt_quality_ack_sidecar(self):
+        self.positions[0]['translation'] += '测试ABC'
+        store = self.checked()
+        receipt = store.run_dir / 'quality_acknowledgements.json'
+        receipt.write_text('{broken', encoding='utf-8')
+        batch.check_durable_sync_results(store)
+        repaired = json.loads(receipt.read_text(encoding='utf-8'))
+        self.assertEqual(repaired['run_id'], store.run_id)
+        self.assertEqual(repaired['warnings'], {})
+
     def test_original_fixture_through_production_plan_check_apply(self):
         self.assertEqual(runtime.BASE_DIR, str(self.target))
         self.assertEqual(runtime.TL_DIR, str(self.target))

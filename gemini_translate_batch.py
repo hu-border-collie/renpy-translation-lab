@@ -2504,7 +2504,14 @@ def load_manifest(target=None):
     manifest['_translation_plan_compatibility'] = (
         translation_plan_compatibility_diagnostic(manifest)
     )
-    return durable_quality_ack.restore(manifest, manifest_path)
+    try:
+        return durable_quality_ack.restore(manifest, manifest_path)
+    except durable_quality_ack.DurableQualityFindingsMismatchError as exc:
+        raise cli_contract.MachineContractError(
+            str(exc),
+            code_name='STALE_CHECK',
+            suggested_action='run_check_again',
+        ) from exc
 
 
 def manifest_mode(manifest):

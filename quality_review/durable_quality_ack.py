@@ -10,6 +10,10 @@ from quality_review import translation_quality as quality
 FILENAME = "quality_acknowledgements.json"
 
 
+class DurableQualityFindingsMismatchError(ValueError):
+    """Raised when Durable Sync quality findings no longer match the checked digest."""
+
+
 def _warning_digests(findings, ids):
     # A finding ID describes the location and evidence, not the entire translation.
     selected = set(ids) & quality.warning_finding_ids(findings)
@@ -60,14 +64,18 @@ def restore(manifest, manifest_path, *, rechecked_findings=None):
     receipt = path.with_name(FILENAME)
     if not receipt.is_file():
         return manifest
+    invalid_receipt = False
     try:
         data = json.loads(receipt.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
+        invalid_receipt = True
     saved = {}
     if (isinstance(data, dict) and data.get("run_id") == path.parent.name
             and isinstance(data.get("warnings"), dict)):
         saved = data["warnings"]
+    else:
+        invalid_receipt = True
     if rechecked_findings is None:
         summary = manifest.get("last_check_summary") or {}
         report = path.with_name("quality_findings.jsonl")
@@ -75,13 +83,15 @@ def restore(manifest, manifest_path, *, rechecked_findings=None):
             return manifest
         expected = summary.get("quality_findings_sha256")
         if expected and file_sha256(report) != expected:
-            raise ValueError("Durable Sync quality findings changed. Run check again.")
+            raise DurableQualityFindingsMismatchError(
+                "Durable Sync quality findings changed. Run check again."
+            )
         findings = quality.load_findings(report, strict=True)
     else:
         findings = rechecked_findings
     current = _warning_digests(findings, saved)
     ids = sorted(key for key, digest in current.items() if saved[key] == digest)
-    if rechecked_findings is not None and len(ids) != len(saved):
+    if rechecked_findings is not None and (len(ids) != len(saved) or invalid_receipt):
         save(path, findings, ids)
     gate = quality.summarize_quality_gate(findings, acknowledged_ids=ids)
     return quality.update_manifest_quality_gate(
