@@ -1,6 +1,6 @@
 # 架构概览
 
-本文描述当前 `main` 的维护者边界，按 2026-10-24 的 `main@b5a3f14` 核对。
+本文描述当前 `main` 的维护者边界，按 2026-12-30 的 `main@9559176` 核对。
 操作步骤见[文档地图](README.md)，函数与测试入口见[代码路径索引](code_paths.md)；
 历史设计及实施状态见[当前工作与技术合同](plans/README.md)。
 
@@ -72,7 +72,9 @@ PR #564 按职责组织 GUI；启动入口仍为 `python -m gui_qt`。
   全局 `translator_config.json` 保持只读，且隔离执行禁止写回命令。
 - `execution/queue_contracts.py`、`execution/queue_store.py`、`execution/queue_worker.py`（#718）
   提供 SQLite WAL 持久化队列、内核锁 + 租约双保险、独立后台 Worker、在途子进程恢复与共享 `QueueService`；
-  CLI 与未来 GUI 共用同一套状态机与禁写回约束。
+  CLI 与 GUI（`execution/queue_view_model.py`、项目列表多选入队与任务中心 #721/#722）及
+  `execution/queue_policy.py`（schema v2 `queue_cost_ledger` 四类费用账本、派发前预算门禁与未知结果确认）
+  共用同一套状态机与禁写回约束。
 - `execution/queue_prepare.py`（#719）统一队列 `prepare` 阶段与 `queue-prepare` 子命令：
   拒绝未知自定义/shell 命令、内置受信任 `.rpa` 解包、人工译文模板保护（`isolate`/`block`）、
   严格区分离线与可能计费步骤（`--local-only` 默认零模型/embedding 调用）、通过
@@ -104,6 +106,8 @@ Sync 与 Gemini Batch 消费相同计划合同，传输与调度生命周期分�
 - durable attempt 固定 `retry_attempts=1`、`allow_credential_rotation=False`；
   重试由外层执行器记录为新 attempt。新 run 冻结 executor policy，resume 使用已有 policy，
   非 durable 兼容路径保留自己的轮换边界。
+- `execution/sync_run_budget.py` 为 Ren'Py、MV、SugarCube、派生续译与后台队列提供统一的运行预算自动评估、历史延迟耗时估算与 `--allow-segmented-run` 预检保护。
+- `execution/sugarcube_sync.py` 承接 SugarCube 2.37.3 的请求规划、预算裁剪、耐久 Sync 冻结计划与离线/远端 Batch 接线（配合 `execution/sugarcube_batch_*.py` 与 `execution/sugarcube_product.py`）。
 
 操作与证据见[同步工作流](sync_workflow.md)及[Provider Smoke Matrix](provider_smoke_matrix.md)。
 
@@ -130,9 +134,15 @@ translation validation 和声明式 writeback plan。公共层复核材料 / 结
 耐久 Sync 继续由 ContextAssembler 裁剪并冻结检索；目标现译与 apply 不自动成为审阅批准。
 CLI、GUI、doctor 和 preflight 消费同一准备状态；StoryMemory / Project Analysis 注入未开放。
 字段角色与选择绑定同一 Adapter、审阅和任务身份。CLI、GUI 和 doctor
-复用同一合同，Batch / 外部工作包保持未支持，真实原生验收仍单列。产品操作见
-[MV 耐久 Sync](rpgmaker_mv_sync.md)，核心边界见
+复用同一合同：MV 现已支持耐久 Sync、Gemini 直连 Batch、重复点击事件复用（#715）、
+单次计划复用已校验 Source Index（#741）与章节/路线/说话者证据隔离（#742），外部工作包保持未支持；
+A4 三场景试点原生验收已通过（记录两项原版限制），完整章节与全游戏交付仍未验收。产品操作见
+[MV Batch / 耐久 Sync](rpgmaker_mv_sync.md)，核心边界见
 [Engine Adapter 手册](engine_adapter.md#rpgmaker-mv-a2)。
+
+Twine / SugarCube 2.37.3 单文件 HTML 由 `engine_adapters/sugarcube*.py` 提供离线候选、覆盖审计、
+请求分组、运行时 UI 汉化与声明式字节写回，配合耐久 Sync 与 Gemini Batch 输出独立译版 HTML；
+详见[Engine Adapter 手册](engine_adapter.md#sugarcube-离线核心)与[SugarCube 工作流](sync_workflow.md#sugarcube-单文件-html)。
 
 ## Settings 页面与保存所有权
 

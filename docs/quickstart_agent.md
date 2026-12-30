@@ -15,6 +15,17 @@ CLI 是自动化操作的事实来源。必要时可以使用 GUI 做可视验�
 有源配对的音效/符号空槽可用 `work-export --include-preserved` 导出，再显式提交译文或原文，
 经同一门禁写回。资产、标识符及仅标签/字段不会因此进入包。
 
+## 目录
+
+- [操作原则](#操作原则)
+- [机器可读输出](#机器可读输出)
+- [SugarCube 单文件 HTML](#sugarcube-单文件-html)
+- [1. 安装核心依赖](#1-安装核心依赖)
+- [RPG Maker MV](#rpg-maker-mv)
+- [2. 准备配置与项目（Ren'Py）](#2-准备配置与项目renpy)
+- [Ren'Py 单次隔离运行与显式目标（#717）](#renpy-单次隔离运行与显式目标717)
+- [Ren'Py 持久化后台队列（#718）](#renpy-持久化后台队列718)
+
 ## 操作原则
 
 Ren’Py 的 `bootstrap-rag --skip-prepare --output json --strict-exit-codes` 可离线重放匹配的已保存响应。若 `status=outcome_unknown`，确认可能重复计费后，把 `result.confirmation_token` 传给同一预建命令的 `--retry-unknown-rag`。若 `status=resume_required`，再执行普通预建命令继续剩余批次。详见[历史库预建](context_systems.md)。

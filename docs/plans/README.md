@@ -3,7 +3,7 @@
 这里只维护当前工作、仍有效的工程合同和复现工具。日常操作从[文档地图](../README.md)开始；
 已收口的实验、旧路线研究和历次盘点统一查[历史资料](../archive/README.md)。
 
-下列任务沿用 **2026-10-27，`main@30fe96d`** 的盘点。#581 的恢复范围按 `main@28904b0` 和本次变更重新核对。
+下列任务沿用 **2026-12-30，`main@9559176`** 核对基线（原开放跟踪盘点始于 2026-10-27，`main@30fe96d`；#581 与 #567 证据边界继续按各自分段记录解释）。
 合并工程、离线检查、语义审阅和原生游戏验收分别判断。
 
 ## 当前工作
@@ -84,9 +84,9 @@
 
 | 方案 | 状态与实施顺序 |
 | --- | --- |
-| [GUI 进度展示统一方案](gui-progress-unification.md) | P0（合同与共用渲染）、P1（翻译主流程）与 P2（批量远端等待、订正/终审、项目分析、SDK/项目扫描/字体/扩展/LiteLLM 安装等全部 7 处控件入口）均已实现。 |
-| [GUI Fluent Design 外观改造方案](gui-fluent-redesign.md) | P0（#608 清理硬编码色值）、P1（#610 Fluent 2 token 与标题栏）、P2（#614/#615/#619 NavigationView 侧栏导航与图标）、P3（#638 InfoBar、写回检查呈现、Toast flyout、WizardTimeline 与细进度条）与 P4（#639 `gui.accent`、#640 页面进入动效、Windows 11 可选 Mica 背景 `gui.backdrop`）已全部实现。 |
-| [Twine SugarCube 引擎适配方案](twine-sugarcube-adapter.md) | 2.37.3 支持离线适配、请求规划、耐久 Sync 和 Gemini Batch。逐位置确认的配置、覆盖审阅和撤销行为见 [Wiki 标签确认](../sync_workflow.md#逐位置确认-wiki-标签)。 |
+| [Twine SugarCube 引擎适配方案](twine-sugarcube-adapter.md) | 2.37.3 离线适配、请求规划、耐久 Sync、Gemini Batch、离线术语/宏设定/定点订正、内置运行时 UI 汉化与 codex 候选导出已交付；逐位置配置、覆盖审阅和撤销行为见 [Wiki 标签确认](../sync_workflow.md#逐位置确认-wiki-标签)。浏览器实玩验收继续按方案跟踪。 |
+
+已全部实现并归档的设计方案：[GUI 进度展示统一方案](../archive/gui-progress-unification.md) · [GUI Fluent Design 外观改造方案](../archive/gui-fluent-redesign.md)。
 
 ## 已重评的旧建议
 

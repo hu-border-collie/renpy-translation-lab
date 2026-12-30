@@ -44,6 +44,8 @@
 | 文稿 | 保留用途 |
 | --- | --- |
 | [GUI 信息架构重组](gui_ia_redesign.md) | #157 的设计与交付过程 |
+| [GUI Fluent Design 外观改造方案](gui-fluent-redesign.md) | #606 P0–P4 及后续 Fluent 2 外观改造设计与实施边界；现行界面见[GUI 工作台](../gui_workbench.md) |
+| [GUI 进度展示统一方案](gui-progress-unification.md) | P0–P2 全部 7 处进度控件统一展示合同与验收矩阵；现行入口见[GUI 工作台](../gui_workbench.md) |
 | [翻译全生命周期审计](translation_workflow_audit.md) | 流水线与门禁的旧代码快照 |
 | [Design QA](design-qa.md) | 2026-07 的视觉与自动化验收 |
 | [文译参考与 Batch 路线](wenyi_reference_and_batch_roadmap.md) | PA、终审、用量账本等早期设计取舍 |
