@@ -1,5 +1,7 @@
 # GUI Fluent Design 外观改造方案
 
+> 归档于 2026-12-30：P0–P4 及后续 Fluent 2 批次已实现并合入主干；保留原设计与基线记录。现行操作见[GUI 工作台](../gui_workbench.md)，当前工作见[计划索引](../plans/README.md)。
+
 状态：**P0（#608）、P1（#610）、P2（#614/#615/#619）、P3（#638）与 P4（P4a 跟随系统强调色 #639、P4b 页面进入动效 #640、P4c Windows 11 Mica 背景）已全部实现**。日期：2026-11-26（2026-12-03 P4c 更新）。
 盘点基线：`d7727a9` → `main@526fbaf`（PySide6 6.11.1；[样式模板](../../gui_qt/resources/app_template.qss)约 1600 行，[主题 token](../../gui_qt/appearance/theme_tokens.py)每套约 170 个）。
 现行操作仍以 [GUI 工作台](../gui_workbench.md)为准；本方案只约定外观改造的范围、顺序和合同。
@@ -243,4 +245,4 @@ git diff --check
 - [GUI 工作台](../gui_workbench.md)和 [GUI 快速开始](../quickstart_gui.md)：已更新导航用语并补充 Fluent 2 界面截图（[docs/images/gui/](../images/gui/workbench_light.png)）；
 - 新图标集的 LICENSE：[Fluent UI Icons LICENSE](../../gui_qt/resources/icons/fluent/LICENSE)；
 - QSS 文件头注释：已标记为 Fluent 2 Token 模板；
-- 各阶段状态和[当前工作索引](README.md)已随 P0–P4 合并同步更新。
+- 各阶段状态和[当前工作索引](../plans/README.md)已随 P0–P4 合并同步更新。

@@ -8,11 +8,17 @@
 
 ### 新增
 
+- **Twine / SugarCube 2.37.3 引擎支持**（#613/#616/#618/#620/#621/#642/#644/#646/#650/#652/#654/#656/#660/#662/#664/#666/#673/#674/#675/#704）：新增资源内嵌单文件 HTML 的离线适配与声明式字节写回、默认文件顺序与可选场景分组请求规划、耐久 Sync 与 Gemini Batch 分包及缺口补译、整轮预算与并发上限、术语表与宏设定预算注入及离线预筛草拟（`sugarcube-keywords` / `sugarcube-macro-draft`）、逐位置 Wiki 标签确认、已入库译文离线查询与定点订正（`sugarcube-query` / `sugarcube-revise`）、导出时内置运行时 UI 汉化、跨段落相似与源对比诊断以及结构化 codex 术语候选导出；见 [SugarCube 工作流](docs/sync_workflow.md#sugarcube-单文件-html)。
+- **RPG Maker MV 里程碑 A 扩展与三场景原生验收**（#576/#579/#582/#713/#714/#715/#741/#742）：新增 Gemini 直连 Batch 路线与统一快速开始、MV 自动识别与准备引导、同步关键词与原文索引/已审阅历史库预处理、A4 三场景试点原生验收（记录两项原版限制，完整章节与全游戏仍未验收；见[原生验收报告](docs/plans/issue-567-a4-native-acceptance-2026-12-20.md)）、重复点击事件复用（#715）、单次 Sync 计划复用已校验 Source Index 与分阶段准备耗时报告（#741），以及区分本地上下文与检索证据、标注章节/路线/说话者并隔离菜单噪声（#742）；见 [MV 工作流](docs/rpgmaker_mv_sync.md)。
+- **Ren'Py 单次隔离运行与持久化后台队列**（#717–#722, #727–#734）：新增 `project-run-config` 显式目标与全局配置隔离、SQLite WAL 持久化队列与独立后台 Worker（`queue-*`）、隔离预处理与人工译文模板保护（`isolate` / `block`）、串行 Durable Sync 断点续跑与强绑定显式 `run_id` 的批量检查、GUI 项目列表多选入队与「任务中心」（`Ctrl+Shift+Q`）、schema v2 `queue_cost_ledger` 四类费用账本、逐请求预算门禁与未知结果显式确认（全程禁止写回）；见 [CLI 队列说明](docs/quickstart_agent.md#renpy-持久化后台队列718)。
+- **同步任务中断恢复**（#581，PR #598–#605/#609/#611/#612/#617/#622–#624/#631/#703）：耐久 `sync-start` 冻结计划与查询检查点、Ren'Py/MV 显式 RAG 与 Source Index 预建校验前回执与确认重试、耐久写回后历史库恢复，以及同步关键词、订正、终审、项目分析与修补检查点与未知结果显式确认；见 [#581 恢复验收](docs/plans/README.md#581-同步任务恢复验收)。
+- **直连 OpenAI-compatible 同步增强、有限并发与统一运行预算保护**（#663/#726/#735/#736/#737/#745/#750）：直连 adapter 支持 SSE 流式传输与 HTTP 断开分类；支持同步模型 `reasoning_effort` 配置与原生 DeepSeek 等级校验；关键词提取核对原文证据并防止文件路径误作术语原词；为单次关键词提取和 MV 耐久翻译提供可恢复有限并发（`--max-in-flight`）；统一 Ren'Py/MV/SugarCube 与后台队列的大规模运行预算自动评估与 `--allow-segmented-run` 预检保护；术语匹配支持大小写感知。
+- **GUI Fluent 2 外观与进度展示统一**（#589/#606/#608/#610/#614/#615/#619/#626/#630/#635/#638/#639/#640/#647/#689/#692/#705–#712）：采用 Fluent 2 token 与原生标题栏跟随、可折叠 NavigationView 侧栏与 Fluent UI 图标、InfoBar/Toast flyout/WizardTimeline、系统强调色（`gui.accent`）、页面过渡动效、Windows 11 可选 Mica 背景（`gui.backdrop`）、WinUI 3 设置卡片/ToggleSwitch/BreadcrumbBar 与键盘无障碍改进；全部 7 处进度控件入口统一为 `UnifiedProgressSnapshot` 与共用渲染；新增 GUI 内置模型配置迁移以及按当前引擎组织/过滤项目、上下文与高级设置。
 - MV Adapter 0.3 新增默认关闭的系统术语／地图显示名支持：通过 `rpgmaker_mv.display_fields` 在 CLI 与 GUI 显式启用，复用耐久 Sync、精确位置范围及安全写回，保护编号参数的原拼写与数量。字段选择和角色绑定材料／检查身份，旧 MV 审阅和计划需重新生成；见[字段配置与范围](docs/rpgmaker_mv_sync.md#系统术语与地图显示名显式启用)。
 - MV 耐久 Sync 新增可选的精确 occurrence 范围文件，可将地图内小样本绑定到原始文件／字串摘要；CLI 与 GUI 共用，仍审计完整材料并拒绝范围文件漂移，见[MV 配置](docs/rpgmaker_mv_sync.md#精确位置范围可选)。
 - 新增 #570 的 RPG Maker MV 叙事 Adapter 共享核心：显式 core / 插件摘要窗口、独立源 / 目标、物理 occurrence 与独立 coverage，保护消息续行、控制码及 102 / 402 关联，并通过公共 schema 2 输出计划。原创离线材料验证字节保护、漂移拒绝及既有事务恢复，见[核心边界](docs/engine_adapter.md#rpgmaker-mv-a2)。
 - MV Adapter 0.2 兼容 core 对越界整数取消索引的 -2 解释，并明确保护反斜杠加 ASCII 空格；保留原参数和控制 token，其他未知语法及结构阻断继续拒绝。旧 MV 范围审阅与计划需按新 Adapter 重新生成。
-- #572 接通限定 MV 叙事范围的耐久 Sync、CLI / GUI、引擎与源目标配置、独立覆盖审阅、doctor 和双快照安全写回。新增 `coverage-status --export-dir` 与 GUI 覆盖材料导出；材料／配置漂移拒绝派发和写回。Batch / 外部工作包等入口仍不支持 MV，真实 101 + 7 试点及原生验收仍待完成，见 [MV 操作手册](docs/rpgmaker_mv_sync.md)。
+- #572 接通限定 MV 叙事范围的耐久 Sync、CLI / GUI、引擎与源目标配置、独立覆盖审阅、doctor 和双快照安全写回。新增 `coverage-status --export-dir` 与 GUI 覆盖材料导出；材料／配置漂移拒绝派发和写回。后续 `[Unreleased]` 改动已补齐 MV Gemini 直连 Batch 与 A4 三场景试点原生验收，外部工作包与完整章节／全游戏交付仍未支持或未验收，见 [MV 操作手册](docs/rpgmaker_mv_sync.md)。
 - 新增源 JSON 字符串节点写回的 schema 2 核心合同：分开绑定冻结原文和当前目标副本，支持类型化数组路径，只替换选中的字符串 token，并保留未选字节；Sync 计划 reader 支持对应持久化格式，schema 1 输出保持兼容。原创对白 / 选项 / 402 夹具覆盖漂移拒绝、原子回滚与恢复；本阶段未新增 RPG Maker Adapter 或 CLI / GUI 游戏入口，见[核心合同](docs/engine_adapter.md#source-json-writeback-p1)。
 - #508 新增 [外部初译工作包（实验 CLI）](docs/external_translation_work.md)：宿主提供译文，工具导出材料、接收部分成果与订正，记录冲突和剩余项，并复用现有 check、预览及事务写回。无需项目模型调用，GUI 提供诊断命令参考；已用原创 fixture 验证串行与独立子代理成果，真实章节质量对照仍待授权样本和预算。
 - #431 S1 新增直连 `openai_compatible` Sync 生成 adapter：通过标准库 HTTP 直接调用 Chat Completions，无需安装或导入 LiteLLM；Provider 连接支持 `base_url` / `models_url` / `credential_ref`（none / env / keyring）与非敏感 `extra_headers`，ModelProfile 支持白名单生成参数与 `capability_overrides.structured_output.mode`（`strict_json_schema` / `json_object` / `prompt_only_json`）。GUI「模型与 Provider」页新增 adapter、供应商预设、额外请求头与结构化输出模式；能力探测与连接测试复用同一 `build_sync_backend` 入口。S1 不删除 LiteLLM、不改默认值，final_review 仍限 `gemini_batch`（S3 已解绑）。
@@ -50,6 +56,8 @@
 
 ### 修复
 
+- 依赖与安全更新（#592/#668/#724）：抬升 `pyasn1>=0.6.5`、`filelock>=4.3.0` 并升级 `litellm==1.101.3`，同步重生成全部哈希锁。
+- GUI 启动性能、设置写盘策略与主窗口重构修复（#578/#580/#583/#584/#586/#587/#588/#593/#594/#596）：doctor 统一经 `CliRunner` 执行、Batch 续跑与写回改为结果驱动、设置默认值写盘策略与运行时对齐并收口用户文案至 `user_copy.py`，拆分 `MainWindow` 任务控制器与显式 `TaskState`。
 - 可选 LiteLLM 依赖增加 `filelock>=4.2.1` 安全下限，并重新生成全部哈希锁，修复 SQLite / Windows soft-lock 公告导致的依赖审计失败；未新增审计豁免。
 - Ren'Py 带 `with` 等 say 附加 clause 的行与生成 TL source marker 正确配对（`# m "…" with vpunch` / `nointeract` / `id confirm` 的从句不再进入原文），task 视图、identity 视图与 revision corpus 对同一 span 的覆盖一致，不再产生空 `unit_id`；无可识别 marker 的既有目标语言行使用稳定 locator 回退身份并在 evidence 标注 `identity_source=locator_fallback`。若项目快照仍收到空 `unit_id`（例如手写 occurrence），`build_project_snapshot` fail closed 并返回稳定 `ADAPTER_UNIT_ID_MISSING` 与文件 / 行 locator，CLI 机器 envelope 可直接解析（#518）。
 - 外部初译工作包在绑定预览缺失或损坏时仍可查询状态；源快照未变且无写回证据时可重新检查，已开始写回时保留恢复绑定。参考文件、输出目录和候选版本字段的输入错误返回稳定诊断，不再泄漏异常或误记为持久竞争冲突；已写回包提示使用订正语料。

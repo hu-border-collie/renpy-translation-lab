@@ -341,6 +341,8 @@ python gemini_translate_batch.py apply <RUN_OR_PARENT>
 
 如果进程中断且运行仍可恢复，使用 `sync-resume <RUN>`。次数或时限耗尽后，通过 `sync-status <RUN>` 确认运行已结束，调整预算，再用 `sync-derive <RUN>` 派生。保持源 HTML、覆盖审阅范围、请求分组和模型配置一致。相同冻结请求内经复核的已接受译文会复用，模型只接收剩余目标。最终对收齐全量结果的派生运行执行 `check`、审阅绑定预览、再 `apply`。单条结构失败也可使用这一流程补译。 [适配方案](plans/twine-sugarcube-adapter.md)
 
+## 旧版兼容入口（gemini_translate.py）
+
 ### 1. 生成预览
 
 > 迁移期说明：新 GUI 任务与需要恢复/取消/机器输出的场景应使用上面的耐久入口
