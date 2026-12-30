@@ -486,6 +486,8 @@ class SyncRunService:
                         'WHERE item_results.run_id = ? AND requests.root_request_id = ?',
                         (source.run_id, source_root_id),
                     ).fetchall()
+                    from execution.sync_derive_reuse import verify_winner_translation_payload
+
                     reusable = {}
                     for winner in winners:
                         item_id = str(winner['item_id'])
@@ -494,21 +496,17 @@ class SyncRunService:
                         if allowed_item_ids is not None and item_id not in allowed_item_ids:
                             continue
                         attempt_id = winner['winner_attempt_id']
+                        attempt_status = None
                         if attempt_id:
                             attempt = conn.execute(
                                 'SELECT status FROM attempts WHERE attempt_id = ?',
                                 (attempt_id,),
                             ).fetchone()
-                            if attempt is None or str(attempt['status']) != contracts.AttemptStatus.SUCCEEDED.value:
-                                continue
-                        elif not winner['reused_from_run_id']:
-                            continue
-                        try:
-                            translation = json.loads(winner['translation_payload_json'])
-                        except (TypeError, ValueError, json.JSONDecodeError):
-                            continue
-                        recorded_digest = str(winner['translation_digest'] or '')
-                        if recorded_digest and sha256_hex(canonical_json(translation)) != recorded_digest:
+                            attempt_status = str(attempt['status']) if attempt is not None else None
+                        valid, translation, recorded_digest, _invalid_reason = (
+                            verify_winner_translation_payload(winner, attempt_status=attempt_status)
+                        )
+                        if not valid:
                             continue
                         if not self.reuse_validator(item_id, translation):
                             continue

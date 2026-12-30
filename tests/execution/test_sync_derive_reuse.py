@@ -948,6 +948,101 @@ class SyncDeriveReuseTests(unittest.TestCase):
                 sdr.load_verified_derive_source(store0)
             self.assertEqual(bad_req.exception.code, ErrorCode.SYNC_RUN_STORAGE_ERROR)
 
+    def test_empty_translation_digest_tampered_payload_refused_in_preview_and_derive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _write_renpy_two_files(root)
+            _seed_stores(root)
+            prof = _make_profile('p0', model='demo-a', reasoning_effort='low')
+            run_root = root / 'logs' / 'sync_runs'
+
+            b0 = _ScriptedBackend(
+                lambda req, _: ProviderOutcome(accepted_items={
+                    i: {'translation': '你好 {name}' if len(req['expected_ids']) == 1 else '译文'}
+                    for i in req['expected_ids']
+                })
+            )
+            run0, _ = self._run_initial_renpy(root, prof, b0)
+            run0_id = run0['run_id']
+            store0 = SyncRunStore(run_root, run0_id)
+
+            # Mutate the accepted placeholder-preserving translation and clear translation_digest.
+            items = store0.list_item_results()
+            tampered_item_id = next(
+                row['item_id']
+                for row in items
+                if json.loads(row['translation_payload_json']) == '你好 {name}'
+            )
+            with contextlib.closing(sqlite3.connect(store0.db_path)) as conn:
+                conn.execute(
+                    'UPDATE item_results SET translation_payload_json = ?, translation_digest = ? '
+                    'WHERE run_id = ? AND item_id = ?',
+                    (json.dumps('修改译文 {name}', ensure_ascii=False), '', run0_id, tampered_item_id),
+                )
+                conn.commit()
+
+            # Preview marks the empty-digest tampered row as corrupted and requiring re-translation.
+            preview_plan = self._preview_renpy(root, run0_id, prof)
+            self.assertEqual(preview_plan.summary_dict()['reusable_translation_items'], 2)
+            self.assertEqual(preview_plan.summary_dict()['retranslate_items'], 1)
+            self.assertEqual(
+                preview_plan.reason_counts_dict()['translation'].get('translation_payload_corrupted'),
+                1,
+            )
+            decision_a = next(d for d in preview_plan.chunk_decisions if d.file_rel_path == 'script_a.rpy')
+            self.assertEqual(decision_a.item_reasons.get(tampered_item_id), 'translation_payload_corrupted')
+
+            # Actual derive with reuse_plan refuses to inherit the tampered row and dispatches only it.
+            b1 = _ScriptedBackend(
+                lambda req, _: ProviderOutcome(accepted_items={i: {'translation': '重新翻译 {name}'} for i in req['expected_ids']})
+            )
+            run1, e1 = self._derive_renpy(root, run0_id, prof, b1)
+            self.assertEqual(e1, 0)
+            self.assertEqual(run1['run_status'], 'completed')
+            dispatched1 = [i for req in b1.calls for i in req['expected_ids']]
+            self.assertEqual(dispatched1, [tampered_item_id])
+            store1 = SyncRunStore(run_root, run1['run_id'])
+            rows1 = {row['item_id']: row for row in store1.list_item_results()}
+            self.assertEqual(json.loads(rows1[tampered_item_id]['translation_payload_json']), '重新翻译 {name}')
+            self.assertTrue(rows1[tampered_item_id]['winner_attempt_id'])
+            self.assertFalse(rows1[tampered_item_id]['reused_from_run_id'])
+            for item_id, row in rows1.items():
+                if item_id != tampered_item_id:
+                    self.assertEqual(row['reused_from_run_id'], run0_id)
+
+            # Direct SyncRunService.derive(..., reuse_plan=None) and summarize_derive_reuse also fail closed.
+            from execution import sync_run_budget as srb
+
+            p_rt, p_bind, p_attach = _renpy_runtime_patches(root, prof)
+            with (
+                p_rt,
+                p_bind,
+                p_attach,
+                mock.patch.object(runtime, 'embed_sync_query_text', return_value=[1.0, 0.0, 0.0]),
+                mock.patch.object(runtime.embedding_runtime, 'store_compatibility_report', side_effect=_fake_compat_report),
+            ):
+                ctx_direct = runtime.prepare_sync_translation_execution_context(require_provider=False)
+                budget_summary = srb.summarize_derive_reuse(
+                    store0,
+                    ctx_direct.plan_build.requests,
+                    reuse_validator=ctx_direct.validate_reused_translation,
+                    match_by_id_only=True,
+                )
+                self.assertEqual(budget_summary.reused_items, 2)
+                self.assertEqual(budget_summary.pending_dispatch_items, 1)
+                b2 = _ScriptedBackend(
+                    lambda req, _: ProviderOutcome(accepted_items={i: {'translation': '直派译文 {name}'} for i in req['expected_ids']})
+                )
+                service2 = _build_service_for_context(run_root, ctx_direct, b2)
+                run2 = service2.derive(run0_id, ctx_direct.plan_build, reuse_plan=None)
+            self.assertEqual(run2['run_status'], 'completed')
+            dispatched2 = [i for req in b2.calls for i in req['expected_ids']]
+            self.assertEqual(dispatched2, [tampered_item_id])
+            rows2 = {row['item_id']: row for row in SyncRunStore(run_root, run2['run_id']).list_item_results()}
+            self.assertEqual(json.loads(rows2[tampered_item_id]['translation_payload_json']), '直派译文 {name}')
+            self.assertTrue(rows2[tampered_item_id]['winner_attempt_id'])
+            self.assertFalse(rows2[tampered_item_id]['reused_from_run_id'])
+
     def test_glossary_scope_protection_revalidation_and_unusable_retrieval(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

@@ -26617,6 +26617,8 @@ def run_durable_sync_command(args):
                         allow_segmented_run=allow_segmented,
                         derive_from_run_id=source_run_id,
                         retry_unknown=retry_unknown,
+                        exclude_unknown=exclude_unknown,
+                        reuse_accepted_on_model_change=reuse_on_model_change,
                     )
                     scoped = context.adapter_snapshot.sync
 
@@ -27463,6 +27465,9 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
                        max_in_flight_override=int(getattr(args, 'max_in_flight', 0) or 0),
                        allow_segmented_run=bool(getattr(args, 'allow_segmented_run', False)),
                        derive_from_run_id=derive_from_run_id,
+                       reuse_accepted_on_model_change=bool(
+                           getattr(args, 'reuse_accepted_on_model_change', False)
+                       ),
                        queue_run=bool(getattr(args, 'queue_run', False)),
                    )[1])
     else:

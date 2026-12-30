@@ -1278,6 +1278,106 @@ class SugarCubeProductTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), preview.read_bytes())
         self.assertEqual(self.source.read_bytes(), self.original)
 
+    def test_sugarcube_preflight_and_derive_match_on_model_change_reuse(self):
+        self.approve()
+        self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=3)
+        self.config['model_routing'] = {
+            'schema_version': 1,
+            'providers': {'gemini': {
+                'label': 'Gemini', 'adapter': 'gemini', 'provider': 'gemini',
+                'credential_ref': {'kind': 'api_keys_json', 'name': 'api_keys'},
+            }},
+            'profiles': {'same': {'label': 'Gemini', 'provider_id': 'gemini', 'model': 'gemini-3.1-flash-lite'}},
+            'defaults': {'primary_profile_id': 'same', 'execution_strategy': 'sync'},
+            'legacy_entrypoints': {'sync_profile_id': 'same', 'batch_profile_id': 'same'},
+            'routes': {},
+        }
+        self.save_config()
+
+        def fail_second_request(payload, *_args, **_kwargs):
+            if self.model.call_count > 1:
+                raise ProviderFailure(ErrorCategory.CONTENT_POLICY, 'blocked')
+            return self.respond(payload)
+
+        self.model.side_effect = fail_second_request
+        _, started = self.cli('sync-start')
+        self.assertEqual(started['status'], 'completed_with_errors', started)
+        run_id = started['result']['run_id']
+        store = SyncRunStore(self.root / 'logs/sync_runs', run_id)
+        accepted = {row['item_id'] for row in store.list_item_results()}
+        self.assertTrue(accepted)
+        total_items = int(started['result']['progress']['items']['expected'])
+        remaining = total_items - len(accepted)
+        self.assertGreater(remaining, 0)
+
+        # Switch model and tighten budget so only 1 remaining scene request fits.
+        self.config['model_routing']['profiles']['same']['model'] = 'gemini-3.5-pro'
+        self.config['sugarcube']['max_total_attempts_per_run'] = 1
+        self.save_config()
+        self.model.reset_mock()
+        self.model.side_effect = self.respond
+
+        # Without opt-in: preflight, preview, and derive all report 0 reused and block.
+        _, pre_no_opt = self.cli('translate-preflight', '--strategy', 'sync', '--derive-from', run_id)
+        self.assertEqual(pre_no_opt['status'], 'blocked', pre_no_opt)
+        budget_no_opt = pre_no_opt['result']['run_budget']
+        self.assertTrue(budget_no_opt['blocked'])
+        self.assertEqual(budget_no_opt['reused_items'], 0)
+        self.assertEqual(budget_no_opt['pending_dispatch_items'], total_items)
+        self.assertEqual(budget_no_opt['initial_requests'], 2)
+
+        _, prev_no_opt = self.cli('sync-derive', run_id, '--preview')
+        self.assertEqual(prev_no_opt['result']['summary']['reusable_translation_items'], 0)
+        self.assertEqual(prev_no_opt['result']['summary']['retranslate_items'], total_items)
+        self.assertEqual(prev_no_opt['result']['run_budget']['blocked'], True)
+        self.assertEqual(prev_no_opt['result']['run_budget']['initial_requests'], 2)
+
+        _, blocked_derive = self.cli('sync-derive', run_id)
+        self.assertEqual(blocked_derive['error']['code'], 'SYNC_RUN_BUDGET_EXHAUSTED', blocked_derive)
+        self.assertEqual(
+            {k: blocked_derive['error']['details'][k] for k in budget_no_opt},
+            budget_no_opt,
+        )
+        self.model.assert_not_called()
+
+        # With opt-in: preflight, preview, and derive agree on reuse counts and allow the 1-request run.
+        _, pre_opt = self.cli(
+            'translate-preflight', '--strategy', 'sync', '--derive-from', run_id,
+            '--reuse-accepted-on-model-change',
+        )
+        self.assertNotEqual(pre_opt['status'], 'blocked', pre_opt)
+        budget_opt = pre_opt['result']['run_budget']
+        self.assertFalse(budget_opt['blocked'])
+        self.assertEqual(budget_opt['reused_items'], len(accepted))
+        self.assertEqual(budget_opt['pending_dispatch_items'], remaining)
+        self.assertEqual(budget_opt['initial_requests'], 1)
+
+        _, prev_opt = self.cli(
+            'sync-derive', run_id, '--preview', '--reuse-accepted-on-model-change',
+        )
+        self.assertEqual(prev_opt['result']['summary']['reusable_translation_items'], len(accepted))
+        self.assertEqual(prev_opt['result']['summary']['retranslate_items'], remaining)
+        self.assertEqual(prev_opt['result']['run_budget']['blocked'], False)
+        self.assertEqual(prev_opt['result']['run_budget']['initial_requests'], 1)
+
+        _, derived = self.cli('sync-derive', run_id, '--reuse-accepted-on-model-change')
+        self.assertEqual(derived['status'], 'completed', derived)
+        self.model.assert_called_once()
+        prompt = json.loads(self.model.call_args.args[0]['contents'])
+        self.assertEqual(len(prompt['expected_ids']), remaining)
+        self.assertTrue(accepted.isdisjoint(prompt['expected_ids']))
+        derive_summary = derived['result']['derive_reuse']['summary']
+        self.assertEqual(derive_summary['reusable_translation_items'], len(accepted))
+        self.assertEqual(derive_summary['retranslate_items'], remaining)
+        new_store = SyncRunStore(self.root / 'logs/sync_runs', derived['result']['run_id'])
+        new_items = new_store.list_item_results()
+        reused_ids = {r['item_id'] for r in new_items if r['reused_from_run_id'] == run_id}
+        fresh_ids = {r['item_id'] for r in new_items if r['winner_attempt_id']}
+        self.assertEqual(reused_ids, accepted)
+        self.assertEqual(fresh_ids, set(prompt['expected_ids']))
+        self.assertEqual(reused_ids & fresh_ids, set())
+        self.assertEqual(len(reused_ids | fresh_ids), total_items)
+
     def test_project_time_budget_stops_dispatch_and_can_be_raised_for_derive(self):
         self.approve()
         self.config['sugarcube'].update(request_grouping='scene', max_elapsed_seconds=1)

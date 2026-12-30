@@ -759,6 +759,37 @@ def format_derive_preview_lines(payload: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def verify_winner_translation_payload(
+    row: Mapping[str, Any],
+    *,
+    attempt_status: str | None = None,
+) -> tuple[bool, Any, str, str]:
+    """Validate one durable ``item_results`` row for reuse across preview, derive, and budget.
+
+    Missing or empty ``translation_digest`` values fail closed as
+    ``translation_payload_corrupted`` so tampered payloads cannot be re-signed
+    into a derived run.
+    """
+    winner_attempt_id = str(row['winner_attempt_id'] or '')
+    reused_from_run_id = str(row['reused_from_run_id'] or '')
+    if winner_attempt_id:
+        if attempt_status != AttemptStatus.SUCCEEDED.value:
+            return False, None, '', 'winner_attempt_not_succeeded'
+    elif not reused_from_run_id:
+        return False, None, '', 'winner_attempt_not_succeeded'
+
+    recorded_digest = str(row['translation_digest'] or '').strip()
+    if not recorded_digest:
+        return False, None, '', 'translation_payload_corrupted'
+    try:
+        translation = json.loads(row['translation_payload_json'])
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False, None, recorded_digest, 'translation_payload_corrupted'
+    if sha256_hex(canonical_json(translation)) != recorded_digest:
+        return False, None, recorded_digest, 'translation_payload_corrupted'
+    return True, translation, recorded_digest, ''
+
+
 def load_verified_derive_source(source_store) -> VerifiedDeriveSource:
     """Validate and load a source durable run without modifying it."""
     from execution.sync_run_service import validate_derive_source
@@ -876,7 +907,6 @@ def load_verified_derive_source(source_store) -> VerifiedDeriveSource:
                 winner_attempt_id = str(row['winner_attempt_id'] or '')
                 reused_from_run_id = str(row['reused_from_run_id'] or '')
                 reused_from_attempt_id = str(row['reused_from_attempt_id'] or '')
-                recorded_digest = str(row['translation_digest'] or '')
                 raw_diag = row['validation_diagnostics_json'] or '{}'
                 try:
                     diagnostics = json.loads(raw_diag)
@@ -885,29 +915,14 @@ def load_verified_derive_source(source_store) -> VerifiedDeriveSource:
                 except (TypeError, ValueError, json.JSONDecodeError):
                     diagnostics = {}
 
-                valid = True
-                invalid_reason = ''
-                translation: Any = None
-
-                if winner_attempt_id:
-                    status = attempt_status_by_id.get(winner_attempt_id)
-                    if status != AttemptStatus.SUCCEEDED.value:
-                        valid = False
-                        invalid_reason = 'winner_attempt_not_succeeded'
-                elif not reused_from_run_id:
-                    valid = False
-                    invalid_reason = 'winner_attempt_not_succeeded'
-
-                if valid:
-                    try:
-                        translation = json.loads(row['translation_payload_json'])
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        valid = False
-                        invalid_reason = 'translation_payload_corrupted'
-                    else:
-                        if recorded_digest and sha256_hex(canonical_json(translation)) != recorded_digest:
-                            valid = False
-                            invalid_reason = 'translation_payload_corrupted'
+                valid, translation, recorded_digest, invalid_reason = verify_winner_translation_payload(
+                    row,
+                    attempt_status=(
+                        attempt_status_by_id.get(winner_attempt_id)
+                        if winner_attempt_id
+                        else None
+                    ),
+                )
 
                 prev_prov = diagnostics.get('reuse_provenance')
                 if isinstance(prev_prov, Mapping) and prev_prov.get('origin_run_id'):
