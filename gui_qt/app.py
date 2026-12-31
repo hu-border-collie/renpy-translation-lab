@@ -14979,14 +14979,20 @@ class MainWindow(QMainWindow):
             return
 
         profile_id = self._selected_translation_profile_id()
-        args = ["sync-derive", run_id, "--preview"]
+        self._start_derive_preview(run_id, profile_id)
+
+    def _start_derive_preview(
+        self, run_id: str, profile_id: str, *, selected: dict[str, Any] | None = None,
+    ) -> None:
+        options = dict(selected or {})
         if profile_id:
-            args.extend(["--profile", profile_id])
-        args.extend(["--output", "json", "--non-interactive"])
+            options.setdefault("profile_id", profile_id)
+        args = SyncTranslationWorkflow.derive_run(run_id, **options).derive_preview_args()
         self._pending_sync_derive = {
             "run_id": run_id,
             "profile_id": profile_id,
             "readiness_identity": self._readiness_task_identity(),
+            "selected": options if selected is not None else None,
         }
         self._clear_log_view()
         self._show_workbench_log_drawer()
@@ -15034,11 +15040,20 @@ class MainWindow(QMainWindow):
             return
         raw_result = envelope.get("result")
         payload = dict(raw_result) if isinstance(raw_result, Mapping) else {}
-        options = self._prompt_derive_options_from_preview(run_id, payload)
-        if options is None:
-            return
-        if profile_id:
-            options.setdefault("profile_id", profile_id)
+        selected = pending.get("selected")
+        if selected is None:
+            options = self._prompt_derive_options_from_preview(run_id, payload)
+            if options is None:
+                return
+            if options.get("reuse_accepted_on_model_change") or not options.get("reuse_frozen_context", True):
+                self._start_derive_preview(run_id, profile_id, selected=options)
+                return
+            if profile_id:
+                options.setdefault("profile_id", profile_id)
+        else:
+            options = selected
+            if not self._confirm_updated_derive_preview(run_id, payload, options):
+                return
         self._clear_log_view()
         self._show_workbench_log_drawer()
         workflow = SyncTranslationWorkflow.derive_run(run_id, **options)
@@ -15047,6 +15062,34 @@ class MainWindow(QMainWindow):
             log_heading=SYNC_ACTION_DIALOG_COPY["derive_log_heading"].format(run_id=run_id),
             status_tab=_BATCH_STAGE_EXECUTE,
         )
+
+    def _confirm_updated_derive_preview(
+        self, run_id: str, payload: Mapping[str, Any], options: Mapping[str, Any],
+    ) -> bool:
+        """Require a fresh, read-only estimate before dispatching changed reuse options."""
+        from execution.sync_derive_reuse import format_derive_preview_lines
+        from execution.sync_run_budget import format_run_budget_detail_lines
+
+        copy = DURABLE_SYNC_RUN_COPY
+        budget = payload.get("run_budget")
+        summary = payload.get("summary")
+        policy = payload.get("reuse_policy")
+        if (
+            not isinstance(policy, Mapping)
+            or policy.get("reuse_accepted_on_model_change") != options.get("reuse_accepted_on_model_change", False)
+            or ("reuse_frozen_context" in options and policy.get("reuse_frozen_context") != options["reuse_frozen_context"])
+            or payload.get("preview_only") is not True or payload.get("source_run_id") != run_id
+            or not isinstance(summary, Mapping)
+            or not {"reusable_translation_items", "retranslate_items"} <= summary.keys()
+            or not isinstance(budget, Mapping) or not budget
+        ):
+            message_box_information(self, copy["derive_preview_failed_title"], copy["derive_preview_failed_message"])
+            return False
+        lines = format_derive_preview_lines(payload) + format_run_budget_detail_lines(budget)
+        return message_box_question(
+            self, copy["derive_updated_title"], "\n".join(lines),
+            yes_text=copy["derive_button"], default="no",
+        ) == "yes"
 
     def _prompt_derive_options_from_preview(
         self,
@@ -15094,11 +15137,6 @@ class MainWindow(QMainWindow):
             # Explicit opt-in only: default unchecked.
             model_reuse_cb.setChecked(False)
             layout.addWidget(model_reuse_cb)
-            model_reuse_hint = QLabel(
-                copy["derive_reuse_model_change_budget_hint"].format(count=opt_in_count)
-            )
-            model_reuse_hint.setWordWrap(True)
-            layout.addWidget(model_reuse_hint)
 
         context_reuse_cb: QCheckBox | None = None
         if reusable_retrieval_chunks > 0:
@@ -15133,6 +15171,22 @@ class MainWindow(QMainWindow):
         cancel_btn.clicked.connect(dialog.reject)
         buttons.addWidget(cancel_btn)
         confirm_btn = QPushButton(copy["derive_button"])
+        if model_reuse_cb is not None or context_reuse_cb is not None:
+            reuse_hint = QLabel(copy["derive_reuse_budget_hint"])
+            reuse_hint.setWordWrap(True)
+            layout.addWidget(reuse_hint)
+
+            def update_action() -> None:
+                changed = (
+                    (model_reuse_cb is not None and model_reuse_cb.isChecked())
+                    or (context_reuse_cb is not None and not context_reuse_cb.isChecked())
+                )
+                confirm_btn.setText(copy["derive_refresh_button" if changed else "derive_button"])
+
+            for checkbox in (model_reuse_cb, context_reuse_cb):
+                if checkbox is not None:
+                    checkbox.toggled.connect(update_action)
+
         if exclusion_blocked and retry_radio is not None:
             # Do not auto-select a potentially billable retry.
             confirm_btn.setEnabled(False)

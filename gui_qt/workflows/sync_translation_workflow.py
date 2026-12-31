@@ -518,6 +518,12 @@ class SyncTranslationWorkflow:
             script_basename=DURABLE_SYNC_SCRIPT,
         )
 
+    def derive_preview_args(self) -> list[str]:
+        """Preview the same profile and reuse choices that will be dispatched."""
+        args = self._step_args("sync-derive")
+        args.insert(2, "--preview")
+        return args
+
     def _step_args(self, key: str) -> list[str]:
         if key == "sync-start":
             args = ["sync-start"]
