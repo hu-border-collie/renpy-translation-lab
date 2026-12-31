@@ -630,10 +630,31 @@ def build_cli_commands(
             ),
         ),
         DiagnosticsCommand(
+            label=DURABLE_SYNC_RUN_COPY['derive_preview_command'],
+            command=format_cli_command(
+                python_exe, batch_script_path,
+                ['sync-derive', '<RUN>', '--preview', '--output', 'json'],
+            ),
+        ),
+        DiagnosticsCommand(
+            label=DURABLE_SYNC_RUN_COPY['derive_exclusion_preview_command'],
+            command=format_cli_command(
+                python_exe, batch_script_path,
+                ['sync-derive', '<RUN>', '--preview', '--exclude-unknown', '--output', 'json'],
+            ),
+        ),
+        DiagnosticsCommand(
             label=DURABLE_SYNC_COPY['derive'],
             command=format_cli_command(
                 python_exe, batch_script_path,
                 ['sync-derive', '<RUN>', '--run-id-file', '<NEW_JSON_FILE>'],
+            ),
+        ),
+        DiagnosticsCommand(
+            label=DURABLE_SYNC_RUN_COPY['derive_model_change_command'],
+            command=format_cli_command(
+                python_exe, batch_script_path,
+                ['sync-derive', '<RUN>', '--profile', '<PROFILE_ID>', '--reuse-accepted-on-model-change', '--run-id-file', '<NEW_JSON_FILE>'],
             ),
         ),
         DiagnosticsCommand(
@@ -1623,6 +1644,15 @@ def mv_cli_commands(
     commands.append(('同步翻译·按当前预算上限分段启动（不自动扩限）', [
         'sync-start', '--allow-segmented-run', '--output', 'json',
     ]))
+    commands.append((DURABLE_SYNC_RUN_COPY['derive_preview_command'], [
+        'sync-derive', '<RUN>', '--preview', '--output', 'json',
+    ]))
+    commands.append((DURABLE_SYNC_RUN_COPY['derive_exclusion_preview_command'], [
+        'sync-derive', '<RUN>', '--preview', '--exclude-unknown', '--output', 'json',
+    ]))
+    commands.append((DURABLE_SYNC_RUN_COPY['derive_model_change_command'], [
+        'sync-derive', '<RUN>', '--profile', '<PROFILE_ID>', '--reuse-accepted-on-model-change', '--run-id-file', '<NEW_JSON_FILE>',
+    ]))
     for name in ('sync-start', 'sync-status', 'sync-resume', 'sync-cancel', 'sync-derive', 'check', 'apply'):
         args = [name, *(['--latest'] if name == 'sync-status' else ([] if name == 'sync-start' else ['<RUN>']))]
         label_key = 'resume_frozen' if name == 'sync-resume' else name.removeprefix('sync-')
@@ -1662,6 +1692,10 @@ def sugarcube_cli_commands(python_exe: str, batch_script_path: str) -> list[Diag
         ('写出 Batch 译版 HTML', ['apply', '<MANIFEST>']),
         ('SugarCube 同步翻译', ['sync-start']),
         (SUGARCUBE_PROJECT_COPY['resume_command'], ['sync-resume', '<RUN>']),
+        (DURABLE_SYNC_RUN_COPY['derive_preview_command'], ['sync-derive', '<RUN>', '--preview', '--output', 'json']),
+        (DURABLE_SYNC_RUN_COPY['derive_exclusion_preview_command'], [
+            'sync-derive', '<RUN>', '--preview', '--exclude-unknown', '--output', 'json',
+        ]),
         (SUGARCUBE_PROJECT_COPY['derive_command'], ['sync-derive', '<RUN>']),
         (SUGARCUBE_PROJECT_COPY['sync_check_command'], ['check', '<RUN>']),
         ('写出 SugarCube 译版 HTML', ['apply', '<RUN>']),

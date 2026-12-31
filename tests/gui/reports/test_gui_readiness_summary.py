@@ -544,14 +544,17 @@ class ReadinessSummaryTests(unittest.TestCase):
 
     def test_layout_at_small_regular_and_wide_sizes(self):
         from PySide6.QtGui import QFont
-        from gui_qt.appearance.theme import apply_theme
+        from gui_qt.appearance.font_helpers import build_font_stylesheet
+        from gui_qt.appearance.theme import cached_gui_fonts
+        from gui_qt.appearance.theme_helpers import load_theme_stylesheet
 
-        old_stylesheet = self.app.styleSheet()
-        old_font = self.app.font()
-        self.addCleanup(self.app.setStyleSheet, old_stylesheet)
-        self.addCleanup(self.app.setFont, old_font)
-        self.app.setFont(QFont("Microsoft YaHei UI", 10))
-        apply_theme(self.app, Path(__file__).resolve().parents[3] / "gui_qt" / "resources", "light")
+        # Global stylesheet changes repolish unrelated widgets and can crash
+        # Qt on Linux when the full offscreen suite shares a QApplication.
+        resources = Path(__file__).resolve().parents[3] / "gui_qt" / "resources"
+        stylesheet = load_theme_stylesheet(resources, "light")
+        fonts = build_font_stylesheet(cached_gui_fonts(resources))
+        self.window.setFont(QFont("Microsoft YaHei UI", 10))
+        self.window.setStyleSheet(f"{stylesheet}\n{fonts}")
         evidence_dir = os.environ.get("RTL_READINESS_LAYOUT_DIR")
         for width, height in ((960, 640), (1280, 800), (1600, 900)):
             self.window.resize(width, height)

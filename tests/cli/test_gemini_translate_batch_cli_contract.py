@@ -187,6 +187,70 @@ class BatchCliContractTests(unittest.TestCase):
         self.assertTrue(derive.ack_duplicate_billing_risk)
         self.assertEqual(derive.output, 'json')
 
+        derive_preview = parser.parse_args([
+            'sync-derive',
+            'sync-run-v1-00000000-0000-0000-0000-000000000000',
+            '--preview',
+            '--profile', 'alt_profile',
+            '--reuse-accepted-on-model-change',
+            '--no-reuse-frozen-context',
+            '--json',
+        ])
+        self.assertTrue(derive_preview.preview)
+        self.assertEqual(derive_preview.profile, 'alt_profile')
+        self.assertTrue(derive_preview.reuse_accepted_on_model_change)
+        self.assertTrue(derive_preview.no_reuse_frozen_context)
+
+    def test_sync_derive_preview_rejects_run_id_file(self):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(batch, '_durable_sync_production_service') as service,
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            exit_code = batch.main([
+                'sync-derive',
+                'sync-run-v1-00000000-0000-0000-0000-000000000000',
+                '--preview',
+                '--run-id-file', 'new.json',
+                '--json',
+                '--strict-exit-codes',
+            ])
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(exit_code, batch.cli_contract.EXIT_USAGE)
+        self.assertEqual(payload['error']['code'], 'INVALID_DERIVE_OPTIONS')
+        service.assert_not_called()
+
+    def test_sync_derive_preview_returns_preview_status_envelope(self):
+        fake_preview = {
+            'schema_version': 1,
+            'status': 'preview',
+            'preview_only': True,
+            'source_run_id': 'sync-run-v1-20261229T000000.000000Z-00000000000000000000000000000000',
+            'engine': 'renpy',
+            'summary': {'total_items': 2, 'reusable_translation_items': 2},
+        }
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(batch, 'run_durable_sync_command', return_value=fake_preview),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            exit_code = batch.main([
+                'sync-derive',
+                fake_preview['source_run_id'],
+                '--preview',
+                '--json',
+            ])
+        self.assertEqual(exit_code, 0)
+        envelope = json.loads(stdout.getvalue())
+        self.assertTrue(envelope['ok'])
+        self.assertEqual(envelope['status'], 'preview')
+        self.assertTrue(envelope['result']['preview_only'])
+        self.assertEqual(envelope['artifacts'], {})
+
     def test_sync_status_surfaces_frozen_provider_and_model(self):
         class _Service:
             def status(self, run_id=None, *, latest=False):

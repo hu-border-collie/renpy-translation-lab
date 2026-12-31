@@ -5567,6 +5567,135 @@ def sync_plan_retrieval_enabled():
     )
 
 
+def current_sync_retrieval_dependency_snapshot(*, adapter_snapshot=None):
+    """Capture a read-only, credential-free snapshot of all retrieval dependencies (#746).
+
+    Never locks, initializes, mutates stores, or calls any embedding endpoint.
+    """
+    from execution.sync_derive_reuse import hash_store_files
+
+    engine = (
+        str(getattr(getattr(adapter_snapshot, 'project', None), 'engine', '') or '')
+        if adapter_snapshot is not None
+        else current_project_engine()
+    )
+    rag_dir = SYNC_RAG_STORE_DIR or ''
+    source_dir = SYNC_SOURCE_INDEX_STORE_DIR or ''
+    mv_history_digest = ''
+    mv_context_metadata_digest = ''
+    if engine == 'rpgmaker_mv':
+        try:
+            from engine_adapters.project_config import read_project_configuration
+            from execution.mv_preprocessing import store_paths as mv_store_paths
+
+            cfg = read_project_configuration(TRANSLATOR_CONFIG)
+            paths = mv_store_paths(cfg, TRANSLATOR_CONFIG, execution='sync')
+            rag_dir = str(paths.get('history') or '')
+            source_dir = str(paths.get('source') or '')
+        except (OSError, ValueError, TypeError):
+            pass
+        if adapter_snapshot is not None:
+            mv_history_digest = str(getattr(adapter_snapshot, 'reviewed_history_digest', '') or '')
+            ctx_meta = getattr(adapter_snapshot, 'context_metadata', None)
+            mv_context_metadata_digest = str(getattr(ctx_meta, 'digest', '') or '') if ctx_meta is not None else ''
+    else:
+        if SYNC_RAG_ENABLED and not rag_dir:
+            rag_dir = get_default_sync_rag_store_dir()
+        if SYNC_SOURCE_INDEX_ENABLED and not source_dir:
+            source_dir = get_default_source_index_store_dir()
+
+    rag_store_digest = (
+        hash_store_files(rag_dir, ('metadata.json', 'history.jsonl'))
+        if SYNC_RAG_ENABLED
+        else {'exists': False, 'files': {}, 'digest': ''}
+    )
+    source_store_digest = (
+        hash_store_files(source_dir, ('source_metadata.json', 'source_segments.jsonl'))
+        if SYNC_SOURCE_INDEX_ENABLED
+        else {'exists': False, 'files': {}, 'digest': ''}
+    )
+
+    brief_digest = ''
+    if SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF:
+        import hashlib as _hashlib
+
+        try:
+            from quality_review.project_analysis import (
+                compute_current_project_analysis_fingerprint,
+                load_injectable_project_context,
+            )
+
+            fp = compute_current_project_analysis_fingerprint(BASE_DIR or None)
+            if fp:
+                payload = load_injectable_project_context(
+                    base_dir=BASE_DIR or None,
+                    expected_source_fingerprint=fp,
+                )
+                brief_digest = _hashlib.sha256(
+                    translation_plan.canonical_json({
+                        'source_fingerprint': fp,
+                        'injectable': bool(payload.get('injectable')),
+                        'text': str(payload.get('text') or ''),
+                    }).encode('utf-8')
+                ).hexdigest()
+        except Exception:
+            brief_digest = 'unavailable'
+
+    return {
+        'embedding': (
+            current_sync_embedding_settings().public_dict()
+            if (SYNC_RAG_ENABLED or SYNC_SOURCE_INDEX_ENABLED)
+            else {}
+        ),
+        'rag': {
+            'enabled': bool(SYNC_RAG_ENABLED),
+            'top_k_history': int(SYNC_RAG_TOP_K_HISTORY),
+            'min_similarity': float(SYNC_RAG_MIN_SIMILARITY),
+            'history_char_limit': int(SYNC_RAG_HISTORY_CHAR_LIMIT),
+            'store_digest': rag_store_digest,
+            'mv_reviewed_history_digest': mv_history_digest,
+        },
+        'source_index': {
+            'enabled': bool(SYNC_SOURCE_INDEX_ENABLED),
+            'top_k': int(SYNC_SOURCE_INDEX_TOP_K),
+            'min_similarity': float(SYNC_SOURCE_INDEX_MIN_SIMILARITY),
+            'char_limit': int(SYNC_SOURCE_INDEX_CHAR_LIMIT),
+            'char_budget': int(get_sync_source_index_char_budget()) if SYNC_SOURCE_INDEX_ENABLED else 0,
+            'store_digest': source_store_digest,
+        },
+        'story_memory': {
+            'enabled': bool(SYNC_STORY_MEMORY_ENABLED),
+            'graph_file': _sync_plan_story_graph_identity(),
+            'max_context_chars': int(SYNC_STORY_MEMORY_MAX_CONTEXT_CHARS),
+            'top_k_relations': int(SYNC_STORY_MEMORY_TOP_K_RELATIONS),
+            'top_k_terms': int(SYNC_STORY_MEMORY_TOP_K_TERMS),
+            'include_scene_summary': bool(SYNC_STORY_MEMORY_INCLUDE_SCENE_SUMMARY),
+        },
+        'project_analysis': {
+            'inject_published_brief': bool(SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF),
+            'brief_digest': brief_digest,
+        },
+        'mv_context_metadata_digest': mv_context_metadata_digest,
+    }
+
+
+def current_sync_analysis_text(capture):
+    """Render only local published context for a derive comparison, without embedding."""
+    context = load_sync_injectable_project_context(
+        capture['file_rel_path'],
+        [unit.display_line_number for unit in capture['target_units']],
+    )
+    if not context.get('injectable'):
+        reason = str(context.get('reason') or '')
+        if reason == 'source_fingerprint_unavailable' or reason.startswith('load_error'):
+            return None
+        return ''
+    text = translation_plan.normalize_context_provider_text(
+        advanced_context.render_analysis_reference_text(context)
+    )
+    return translation_plan.bounded_analysis_text(text, capture['context_policy'])
+
+
 def build_sync_translation_plan(
     file_jobs,
     adapter_snapshot,
@@ -5577,6 +5706,8 @@ def build_sync_translation_plan(
     query_preparation=None,
     preparation_summary_out=None,
     pre_retrieval_guard=None,
+    derive_reuse_analyzer=None,
+    derive_reuse_out=None,
 ):
     """Build the ordinary Sync initial-translation plan and retrieval captures.
 
@@ -5675,9 +5806,12 @@ def build_sync_translation_plan(
     if is_mv_engine:
         retrieval_options['material_snapshot'] = adapter_snapshot
     preflight_build = None
+    reuse_plan = None
+    re_retrieve_chunk_ids = None
     total_chunks = 0
     if file_jobs and (
         pre_retrieval_guard is not None
+        or derive_reuse_analyzer is not None
         or (retrieval_enabled and (budget is not None or prepare_queries or not preflight))
     ):
         # This first pass uses the same fixed chunks, prompt, local context,
@@ -5685,12 +5819,49 @@ def build_sync_translation_plan(
         # retrieval provider. It catches obviously impossible combinations
         # before query embedding cost; the materialized pass below remains
         # authoritative for retrieved context near the budget boundary.
-        preflight_build = build_plan(None)
+        preflight_captures = []
+
+        def _preflight_capture_provider(chunk_input):
+            preflight_captures.append({
+                'file_rel_path': chunk_input.file_rel_path,
+                'expected_ids': [unit.id for unit in chunk_input.target_units],
+                'target_items': [dict(item) for item in chunk_input.target_items],
+                'target_units': list(chunk_input.target_units),
+                'context_window': chunk_input.context_window,
+                'local_context_diagnostics': dict(
+                    chunk_input.local_context_diagnostics or {}
+                ),
+                'context_policy': context_policy,
+                'preserve_terms': preserve_terms,
+                'normalize_map': normalize_map,
+                'non_translatable_exact': non_translatable_exact,
+                'glossary_case_sensitive': glossary_case_sensitive,
+                'macro_setting': macro_setting,
+            })
+            return ''
+
+        preflight_build = build_plan(
+            _preflight_capture_provider if derive_reuse_analyzer is not None else None
+        )
         total_chunks = len(preflight_build.requests)
         validate_budget(preflight_build, phase='pre-retrieval')
+        if derive_reuse_analyzer is not None and not preflight:
+            reuse_plan = derive_reuse_analyzer(preflight_build, preflight_captures)
+            if derive_reuse_out is not None:
+                derive_reuse_out['plan'] = reuse_plan
+            if reuse_plan is not None:
+                re_retrieve_chunk_ids = reuse_plan.re_retrieve_chunk_ids()
         if pre_retrieval_guard is not None:
-            pre_retrieval_guard(preflight_build)
-        if prepare_queries:
+            if derive_reuse_analyzer is not None:
+                pre_retrieval_guard(preflight_build, reuse_plan)
+            else:
+                pre_retrieval_guard(preflight_build)
+        needs_live_retrieval = retrieval_enabled and (
+            re_retrieve_chunk_ids is None or bool(re_retrieve_chunk_ids)
+        )
+        if not preflight and derive_reuse_analyzer is not None and needs_live_retrieval:
+            _require_sync_embedding_binding_for_retrieval()
+        if prepare_queries and needs_live_retrieval:
             settings = current_sync_embedding_settings()
             local_plan = preflight_build.plan.to_dict()
             local_plan.pop('run_id', None)
@@ -5700,6 +5871,8 @@ def build_sync_translation_plan(
                 build_adapter=lambda: build_live_embedding_adapter(settings),
             )
             retrieval_options['query_embedder'] = lambda text: embed(compact_text(text))
+    elif not preflight and derive_reuse_analyzer is not None and retrieval_enabled:
+        _require_sync_embedding_binding_for_retrieval()
 
     prep_started = time.monotonic()
     stage_timings = {
@@ -5709,6 +5882,8 @@ def build_sync_translation_plan(
         'freezing': 0.0,
     }
     non_mv_query_calls = 0
+    frozen_context_reused_chunks = 0
+    re_retrieved_chunks = 0
 
     def _emit_mv_phase(event):
         phase = event.get('phase')
@@ -5735,7 +5910,7 @@ def build_sync_translation_plan(
         )
 
     def retrieval_provider(chunk_input):
-        nonlocal non_mv_query_calls
+        nonlocal non_mv_query_calls, frozen_context_reused_chunks, re_retrieved_chunks
         if preflight:
             captures.append({
                 'file_rel_path': chunk_input.file_rel_path,
@@ -5774,6 +5949,58 @@ def build_sync_translation_plan(
                 'macro_setting': macro_setting,
             })
             return {'text': '', 'diagnostics': {'reason': 'preflight_skipped'}}
+        expected_ids = [unit.id for unit in chunk_input.target_units]
+        reused_decision = (
+            reuse_plan.decision_for_chunk('', expected_ids)
+            if reuse_plan is not None
+            else None
+        )
+        if reused_decision is not None and reused_decision.retrieval_reusable:
+            frozen_context_reused_chunks += 1
+            r_diag = dict(reused_decision.frozen_retrieval_diagnostics or {})
+            a_diag = dict(reused_decision.frozen_analysis_diagnostics or {})
+            frozen_retrieval_text = str(reused_decision.frozen_retrieval_text or '')
+            if 'story_memory_applied' in r_diag:
+                story_memory_applied = bool(r_diag.get('story_memory_applied'))
+            else:
+                story_memory_applied = bool(
+                    SYNC_STORY_MEMORY_ENABLED
+                    and (
+                        frozen_retrieval_text.startswith('STORY MEMORY:\n')
+                        or '\n\nSTORY MEMORY:\n' in frozen_retrieval_text
+                    )
+                )
+            captures.append({
+                'file_rel_path': chunk_input.file_rel_path,
+                'expected_ids': expected_ids,
+                'target_items': [dict(item) for item in chunk_input.target_items],
+                'target_units': list(chunk_input.target_units),
+                'context_window': chunk_input.context_window,
+                'local_context_diagnostics': dict(
+                    chunk_input.local_context_diagnostics or {}
+                ),
+                'retrieval_blocks_text': reused_decision.frozen_retrieval_text,
+                'analysis_blocks_text': reused_decision.frozen_analysis_text,
+                'rag_stats': dict(r_diag.get('rag') or {}),
+                'source_index_stats': dict(r_diag.get('source_index') or {}),
+                'project_analysis': dict(a_diag.get('published_project_analysis') or {}),
+                'history_hit_count': int((r_diag.get('rag') or {}).get('hit_count') or 0),
+                'source_hit_count': int((r_diag.get('source_index') or {}).get('hit_count') or 0),
+                'story_memory_applied': story_memory_applied,
+                'frozen_context_reused': True,
+                'legacy_glossary_matching': bool(reused_decision.frozen_legacy_glossary_matching),
+                'context_policy': context_policy,
+                'preserve_terms': preserve_terms,
+                'normalize_map': normalize_map,
+                'non_translatable_exact': non_translatable_exact,
+                'glossary_case_sensitive': glossary_case_sensitive,
+                'macro_setting': macro_setting,
+            })
+            return {
+                'text': reused_decision.frozen_retrieval_text,
+                'diagnostics': r_diag,
+            }
+        re_retrieved_chunks += 1
         chunk_idx = len(captures) + 1
         file_rel = str(chunk_input.file_rel_path or '')
         should_report_chunk = emit_stage_lines and (
@@ -5940,7 +6167,15 @@ def build_sync_translation_plan(
 
     mv_session_metrics = None
     freeze_elapsed = 0.0
-    if is_mv_engine and file_jobs and retrieval_enabled and not preflight and (SYNC_RAG_ENABLED or SYNC_SOURCE_INDEX_ENABLED):
+    should_open_mv_session = bool(
+        is_mv_engine
+        and file_jobs
+        and retrieval_enabled
+        and not preflight
+        and (SYNC_RAG_ENABLED or SYNC_SOURCE_INDEX_ENABLED)
+        and (re_retrieve_chunk_ids is None or bool(re_retrieve_chunk_ids))
+    )
+    if should_open_mv_session:
         from execution.mv_preprocessing import MvPlanRetrievalSession
 
         with MvPlanRetrievalSession(
@@ -6088,6 +6323,8 @@ def build_sync_translation_plan(
                     'requests': len(plan_build.requests),
                 },
             },
+            'frozen_context_reused_chunks': frozen_context_reused_chunks,
+            're_retrieved_chunks': re_retrieved_chunks,
             'total_elapsed_seconds': round(total_elapsed, 3),
         }
         if preparation_summary_out is not None:
@@ -6182,6 +6419,19 @@ class SyncTranslationExecutionContext:
     occurrences_by_id: dict[str, Any]
     request_contexts: dict[str, dict[str, Any]]
     plan_preparation_summary: dict[str, Any] = field(default_factory=dict)
+    derive_reuse_plan: Any = None
+    config_snapshot: dict[str, Any] = field(default_factory=dict)
+    retrieval_dependencies: dict[str, Any] = field(default_factory=dict)
+
+    def derive_compatibility_payload(self) -> dict[str, Any]:
+        """Return the redacted compatibility artifact frozen with new durable runs (#746)."""
+        from execution.sync_derive_reuse import DERIVE_COMPATIBILITY_SCHEMA_VERSION
+
+        return {
+            'schema_version': DERIVE_COMPATIBILITY_SCHEMA_VERSION,
+            'config_snapshot': translation_plan.redact_sensitive(dict(self.config_snapshot or {})),
+            'retrieval_dependencies': translation_plan.redact_sensitive(dict(self.retrieval_dependencies or {})),
+        }
 
     def restore_frozen_run(self, store):
         """Bind a local preflight scan to the persisted Ren'Py or MV plan and requests.
@@ -6388,6 +6638,7 @@ def prepare_sync_translation_execution_context(
     preflight=False,
     query_preparation=None,
     pre_retrieval_guard=None,
+    derive_reuse_analyzer=None,
 ):
     """Build the ordinary Sync plan plus restart-safe production adapters.
 
@@ -6419,7 +6670,7 @@ def prepare_sync_translation_execution_context(
     routing_plan = freeze_translation_routing_plan()
     route = routing_plan.routes[model_profile.STAGE_TRANSLATION]
     profile = model_profile.profile_for_route(routing_plan, route)
-    if not preflight:
+    if not preflight and derive_reuse_analyzer is None:
         _require_sync_embedding_binding_for_retrieval()
     if prepare:
         run_prepare_steps()
@@ -6491,6 +6742,27 @@ def prepare_sync_translation_execution_context(
     translation_plan.attach_context_items_from_units(pending_jobs, units_by_file)
 
     plan_preparation_summary: dict[str, Any] = {}
+    derive_reuse_out: dict[str, Any] = {}
+    captured_config_snapshot = _sync_plan_config_snapshot()
+    captured_retrieval_dependencies = current_sync_retrieval_dependency_snapshot(
+        adapter_snapshot=adapter_snapshot
+    )
+    def _bound_derive_analyzer(preflight_build, preflight_captures):
+        def _item_valid(item_id, payload):
+            translation = payload.get('translation') if isinstance(payload, dict) else payload
+            occurrence = occurrences_by_id.get(str(item_id))
+            if occurrence is None or not isinstance(translation, str):
+                return False
+            return adapter.validate_translation(occurrence, translation).status == 'pass'
+
+        return derive_reuse_analyzer(
+            preflight_build,
+            preflight_captures,
+            _item_valid,
+            captured_config_snapshot,
+            captured_retrieval_dependencies,
+        )
+
     plan_build, captures = build_sync_translation_plan(
         pending_jobs,
         adapter_snapshot,
@@ -6500,6 +6772,8 @@ def prepare_sync_translation_execution_context(
         query_preparation=query_preparation,
         preparation_summary_out=plan_preparation_summary,
         pre_retrieval_guard=pre_retrieval_guard,
+        derive_reuse_analyzer=(_bound_derive_analyzer if derive_reuse_analyzer is not None else None),
+        derive_reuse_out=derive_reuse_out,
     )
     items_by_id = {}
     request_contexts = {}
@@ -6527,6 +6801,9 @@ def prepare_sync_translation_execution_context(
         occurrences_by_id=occurrences_by_id,
         request_contexts=request_contexts,
         plan_preparation_summary=plan_preparation_summary,
+        derive_reuse_plan=derive_reuse_out.get('plan'),
+        config_snapshot=captured_config_snapshot,
+        retrieval_dependencies=captured_retrieval_dependencies,
     )
 
 def get_nested(source, *candidates):

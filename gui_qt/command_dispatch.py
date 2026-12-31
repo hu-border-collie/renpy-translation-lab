@@ -22,6 +22,7 @@ class CommandKind(StrEnum):
     RECHECK = "recheck"
     DOCTOR = "doctor"
     TRANSLATE_PREFLIGHT = "translate_preflight"
+    SYNC_DERIVE_PREVIEW = "sync_derive_preview"
     SUGARCUBE_BATCH = "sugarcube_batch"
     SUGARCUBE_KEYWORDS = "sugarcube_keywords"
     REVIEW_KEYWORDS = "review_keywords"

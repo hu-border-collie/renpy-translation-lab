@@ -133,6 +133,8 @@ python gemini_translate_batch.py sync-start --profile <PROFILE_ID> --json
 python gemini_translate_batch.py sync-status --run-id <RUN> --json
 python gemini_translate_batch.py sync-resume <RUN> --json
 python gemini_translate_batch.py sync-cancel <RUN> --json
+python gemini_translate_batch.py sync-derive <RUN> --preview --json
+python gemini_translate_batch.py sync-derive <RUN> --profile <PROFILE_ID> --reuse-accepted-on-model-change --json
 python gemini_translate_batch.py sync-derive <RUN> --json
 ```
 
@@ -212,7 +214,16 @@ Ren'Py、RPG Maker MV、SugarCube 直启、`sync-derive`、队列与 GUI 共用�
 - **并发与历史延迟估算**：只读扫描最近有效运行中已成功请求的真实耗时，结合 `max_in_flight` 估算最小/中位/保守耗时范围；同一模型和提供方的成功样本少于 5 次时，项目历史耗时仅作提示，不据此阻断。
 - **阻断与显式分段**：在付费检索/embedding 和正文派发之前预检。尝试上限确定低于最少请求数，或历史样本充足时估算耗时确定超出整轮时限，会以 `SYNC_RUN_BUDGET_EXHAUSTED` 阻断并给出可操作建议值（此时不产生任何付费调用，也不创建运行目录）。如需按当前上限分批推进，须显式传入 `--allow-segmented-run`；执行器不会自动扩大上限，耗尽后会以 `run_policy.max_attempts` / `run_budget_exhausted.time` / `run_budget_exhausted.cost` 停机并保留已验收结果，随后可使用 `sync-derive <RUN>` 复用结果续译。修改 `sync.max_total_attempts_per_run` / `sync.max_elapsed_seconds` 或 `rpgmaker_mv.*` 不会破坏已有 MV 运行的 freshness 校验或结果复用。
 
-GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式传 `--profile`，启动调用 `sync-start`，完成后自动 `check <RUN>` 生成绑定预览，确认后 `apply <RUN>` 写回；「继续 / 查看最新任务」先 `sync-status --latest` 再按 `next_action` 恢复或检查，「取消任务」单独调用 `sync-cancel`，「停止」只结束本机进程。新建或派生运行已发布 ID 时，GUI 会按该 ID 查询运行记录。存在可复用结果时「复用结果新建任务」调用 `sync-derive`，有 `outcome_unknown` 时默认 `--exclude-unknown`，只有显式确认风险才使用 `--retry-unknown --ack-duplicate-billing-risk`。页面不读取 `state.sqlite3`，也不自行重试或修改 freshness 判定。详见 [GUI 工作台 · 同步执行（耐久）](gui_workbench.md#同步执行耐久)。
+#### 冻结上下文增量派生与五层兼容性校验（#746）
+
+`sync-resume` 继续保持严格校验：源材料、模型、推理强度、配置或计划指纹任一变化均以 `SYNC_RUN_FRESHNESS_MISMATCH` 拒绝续跑。源运行到达终态后，如需在调整模型、推理强度或运行策略后复用已有译文与冻结检索层，使用 `sync-derive`：
+
+- **只读预览**：`sync-derive <RUN> --preview [--profile <PROFILE_ID>] [--output json]` 不调用翻译或 embedding 接口，不创建新运行目录，按五层（`source_and_text`、`structure_protection`、`glossary_and_context`、`model_and_params`、`run_policy`）分别报告可复用译文、模型/参数变更待确认条目、可复用冻结检索分块、需重新检索或重新翻译的条目及原因。`--preview` 不能与 `--run-id-file` 同用。
+- **区分内容与模型配置**：修改模型、Profile、`reasoning_effort`、思考配置或生成参数不会破坏内容与检索层兼容性，但默认不会静默沿用旧模型译文；显式传入 `--reuse-accepted-on-model-change`（或在 GUI 预览框勾选）后，会沿用通过当前适配器复验的已验收译文，仅对其余条目以新配置发起请求，原运行记录不会被修改。仅修改运行策略（`timeout_seconds`、`max_total_attempts_per_run`、`max_elapsed_seconds`、`max_in_flight`）时，可直接复用兼容译文与冻结检索层。
+- **冻结检索层复用与按范围失效**：兼容分块直接恢复源运行中已冻结的 `retrieval` / `analysis` 参考文本与诊断，完全复用时新增 embedding 请求为 0；可用 `--no-reuse-frozen-context` 显式关闭。源文件、分块范围、术语、结构保护或检索依赖（embedding 配置、RAG / 原文索引库摘要、剧情记忆图谱、已发布项目分析、MV `context_metadata_digest` / `reviewed_history_digest`）变化时按受影响范围失效。启用检索时，旧运行缺少 `derive_compatibility.json` 就无法核对外部库的实际内容，即使配置相同也须重新检索和翻译。未使用检索的运行仍可复用通过校验的译文。启用项目分析时，预览和派生会按文件与行号重新渲染局部标签及路线摘要，按提示词的字符上限比较，只有内容变化或无法验证的分块才失效。
+- **结果未知与损坏快照保护**：派生前若来源运行含 `outcome_unknown`，预览会标注 `decision_required=true`，实际派生会在任何付费检索之前拒绝执行，直到显式传入 `--exclude-unknown`（配合排除 unknown ID 的当前 scope）或 `--retry-unknown --ack-duplicate-billing-risk`。预览中的 `outcome_unknown.in_scope_count` 表示当前范围内仍有多少条结果未知。若该值大于零，带 `--exclude-unknown` 的预览和执行都会返回 `SYNC_RUN_OUTCOME_UNKNOWN`。源运行完整性、计划指纹、请求或兼容清单摘要损坏时均以 `SYNC_RUN_STORAGE_ERROR` 拒绝执行。多次派生（`Run0 -> Run1 -> Run2`）会持续保留原始尝试追溯信息（`reused_from_attempt_id` 与 `reuse_provenance`）。新派生运行仍须经过完整 `check -> apply` 写回门禁。
+
+GUI「翻译」页使用同一服务边界：按所选 ModelProfile/执行方式传 `--profile`，启动调用 `sync-start`，完成后自动 `check <RUN>` 生成绑定预览，确认后 `apply <RUN>` 写回；「继续 / 查看最新任务」先 `sync-status --latest` 再按 `next_action` 恢复或检查，「取消任务」单独调用 `sync-cancel`，「停止」只结束本机进程。新建或派生运行已发布 ID 时，GUI 会按该 ID 查询运行记录。点击「复用结果新建任务」会先执行只读 `sync-derive <RUN> --preview --output json`，展示五层兼容状态、可复用译文与冻结检索分块数；当模型/推理强度或生成参数已变更时提供默认不勾选的显式沿用复选框，存在 `outcome_unknown` 时，仅当当前范围已移除所有 `outcome_unknown` 条目才启用 `--exclude-unknown`，否则排除选项与确认按钮保持禁用，直到缩小范围或显式选择重复计费重试（`--retry-unknown --ack-duplicate-billing-risk`）。页面不读取 `state.sqlite3`，也不自行重试或修改 freshness 判定。详见 [GUI 工作台 · 同步执行（耐久）](gui_workbench.md#同步执行耐久)。
 
 ### SugarCube 单文件 HTML
 

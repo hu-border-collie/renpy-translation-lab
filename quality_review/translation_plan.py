@@ -1141,6 +1141,11 @@ def _retrieval_layer(chunk_input, policy):
     )
 
 
+def bounded_analysis_text(text, policy):
+    """Apply the same project-analysis character budget to preview and dispatch."""
+    return str(text or '')[:policy.analysis_char_limit].rstrip('\n')
+
+
 def _analysis_layer(chunk_input, policy):
     """Budget the analysis layer like the retrieval layer (D5 backstop).
 
@@ -1150,13 +1155,9 @@ def _analysis_layer(chunk_input, policy):
     stripped, so no layer enters the prompt unbounded and ``char_used``
     counts the embedded bytes.
     """
-    text = str(chunk_input.analysis_blocks_text or '')
     limit = policy.analysis_char_limit
-    truncated = False
-    if text and len(text) > limit:
-        text = text[:limit]
-        truncated = True
-    text = text.rstrip('\n')
+    truncated = len(chunk_input.analysis_blocks_text or '') > limit
+    text = bounded_analysis_text(chunk_input.analysis_blocks_text, policy)
     diagnostics = {
         'source': 'published_project_analysis',
         'budget_mode': 'd5_backstop',

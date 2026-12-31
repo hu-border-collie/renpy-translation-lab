@@ -23689,6 +23689,18 @@ def build_arg_parser():
         metavar='RUN',
         help='Terminal Sync run for reuse estimates. Before retrieval, reuse is provisional and the budget must cover the no-reuse case unless --allow-segmented-run is set.',
     )
+    preflight_parser.add_argument(
+        '--reuse-accepted-on-model-change',
+        action='store_true',
+        default=False,
+        help='When used with --derive-from, include adapter-revalidated accepted translations even if model or reasoning effort changed.',
+    )
+    preflight_parser.add_argument(
+        '--no-reuse-frozen-context',
+        action='store_true',
+        default=False,
+        help='When used with --derive-from, disable restoring frozen retrieval references and count re-retrieval.',
+    )
     sugarcube_batch_build = subparsers.add_parser(
         'sugarcube-batch-build', help='Build local-only SugarCube Gemini Batch files.',
     )
@@ -24633,10 +24645,38 @@ def build_arg_parser():
     sync_derive_parser = subparsers.add_parser(
         'sync-derive',
         help='Create a new run from one terminal durable Sync run and the current plan.',
+        description=(
+            'Create a new durable Sync run derived from a terminal run without mutating the source run. '
+            'Use --preview for a read-only 5-layer compatibility report with zero model or embedding calls.'
+        ),
         epilog='SugarCube freezes the current sugarcube.max_in_flight for the new run.',
     )
     add_durable_sync_output_arguments(sync_derive_parser)
     sync_derive_parser.add_argument('run', metavar='RUN', help='Source durable Sync run ID.')
+    sync_derive_parser.add_argument(
+        '--preview',
+        action='store_true',
+        default=False,
+        help='Read-only preview of reusable translations, frozen retrieval layers, items/chunks to re-retrieve or re-translate, and reasons. Makes no model or embedding calls and creates no run.',
+    )
+    sync_derive_parser.add_argument(
+        '--profile',
+        default='',
+        metavar='PROFILE_ID',
+        help='Override the translation ModelProfile for the derived run or preview.',
+    )
+    sync_derive_parser.add_argument(
+        '--reuse-accepted-on-model-change',
+        action='store_true',
+        default=False,
+        help='Explicitly reuse adapter-revalidated accepted translations when model, profile, reasoning effort, or generation parameters changed.',
+    )
+    sync_derive_parser.add_argument(
+        '--no-reuse-frozen-context',
+        action='store_true',
+        default=False,
+        help='Disable restoring frozen retrieval/analysis references and re-run retrieval for every chunk.',
+    )
     unknown_mode = sync_derive_parser.add_mutually_exclusive_group()
     unknown_mode.add_argument(
         '--retry-unknown',
@@ -24646,7 +24686,7 @@ def build_arg_parser():
     unknown_mode.add_argument(
         '--exclude-unknown',
         action='store_true',
-        help='Require the current scoped plan to omit all outcome-unknown items.',
+        help='Require the current scoped plan to omit all outcome-unknown items, including during --preview.',
     )
     sync_derive_parser.add_argument(
         '--ack-duplicate-billing-risk',
@@ -25644,6 +25684,10 @@ def validate_machine_invocation(args):
             invalid_reason = (
                 '--ack-duplicate-billing-risk is only valid with --retry-unknown'
             )
+        elif bool(getattr(args, 'preview', False)) and str(getattr(args, 'run_id_file', '') or '').strip():
+            invalid_reason = (
+                '--preview cannot be combined with --run-id-file'
+            )
         if invalid_reason:
             raise cli_contract.MachineContractError(
                 invalid_reason + '.',
@@ -25782,6 +25826,7 @@ def _evaluate_durable_sync_budget(
     reuse_request_matcher=None,
     retry_unknown=False,
     match_by_id_only=False,
+    reuse_summary_override=None,
 ):
     """Evaluate durable Sync run budget using the shared policy/latency/reuse core."""
     from execution import sync_run_budget as srb
@@ -25809,10 +25854,10 @@ def _evaluate_durable_sync_budget(
         for req in req_list
     )
 
-    reuse_summary = None
-    run_kind = 'initial'
+    reuse_summary = reuse_summary_override
+    run_kind = 'derive' if (str(derive_from_run_id or '').strip() or reuse_summary is not None) else 'initial'
     source_id = str(derive_from_run_id or '').strip()
-    if source_id and sync_runs_dir:
+    if reuse_summary is None and source_id and sync_runs_dir:
         run_kind = 'derive'
         from execution.sync_run_service import validate_derive_source
 
@@ -25904,7 +25949,8 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
                             target_ids=None, retry_of=None, run_root=None, dispatch_guard=None,
                             max_total_attempts_override=0, max_elapsed_seconds_override=0,
                             max_in_flight_override=0, allow_segmented_run=False,
-                            derive_from_run_id='', retry_unknown=False, queue_run=False):
+                            derive_from_run_id='', retry_unknown=False, exclude_unknown=False,
+                            reuse_accepted_on_model_change=False, queue_run=False):
     from types import SimpleNamespace
     from engine_adapters.sugarcube_requests import SugarCubeRequestBudget
     from execution.sync_retry_policy import ExecutorPolicy
@@ -25950,6 +25996,7 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
     macro_setting, macro_file_status, macro_warning = None, '', ''
     run_budget, budget_risk = None, None
     budget_evaluation = None
+    derive_reuse_plan = None
     from execution import sync_run_budget as _srb
     resolved_policy = _srb.resolve_sync_run_policy(
         config,
@@ -25996,6 +26043,29 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
                 return False
             return scoped.adapter.validate_translation(scoped.occurrences[item_id], translation).status == 'pass'
 
+        reuse_summary_override = None
+        if derive_from_run_id and not offline_batch:
+            from execution.sync_derive_reuse import (
+                analyze_sugarcube_derive_reuse,
+                load_verified_derive_source,
+            )
+            from execution.sync_run_store import SyncRunStore
+
+            verified_sc_source = load_verified_derive_source(
+                SyncRunStore(run_root or _durable_sync_root_dir(), derive_from_run_id)
+            )
+            derive_reuse_plan = analyze_sugarcube_derive_reuse(
+                verified_sc_source,
+                plan_build,
+                current_policy=policy.to_dict(),
+                reuse_validator=_sc_reuse_valid,
+                reuse_accepted_on_model_change=bool(reuse_accepted_on_model_change),
+                retry_unknown=bool(retry_unknown),
+                exclude_unknown=bool(exclude_unknown),
+                current_baseline_texts=getattr(plan_build, 'baseline_texts', None),
+            )
+            reuse_summary_override = derive_reuse_plan.to_derive_reuse_summary()
+
         budget_evaluation = _evaluate_durable_sync_budget(
             config=config,
             engine='sugarcube',
@@ -26010,9 +26080,10 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
             allow_segmented_run=allow_segmented_run,
             queue_run=queue_run,
             derive_from_run_id=derive_from_run_id,
-            reuse_validator=_sc_reuse_valid,
+            reuse_validator=(_sc_reuse_valid if reuse_summary_override is None else None),
             reuse_request_matcher=_project_context_reuse_match,
             retry_unknown=retry_unknown,
+            reuse_summary_override=reuse_summary_override,
         )
         policy = budget_evaluation.resolved_policy.policy
         run_budget = budget_evaluation.to_dict()
@@ -26022,6 +26093,7 @@ def _prepare_sugarcube_sync(*, require_provider, resume_store=None, offline_batc
         pending_jobs=[snapshot] if snapshot.sync.occurrences else [],
         routing_plan=routing, run_budget=run_budget, budget_risk=budget_risk,
         budget_evaluation=budget_evaluation,
+        derive_reuse_plan=derive_reuse_plan,
         macro_file_status=macro_file_status, macro_warning=macro_warning,
     )
     if offline_batch:
@@ -26417,7 +26489,8 @@ def _durable_sync_production_service(
     max_in_flight_override=0, max_total_attempts_override=0,
     max_elapsed_seconds_override=0, allow_segmented_run=False,
     queue_run=False, queue_limit=None, derive_from_run_id='',
-    retry_unknown=False,
+    retry_unknown=False, exclude_unknown=False,
+    reuse_accepted_on_model_change=False, reuse_frozen_context=True,
 ):
     from execution.sync_concurrency import validate_concurrency_limit
     from execution.sync_run_service import build_production_sync_run_service
@@ -26437,6 +26510,8 @@ def _durable_sync_production_service(
             allow_segmented_run=allow_segmented_run,
             derive_from_run_id=derive_from_run_id,
             retry_unknown=retry_unknown,
+            exclude_unknown=exclude_unknown,
+            reuse_accepted_on_model_change=reuse_accepted_on_model_change,
             queue_run=queue_run,
         )
     if max_in_flight_override and (engine != 'rpgmaker_mv' or resume_store is not None):
@@ -26445,9 +26520,27 @@ def _durable_sync_production_service(
         raise ValueError('Select the SugarCube project that owns this run.')
     from execution.mv_preprocessing import MvPlanPreparationDriftError
     from execution.sync_run_contracts import ErrorCode, SyncRunError
+    from execution.sync_run_store import SyncRunStore
 
     config = _read_translator_config_object()
     sync_runs_dir = _durable_sync_root_dir()
+
+    derive_source_store = None
+    if derive_from_run_id and resume_store is None:
+        from execution.sync_run_service import SyncRunService, validate_derive_source
+
+        derive_source_store = SyncRunStore(sync_runs_dir, derive_from_run_id)
+        validate_derive_source(derive_source_store)
+        pre_unknown_ids = SyncRunService._unknown_item_ids(derive_source_store)
+        if pre_unknown_ids and not retry_unknown and not exclude_unknown:
+            raise SyncRunError(
+                ErrorCode.SYNC_RUN_OUTCOME_UNKNOWN,
+                'source run contains outcome-unknown items',
+                safe_details={
+                    'run_id': derive_from_run_id,
+                    'unknown_count': len(pre_unknown_ids),
+                },
+            )
 
     def _raise_if_budget_blocked(evaluation):
         if evaluation.blocked:
@@ -26460,10 +26553,51 @@ def _durable_sync_production_service(
                 details=evaluation.to_dict(),
             )
 
-    def _pre_retrieval_guard(preflight_build):
+    def _resolved_current_policy_dict():
+        from execution import sync_run_budget as _srb
+
+        return _srb.resolve_sync_run_policy(
+            config,
+            engine=engine,
+            max_total_attempts_override=(max_total_attempts_override or None),
+            max_elapsed_seconds_override=(max_elapsed_seconds_override or None),
+            max_in_flight_override=(max_in_flight_override or None),
+            attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+        ).policy.to_dict()
+
+    def _derive_reuse_analyzer(
+        preflight_build,
+        preflight_captures,
+        item_validator,
+        captured_config_snapshot,
+        captured_retrieval_dependencies,
+    ):
+        from execution.sync_derive_reuse import (
+            analyze_derive_reuse,
+            load_verified_derive_source,
+        )
+
+        verified_derive_source = load_verified_derive_source(derive_source_store)
+        return analyze_derive_reuse(
+            verified_derive_source,
+            preflight_build,
+            preflight_captures,
+            current_config_snapshot=captured_config_snapshot,
+            current_retrieval_dependencies=captured_retrieval_dependencies,
+            current_policy=_resolved_current_policy_dict(),
+            reuse_validator=item_validator,
+            reuse_accepted_on_model_change=bool(reuse_accepted_on_model_change),
+            reuse_frozen_context=bool(reuse_frozen_context),
+            retry_unknown=bool(retry_unknown),
+            exclude_unknown=bool(exclude_unknown),
+            retrieval_enabled=bool(legacy.sync_plan_retrieval_enabled()),
+            resolve_analysis_text=legacy.current_sync_analysis_text,
+        )
+
+    def _pre_retrieval_guard(preflight_build, reuse_plan=None):
         # Without retrieval the final adapter validator can make an exact
         # decision before any paid work, without a speculative ID-only pass.
-        if resume_store is not None or (derive_from_run_id and not legacy.sync_plan_retrieval_enabled()):
+        if resume_store is not None or (derive_from_run_id and not legacy.sync_plan_retrieval_enabled() and reuse_plan is None):
             return
         from execution.sync_run_service import _plan_build_payload
 
@@ -26471,6 +26605,11 @@ def _durable_sync_production_service(
         if not request_list:
             return
         profile_snapshot = dict(plan_dict.get('model_profile_snapshot') or {})
+        reuse_summary_override = (
+            reuse_plan.to_derive_reuse_summary()
+            if reuse_plan is not None and hasattr(reuse_plan, 'to_derive_reuse_summary')
+            else None
+        )
         evaluation = _evaluate_durable_sync_budget(
             config=config,
             engine=engine,
@@ -26486,10 +26625,10 @@ def _durable_sync_production_service(
             queue_run=queue_run,
             queue_limit=queue_limit,
             derive_from_run_id=derive_from_run_id,
-            # Candidate winners only. The adapter revalidates after retrieval.
-            reuse_validator=(lambda _item_id, _payload: True) if derive_from_run_id else None,
+            reuse_validator=(lambda _item_id, _payload: True) if (derive_from_run_id and reuse_summary_override is None) else None,
             retry_unknown=retry_unknown,
-            match_by_id_only=bool(derive_from_run_id),
+            match_by_id_only=bool(derive_from_run_id and reuse_summary_override is None),
+            reuse_summary_override=reuse_summary_override,
         )
         _raise_if_budget_blocked(evaluation)
 
@@ -26500,6 +26639,7 @@ def _durable_sync_production_service(
             preflight=resume_store is not None,
             query_preparation=query_preparation,
             pre_retrieval_guard=(_pre_retrieval_guard if resume_store is None else None),
+            derive_reuse_analyzer=(_derive_reuse_analyzer if derive_source_store is not None else None),
         )
     except MvPlanPreparationDriftError as exc:
         raise SyncRunError(
@@ -26522,6 +26662,12 @@ def _durable_sync_production_service(
             )
         plan_dict, request_list = _plan_build_payload(context.plan_build)
         profile_snapshot = dict(plan_dict.get('model_profile_snapshot') or {})
+        reuse_plan = getattr(context, 'derive_reuse_plan', None)
+        reuse_summary_override = (
+            reuse_plan.to_derive_reuse_summary()
+            if reuse_plan is not None and hasattr(reuse_plan, 'to_derive_reuse_summary')
+            else None
+        )
         budget_evaluation = _evaluate_durable_sync_budget(
             config=config,
             engine=engine,
@@ -26537,9 +26683,10 @@ def _durable_sync_production_service(
             queue_run=queue_run,
             queue_limit=queue_limit,
             derive_from_run_id=derive_from_run_id,
-            reuse_validator=context.validate_reused_translation if derive_from_run_id else None,
+            reuse_validator=(context.validate_reused_translation if (derive_from_run_id and reuse_summary_override is None) else None),
             retry_unknown=retry_unknown,
             match_by_id_only=False,
+            reuse_summary_override=reuse_summary_override,
         )
         default_policy = budget_evaluation.resolved_policy.policy
         mv_max_in_flight = default_policy.max_in_flight if engine == 'rpgmaker_mv' else None
@@ -26655,6 +26802,16 @@ def _print_durable_sync_snapshot(snapshot):
     )
     if snapshot.get('budget_stop_reason'):
         print(f"Budget stop reason: {snapshot['budget_stop_reason']}")
+    derive_reuse = snapshot.get('derive_reuse')
+    if isinstance(derive_reuse, dict) and isinstance(derive_reuse.get('summary'), dict):
+        rs = derive_reuse['summary']
+        print(
+            'Derive reuse: '
+            f"reused_items={int(rs.get('reusable_translation_items') or 0)}/"
+            f"{int(rs.get('total_items') or 0)}, "
+            f"frozen_context_chunks={int(rs.get('reusable_retrieval_chunks') or 0)}, "
+            f"re_retrieve_chunks={int(rs.get('re_retrieve_chunks') or 0)}"
+        )
     print(f"Next action: {snapshot.get('next_action') or 'none'}")
     run_dir = ((snapshot.get('artifacts') or {}).get('run_dir') or '')
     if run_dir:
@@ -26813,47 +26970,177 @@ def run_durable_sync_command(args):
         )
         snapshot = service.cancel(str(args.run))
     elif command == 'sync-derive':
-        derive_kwargs = {
-            'require_provider': True,
-            'derive_from_run_id': str(args.run),
-            'retry_unknown': bool(getattr(args, 'retry_unknown', False)),
-        }
-        max_in_flight_override = int(getattr(args, 'max_in_flight', 0) or 0)
-        if max_in_flight_override != 0:
-            derive_kwargs['max_in_flight_override'] = max_in_flight_override
-        max_total_attempts_override = int(getattr(args, 'max_total_attempts', 0) or 0)
-        if max_total_attempts_override != 0:
-            derive_kwargs['max_total_attempts_override'] = max_total_attempts_override
-        max_elapsed_seconds_override = int(getattr(args, 'max_elapsed_seconds', 0) or 0)
-        if max_elapsed_seconds_override != 0:
-            derive_kwargs['max_elapsed_seconds_override'] = max_elapsed_seconds_override
-        if bool(getattr(args, 'allow_segmented_run', False)):
-            derive_kwargs['allow_segmented_run'] = True
-        service, context = _durable_sync_production_service(**derive_kwargs)
-        budget_risk = getattr(context, 'budget_risk', None)
-        if budget_risk and budget_risk['severity'] == 'error':
-            is_sugarcube = legacy.current_project_engine() == 'sugarcube'
-            raise cli_contract.MachineContractError(
-                budget_risk['message'], code_name='SYNC_RUN_BUDGET_EXHAUSTED',
-                suggested_action=('configure_sugarcube_run_budget' if is_sugarcube else 'configure_sync_run_budget'),
-                semantic_exit_code=cli_contract.EXIT_BLOCKED,
-                details=context.run_budget,
-            )
-        snapshot = service.derive(
-            str(args.run),
-            context.plan_build,
-            retry_unknown=bool(getattr(args, 'retry_unknown', False)),
-            ack_duplicate_billing_risk=bool(
-                getattr(args, 'ack_duplicate_billing_risk', False)
-            ),
-            exclude_unknown=bool(getattr(args, 'exclude_unknown', False)),
-            on_run_created=lambda run_id: _emit_durable_run_id(
-                run_id, path=getattr(args, 'run_id_file', ''),
-            ),
+        from execution.sync_derive_reuse import (
+            analyze_derive_reuse,
+            analyze_sugarcube_derive_reuse,
+            format_derive_preview_lines,
+            load_verified_derive_source,
         )
-        run_budget = getattr(context, 'run_budget', None)
-        if isinstance(run_budget, dict) and run_budget:
-            snapshot['run_budget'] = dict(run_budget)
+        from execution import sync_run_budget as _srb
+        from providers.model_routing_reader import primary_profile_override
+
+        source_run_id = str(args.run)
+        preview_only = bool(getattr(args, 'preview', False))
+        profile_override = str(getattr(args, 'profile', '') or '')
+        reuse_on_model_change = bool(getattr(args, 'reuse_accepted_on_model_change', False))
+        reuse_frozen_context = not bool(getattr(args, 'no_reuse_frozen_context', False))
+        retry_unknown = bool(getattr(args, 'retry_unknown', False))
+        exclude_unknown = bool(getattr(args, 'exclude_unknown', False))
+        ack_risk = bool(getattr(args, 'ack_duplicate_billing_risk', False))
+        max_in_flight_override = int(getattr(args, 'max_in_flight', 0) or 0)
+        max_total_attempts_override = int(getattr(args, 'max_total_attempts', 0) or 0)
+        max_elapsed_seconds_override = int(getattr(args, 'max_elapsed_seconds', 0) or 0)
+        allow_segmented = bool(getattr(args, 'allow_segmented_run', False))
+
+        with primary_profile_override(profile_override):
+            if preview_only:
+                source_store = SyncRunStore(root_dir, source_run_id)
+                verified_source = load_verified_derive_source(source_store)
+                config = _read_translator_config_object()
+                engine = legacy.current_project_engine()
+                if engine == 'sugarcube':
+                    _sc_service, context = _prepare_sugarcube_sync(
+                        require_provider=False,
+                        max_total_attempts_override=max_total_attempts_override,
+                        max_elapsed_seconds_override=max_elapsed_seconds_override,
+                        max_in_flight_override=max_in_flight_override,
+                        allow_segmented_run=allow_segmented,
+                        derive_from_run_id=source_run_id,
+                        retry_unknown=retry_unknown,
+                        exclude_unknown=exclude_unknown,
+                        reuse_accepted_on_model_change=reuse_on_model_change,
+                    )
+                    scoped = context.adapter_snapshot.sync
+
+                    def _sc_valid(item_id, translation):
+                        if item_id not in scoped.occurrences or not isinstance(translation, str) or not translation.strip():
+                            return False
+                        return scoped.adapter.validate_translation(scoped.occurrences[item_id], translation).status == 'pass'
+
+                    resolved_policy = _srb.resolve_sync_run_policy(
+                        config,
+                        engine='sugarcube',
+                        max_total_attempts_override=(max_total_attempts_override or None),
+                        max_elapsed_seconds_override=(max_elapsed_seconds_override or None),
+                        max_in_flight_override=(max_in_flight_override or None),
+                        attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+                    )
+                    reuse_plan = getattr(context, 'derive_reuse_plan', None)
+                    if reuse_plan is None:
+                        reuse_plan = analyze_sugarcube_derive_reuse(
+                            verified_source,
+                            context.plan_build,
+                            current_policy=resolved_policy.policy.to_dict(),
+                            reuse_validator=_sc_valid,
+                            reuse_accepted_on_model_change=reuse_on_model_change,
+                            retry_unknown=retry_unknown,
+                            exclude_unknown=exclude_unknown,
+                            current_baseline_texts=getattr(context.plan_build, 'baseline_texts', None),
+                        )
+                else:
+                    context = legacy.prepare_sync_translation_execution_context(
+                        prepare=False,
+                        require_provider=False,
+                        persist_corrected_game_root=False,
+                        preflight=True,
+                    )
+                    resolved_policy = _srb.resolve_sync_run_policy(
+                        config,
+                        engine=engine,
+                        max_total_attempts_override=(max_total_attempts_override or None),
+                        max_elapsed_seconds_override=(max_elapsed_seconds_override or None),
+                        max_in_flight_override=(max_in_flight_override or None),
+                        attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+                    )
+                    reuse_plan = analyze_derive_reuse(
+                        verified_source,
+                        context.plan_build,
+                        context.captures,
+                        current_config_snapshot=context.config_snapshot,
+                        current_retrieval_dependencies=context.retrieval_dependencies,
+                        current_policy=resolved_policy.policy.to_dict(),
+                        reuse_validator=context.validate_reused_translation,
+                        reuse_accepted_on_model_change=reuse_on_model_change,
+                        reuse_frozen_context=reuse_frozen_context,
+                        retry_unknown=retry_unknown,
+                        exclude_unknown=exclude_unknown,
+                        retrieval_enabled=bool(legacy.sync_plan_retrieval_enabled()),
+                        resolve_analysis_text=legacy.current_sync_analysis_text,
+                    )
+                cur_plan_dict = context.plan_build.plan.to_dict()
+                profile_snap = dict(cur_plan_dict.get('model_profile_snapshot') or {})
+                budget_eval = _evaluate_durable_sync_budget(
+                    config=config,
+                    engine=engine,
+                    requests=context.plan_build.requests,
+                    profile_model=str(profile_snap.get('model') or ''),
+                    profile_provider=str(profile_snap.get('provider') or ''),
+                    sync_runs_dir=root_dir,
+                    max_total_attempts_override=max_total_attempts_override,
+                    max_elapsed_seconds_override=max_elapsed_seconds_override,
+                    max_in_flight_override=max_in_flight_override,
+                    attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+                    allow_segmented_run=allow_segmented,
+                    derive_from_run_id=source_run_id,
+                    retry_unknown=retry_unknown,
+                    reuse_summary_override=reuse_plan.to_derive_reuse_summary(),
+                )
+                payload = reuse_plan.to_preview_dict(run_budget=budget_eval.to_dict())
+                if not cli_contract.machine_output_active():
+                    for line in format_derive_preview_lines(payload):
+                        print(line)
+                    for line in _srb.format_run_budget_detail_lines(budget_eval.to_dict()):
+                        print(line)
+                return payload
+
+            derive_kwargs = {
+                'require_provider': True,
+                'derive_from_run_id': source_run_id,
+                'retry_unknown': retry_unknown,
+                'exclude_unknown': exclude_unknown,
+                'reuse_accepted_on_model_change': reuse_on_model_change,
+                'reuse_frozen_context': reuse_frozen_context,
+            }
+            if max_in_flight_override != 0:
+                derive_kwargs['max_in_flight_override'] = max_in_flight_override
+            if max_total_attempts_override != 0:
+                derive_kwargs['max_total_attempts_override'] = max_total_attempts_override
+            if max_elapsed_seconds_override != 0:
+                derive_kwargs['max_elapsed_seconds_override'] = max_elapsed_seconds_override
+            if allow_segmented:
+                derive_kwargs['allow_segmented_run'] = True
+            service, context = _durable_sync_production_service(**derive_kwargs)
+            reuse_plan = getattr(context, 'derive_reuse_plan', None)
+            budget_risk = getattr(context, 'budget_risk', None)
+            if budget_risk and budget_risk['severity'] == 'error':
+                is_sugarcube = legacy.current_project_engine() == 'sugarcube'
+                raise cli_contract.MachineContractError(
+                    budget_risk['message'], code_name='SYNC_RUN_BUDGET_EXHAUSTED',
+                    suggested_action=('configure_sugarcube_run_budget' if is_sugarcube else 'configure_sync_run_budget'),
+                    semantic_exit_code=cli_contract.EXIT_BLOCKED,
+                    details=context.run_budget,
+                )
+            snapshot = service.derive(
+                source_run_id,
+                context.plan_build,
+                reuse_policy={
+                    'reuse_accepted_on_model_change': reuse_on_model_change,
+                    'reuse_frozen_context': reuse_frozen_context,
+                },
+                reuse_plan=reuse_plan,
+                retry_unknown=retry_unknown,
+                ack_duplicate_billing_risk=ack_risk,
+                exclude_unknown=exclude_unknown,
+                on_run_created=lambda run_id: _emit_durable_run_id(
+                    run_id, path=getattr(args, 'run_id_file', ''),
+                ),
+            )
+            plan_prep_summary = getattr(context, 'plan_preparation_summary', None)
+            if isinstance(plan_prep_summary, dict) and plan_prep_summary:
+                snapshot['plan_preparation'] = dict(plan_prep_summary)
+            run_budget = getattr(context, 'run_budget', None)
+            if isinstance(run_budget, dict) and run_budget:
+                snapshot['run_budget'] = dict(run_budget)
     else:
         raise SystemExit(f'Unknown durable Sync command: {command}')
     _print_durable_sync_snapshot(snapshot)
@@ -27570,6 +27857,9 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
                        max_in_flight_override=int(getattr(args, 'max_in_flight', 0) or 0),
                        allow_segmented_run=bool(getattr(args, 'allow_segmented_run', False)),
                        derive_from_run_id=derive_from_run_id,
+                       reuse_accepted_on_model_change=bool(
+                           getattr(args, 'reuse_accepted_on_model_change', False)
+                       ),
                        queue_run=bool(getattr(args, 'queue_run', False)),
                    )[1])
     else:
@@ -27721,6 +28011,37 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
     if sugarcube_mode and not sugarcube_batch:
         run_budget_payload = context.run_budget
     elif not sugarcube_mode and strategy == model_profile.ExecutionStrategy.SYNC.value:
+        reuse_summary_override = None
+        if derive_from_run_id and hasattr(context, 'validate_reused_translation'):
+            from execution.sync_derive_reuse import analyze_derive_reuse, load_verified_derive_source
+            from execution.sync_run_store import SyncRunStore
+            from execution import sync_run_budget as _srb
+
+            verified_src = load_verified_derive_source(
+                SyncRunStore(_durable_sync_root_dir(), derive_from_run_id)
+            )
+            resolved_pol = _srb.resolve_sync_run_policy(
+                config,
+                engine=('rpgmaker_mv' if mv_mode else 'renpy'),
+                max_total_attempts_override=(int(getattr(args, 'max_total_attempts', 0) or 0) or None),
+                max_elapsed_seconds_override=(int(getattr(args, 'max_elapsed_seconds', 0) or 0) or None),
+                max_in_flight_override=(int(getattr(args, 'max_in_flight', 0) or 0) or None),
+                attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
+            )
+            reuse_plan = analyze_derive_reuse(
+                verified_src,
+                context.plan_build,
+                context.captures,
+                current_config_snapshot=getattr(context, 'config_snapshot', {}),
+                current_retrieval_dependencies=getattr(context, 'retrieval_dependencies', {}),
+                current_policy=resolved_pol.policy.to_dict(),
+                reuse_validator=context.validate_reused_translation,
+                reuse_accepted_on_model_change=bool(getattr(args, 'reuse_accepted_on_model_change', False)),
+                reuse_frozen_context=not bool(getattr(args, 'no_reuse_frozen_context', False)),
+                retrieval_enabled=bool(legacy.sync_plan_retrieval_enabled()),
+                resolve_analysis_text=legacy.current_sync_analysis_text,
+            )
+            reuse_summary_override = reuse_plan.to_derive_reuse_summary()
         budget_eval = _evaluate_durable_sync_budget(
             config=config,
             engine=('rpgmaker_mv' if mv_mode else 'renpy'),
@@ -27737,10 +28058,11 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
             derive_from_run_id=derive_from_run_id,
             reuse_validator=(
                 context.validate_reused_translation
-                if derive_from_run_id and hasattr(context, 'validate_reused_translation')
+                if derive_from_run_id and reuse_summary_override is None and hasattr(context, 'validate_reused_translation')
                 else None
             ),
-            match_by_id_only=bool(derive_from_run_id and legacy.sync_plan_retrieval_enabled()),
+            match_by_id_only=bool(derive_from_run_id and reuse_summary_override is None and legacy.sync_plan_retrieval_enabled()),
+            reuse_summary_override=reuse_summary_override,
         )
         run_budget_payload = budget_eval.to_dict()
         risks.extend(budget_eval.risks)
@@ -29869,6 +30191,13 @@ def build_machine_success_envelope(command, value, args):
 
     if command in DURABLE_SYNC_COMMANDS:
         snapshot = dict(value or {})
+        if command == 'sync-derive' and snapshot.get('preview_only') is True:
+            return cli_contract.success_envelope(
+                command,
+                status=str(snapshot.get('status') or 'preview'),
+                result=snapshot,
+                artifacts={},
+            )
         raw_artifacts = dict(snapshot.pop('artifacts', {}) or {})
         artifacts = _nonempty_artifacts(
             run_dir=raw_artifacts.get('run_dir'),

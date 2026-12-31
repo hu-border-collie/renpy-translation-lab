@@ -361,6 +361,10 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
             [item.label for item in commands if 'sync-resume <RUN>' in item.command],
         )
         self.assertTrue(any(
+            'sync-derive <RUN> --preview --exclude-unknown' in item.command
+            for item in commands
+        ))
+        self.assertTrue(any(
             'sync-derive' in item.command and '--run-id-file' in item.command
             for item in commands
         ))

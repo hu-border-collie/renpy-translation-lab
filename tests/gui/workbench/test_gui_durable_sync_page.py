@@ -266,6 +266,14 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.window._on_cli_stdout_line_ready(output)
         self.window._on_workflow_step_finished(exit_code)
 
+    def _finish_derive_preview(self, output: str, exit_code: int = 0) -> None:
+        from gui_qt.command_dispatch import CommandKind
+
+        self.window._active_command = CommandKind.SYNC_DERIVE_PREVIEW
+        self.window._command_dispatcher().clear_buffer(CommandKind.SYNC_DERIVE_PREVIEW)
+        self.window._on_cli_stdout_line_ready(output)
+        self.window._on_finished(exit_code)
+
     def _finish_preflight(self, *, confirmed: bool = True) -> None:
         payload = {
             "strategy": "sync",
@@ -519,11 +527,46 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.window.sync_translation_page.set_run_snapshot(
             snapshot(status="completed_with_errors", next_action="derive")
         )
-        with mock.patch("gui_qt.app.message_box_question", return_value="yes"):
-            self.window._on_derive_durable_sync()
+        self.window._on_derive_durable_sync()
         self.assertEqual(len(self.runner.calls), 1)
         self.assertEqual(
             self.runner.calls[0][1],
+            ["sync-derive", RUN_ID, "--preview", "--output", "json", "--non-interactive"],
+        )
+        preview_env = cli_contract.success_envelope(
+            "sync-derive",
+            status="preview",
+            result={
+                "preview_only": True,
+                "source_run_id": RUN_ID,
+                "engine": "renpy",
+                "model_change_detected": False,
+                "dimensions": {},
+                "summary": {
+                    "total_items": 10,
+                    "reusable_translation_items": 2,
+                    "opt_in_reusable_translation_items": 0,
+                    "retranslate_items": 8,
+                    "total_chunks": 2,
+                    "reused_complete_chunks": 0,
+                    "reused_partial_chunks": 1,
+                    "dispatch_chunks": 2,
+                    "retrieval_enabled": True,
+                    "reusable_retrieval_chunks": 2,
+                    "re_retrieve_chunks": 0,
+                    "estimated_new_embedding_chunks": 0,
+                },
+                "outcome_unknown": {"count": 0, "decision_required": False},
+            },
+        )
+        with mock.patch.object(
+            self.window, "_prompt_derive_options_from_preview", return_value={},
+        ):
+            self._finish_derive_preview(json.dumps(preview_env, ensure_ascii=False), exit_code=0)
+        QApplication.processEvents()
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(
+            self.runner.calls[1][1],
             ["sync-derive", RUN_ID, "--output", "json", "--non-interactive"],
         )
 
@@ -552,9 +595,9 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         QApplication.processEvents()
         ask.assert_called_once()
         self.assertEqual(ask.call_args.kwargs.get("default"), "no")
-        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(len(self.runner.calls), 3)
         self.assertEqual(
-            self.runner.calls[1][1],
+            self.runner.calls[2][1],
             ["sync-derive", RUN_ID, "--allow-segmented-run", "--output", "json", "--non-interactive"],
         )
 
@@ -1087,32 +1130,52 @@ class DurableSyncAppWiringTests(unittest.TestCase):
             ["sync-resume", RUN_ID, "--output", "json", "--non-interactive"],
         )
 
-    def test_derive_without_unknown_runs_plain_sync_derive(self) -> None:
+    def test_derive_without_unknown_runs_preview_then_sync_derive(self) -> None:
         self.window.sync_translation_page.set_run_snapshot(
             snapshot(status="failed", next_action="derive")
         )
-        with mock.patch("gui_qt.app.message_box_question", return_value="yes"):
-            self.window._on_derive_durable_sync()
+        self.window._on_derive_durable_sync()
 
         self.assertEqual(len(self.runner.calls), 1)
         self.assertEqual(
             self.runner.calls[0][1],
+            ["sync-derive", RUN_ID, "--preview", "--output", "json", "--non-interactive"],
+        )
+        preview_env = cli_contract.success_envelope(
+            "sync-derive",
+            status="preview",
+            result={"preview_only": True, "source_run_id": RUN_ID, "summary": {}, "outcome_unknown": {"count": 0}},
+        )
+        with mock.patch.object(
+            self.window, "_prompt_derive_options_from_preview", return_value={},
+        ):
+            self._finish_derive_preview(json.dumps(preview_env, ensure_ascii=False), exit_code=0)
+        QApplication.processEvents()
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(
+            self.runner.calls[1][1],
             ["sync-derive", RUN_ID, "--output", "json", "--non-interactive"],
         )
 
-    def test_derive_with_unknown_uses_explicit_exclude(self) -> None:
+    def test_derive_with_unknown_uses_explicit_exclude_after_preview(self) -> None:
         self.window.sync_translation_page.set_run_snapshot(
             snapshot(status="failed", next_action="derive", unknown=2)
         )
+        self.window._on_derive_durable_sync()
+        preview_env = cli_contract.success_envelope(
+            "sync-derive",
+            status="preview",
+            result={"preview_only": True, "source_run_id": RUN_ID, "summary": {}, "outcome_unknown": {"count": 2}},
+        )
         with mock.patch.object(
             self.window,
-            "_prompt_derive_options",
+            "_prompt_derive_options_from_preview",
             return_value={"exclude_unknown": True},
         ):
-            self.window._on_derive_durable_sync()
-
+            self._finish_derive_preview(json.dumps(preview_env, ensure_ascii=False), exit_code=0)
+        QApplication.processEvents()
         self.assertEqual(
-            self.runner.calls[0][1],
+            self.runner.calls[1][1],
             [
                 "sync-derive",
                 RUN_ID,
@@ -1121,6 +1184,179 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                 "json",
                 "--non-interactive",
             ],
+        )
+
+    def test_derive_model_change_and_no_reuse_context_flags_after_preview(self) -> None:
+        self._check_updated_derive_preview(model=True, refresh=True)
+
+    def test_derive_refresh_context_alone_recalculates_before_dispatch(self) -> None:
+        self._check_updated_derive_preview(model=False, refresh=True)
+
+    def test_derive_model_reuse_alone_can_cancel_new_budget(self) -> None:
+        self._check_updated_derive_preview(model=True, refresh=False, cancel=True)
+
+    def test_derive_failed_refresh_never_dispatches(self) -> None:
+        self._check_updated_derive_preview(model=False, refresh=True, fail=True)
+
+    def test_derive_stale_refresh_policy_never_dispatches(self) -> None:
+        self._check_updated_derive_preview(model=True, refresh=True, stale=True)
+
+    def _check_updated_derive_preview(self, *, model, refresh, cancel=False, fail=False, stale=False):
+        self.window.sync_translation_page.set_run_snapshot(
+            snapshot(status="completed_with_errors", next_action="derive")
+        )
+        with mock.patch.object(self.window, "_selected_translation_profile_id", return_value="new_effort"):
+            self.window._on_derive_durable_sync()
+        initial = {
+            "preview_only": True, "source_run_id": RUN_ID, "model_change_detected": model,
+            "summary": {"opt_in_reusable_translation_items": 3, "reusable_retrieval_chunks": 2},
+        }
+        options = {}
+        flags = ["--profile", "new_effort"]
+        if model:
+            options["reuse_accepted_on_model_change"] = True
+            flags.append("--reuse-accepted-on-model-change")
+        if refresh:
+            options["reuse_frozen_context"] = False
+            flags.append("--no-reuse-frozen-context")
+        with mock.patch.object(self.window, "_prompt_derive_options_from_preview", return_value=options):
+            self._finish_derive_preview(json.dumps(cli_contract.success_envelope(
+                "sync-derive", status="preview", result=initial,
+            )))
+        QApplication.processEvents()
+        suffix = [*flags, "--output", "json", "--non-interactive"]
+        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(self.runner.calls[1][1], ["sync-derive", RUN_ID, "--preview", *suffix])
+        if fail:
+            with mock.patch("gui_qt.app.message_box_information") as info:
+                self._finish_derive_preview("invalid", exit_code=1)
+            info.assert_called_once()
+            self.assertEqual(len(self.runner.calls), 2)
+            return
+
+        pending = 3 if refresh else 0
+        updated = {
+            **initial,
+            "reuse_policy": {"reuse_accepted_on_model_change": model, "reuse_frozen_context": not refresh},
+            "summary": {"total_items": 3, "reusable_translation_items": 3 - pending, "retranslate_items": pending},
+            "run_budget": {"run_kind": "derive", "pending_dispatch_items": pending},
+        }
+        if stale:
+            updated["reuse_policy"]["reuse_frozen_context"] = True
+            with mock.patch("gui_qt.app.message_box_information") as info:
+                self._finish_derive_preview(json.dumps(cli_contract.success_envelope(
+                    "sync-derive", status="preview", result=updated,
+                )))
+            info.assert_called_once()
+            self.assertEqual(len(self.runner.calls), 2)
+            return
+        with mock.patch("gui_qt.app.message_box_question", return_value="no" if cancel else "yes") as ask:
+            self._finish_derive_preview(json.dumps(cli_contract.success_envelope(
+                "sync-derive", status="preview", result=updated,
+            )))
+        QApplication.processEvents()
+        ask.assert_called_once()
+        self.assertIn(f"可直接复用 {3 - pending} 条，需翻译 {pending} 条", ask.call_args.args[2])
+        self.assertIn(f"待派发 {pending} 条", ask.call_args.args[2])
+        self.assertEqual(ask.call_args.kwargs["default"], "no")
+        self.assertEqual(len(self.runner.calls), 2 if cancel else 3)
+        if not cancel:
+            self.assertEqual(self.runner.calls[2][1], ["sync-derive", RUN_ID, *suffix])
+
+    def test_derive_preview_failure_stops_without_starting_derive(self) -> None:
+        self.window.sync_translation_page.set_run_snapshot(
+            snapshot(status="failed", next_action="derive")
+        )
+        self.window._on_derive_durable_sync()
+        error_env = cli_contract.error_envelope(
+            "sync-derive",
+            code="SYNC_RUN_STORAGE_ERROR",
+            message="source durable run failed integrity verification",
+        )
+        with mock.patch("gui_qt.app.message_box_information") as info:
+            self._finish_derive_preview(json.dumps(error_env, ensure_ascii=False), exit_code=1)
+        QApplication.processEvents()
+        info.assert_called_once()
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_unknown_in_scope_requires_explicit_retry_or_cancel(self) -> None:
+        from PySide6.QtWidgets import QDialog, QPushButton, QRadioButton
+
+        payload = {"outcome_unknown": {"count": 2, "in_scope_count": 1}}
+        def fake_exec(dialog):
+            exclude, retry = dialog.findChildren(QRadioButton)
+            confirm = dialog.findChild(QPushButton, "primary_btn")
+            self.assertFalse(exclude.isEnabled())
+            self.assertFalse(retry.isChecked())
+            self.assertFalse(confirm.isEnabled())
+            retry.click()
+            self.assertTrue(confirm.isEnabled())
+            return QDialog.DialogCode.Accepted
+
+        with mock.patch("gui_qt.app.QDialog.exec", new=fake_exec):
+            result = self.window._prompt_derive_options_from_preview(RUN_ID, payload)
+        self.assertEqual(result, {"retry_unknown": True})
+
+    def test_derive_preview_dialog_defaults_model_reuse_unchecked(self) -> None:
+        from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QPushButton
+
+        payload = {
+            "preview_only": True,
+            "source_run_id": RUN_ID,
+            "engine": "renpy",
+            "model_change_detected": True,
+            "model_comparison": {
+                "source": {"provider": "openai", "model": "demo-a", "reasoning_effort": "low"},
+                "current": {"provider": "openai", "model": "demo-a", "reasoning_effort": "high"},
+            },
+            "dimensions": {
+                "source_and_text": {"changed": False, "reasons": []},
+                "structure_protection": {"changed": False, "reasons": []},
+                "glossary_and_context": {"changed": False, "reasons": []},
+                "model_and_params": {"changed": True, "reasons": ["reasoning_effort_changed"]},
+                "run_policy": {"changed": False, "reasons": []},
+            },
+            "summary": {
+                "total_items": 10,
+                "reusable_translation_items": 0,
+                "opt_in_reusable_translation_items": 7,
+                "retranslate_items": 10,
+                "total_chunks": 2,
+                "reused_complete_chunks": 0,
+                "reused_partial_chunks": 0,
+                "dispatch_chunks": 2,
+                "retrieval_enabled": True,
+                "reusable_retrieval_chunks": 2,
+                "re_retrieve_chunks": 0,
+                "estimated_new_embedding_chunks": 0,
+            },
+            "outcome_unknown": {"count": 0, "decision_required": False},
+        }
+        observed: list[tuple[str, bool]] = []
+        labels: list[str] = []
+
+        def fake_exec(dialog):
+            for cb in dialog.findChildren(QCheckBox):
+                observed.append((cb.text(), cb.isChecked()))
+            for lbl in dialog.findChildren(QLabel):
+                labels.append(lbl.text())
+            button = dialog.findChild(QPushButton, "primary_btn")
+            for checkbox in dialog.findChildren(QCheckBox):
+                checkbox.click()
+                self.assertEqual(button.text(), "更新预览和预算")
+                checkbox.click()
+                self.assertEqual(button.text(), "复用结果新建任务")
+            return QDialog.DialogCode.Accepted
+
+        with mock.patch("gui_qt.app.QDialog.exec", new=fake_exec):
+            result = self.window._prompt_derive_options_from_preview(RUN_ID, payload)
+        self.assertEqual(result, {})
+        self.assertEqual(len(observed), 2)
+        self.assertFalse(observed[0][1])  # model-change reuse defaults unchecked
+        self.assertTrue(observed[1][1])   # frozen context reuse defaults checked
+        self.assertTrue(
+            any("全部重译" in text for text in labels),
+            labels,
         )
 
     def test_resume_requires_the_environment_check(self) -> None:
@@ -1272,10 +1508,18 @@ class DurableSyncAppWiringTests(unittest.TestCase):
                 "_durable_status_polling_supported",
                 return_value=True,
             ),
-            mock.patch("gui_qt.app.message_box_question", return_value="yes"),
+            mock.patch.object(
+                self.window, "_prompt_derive_options_from_preview", return_value={},
+            ),
         ):
             self.window._on_derive_durable_sync()
-            args = self.runner.calls[0][1]
+            preview_env = cli_contract.success_envelope(
+                "sync-derive",
+                status="preview",
+                result={"preview_only": True, "source_run_id": RUN_ID, "summary": {}, "outcome_unknown": {"count": 0}},
+            )
+            self._finish_derive_preview(json.dumps(preview_env, ensure_ascii=False), exit_code=0)
+            args = self.runner.calls[1][1]
             Path(args[args.index("--run-id-file") + 1]).write_text(
                 json.dumps({"run_id": derived_run_id}),
                 encoding="utf-8",
@@ -1287,9 +1531,9 @@ class DurableSyncAppWiringTests(unittest.TestCase):
             QApplication.processEvents()
 
         self.assertIsNone(self.window._durable_status_identity_dir)
-        self.assertEqual(len(self.runner.calls), 2)
+        self.assertEqual(len(self.runner.calls), 3)
         self.assertEqual(
-            self.runner.calls[1][1],
+            self.runner.calls[2][1],
             ["sync-status", "--run-id", derived_run_id, "--output", "json", "--non-interactive"],
         )
 
