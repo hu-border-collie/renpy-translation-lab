@@ -392,7 +392,7 @@ _MV_SUPPORTED_OPERATIONS = frozenset({
     'submit', 'recover-submit', 'status', 'download', 'probe', 'estimate-cost',
     'split', 'build-retry', 'merge-retry', 'quality-ack', 'quality-unack',
     'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-derive',
-    'sync-keywords', 'export-keywords', 'merge-keywords-to-glossary',
+    'sync-keywords', 'export-keywords', 'review-keywords', 'merge-keywords-to-glossary',
     'bootstrap-source-index', 'bootstrap-rag', 'check', 'apply', 'quality-report',
     'usage-report', 'usage-import',
 })

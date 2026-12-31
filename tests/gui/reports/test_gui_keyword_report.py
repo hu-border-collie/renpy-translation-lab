@@ -3,6 +3,7 @@ import unittest
 from gui_qt.reports.keyword_report import (
     summarize_keyword_export_output,
     summarize_keyword_result_from_manifest,
+    summarize_keyword_review_envelope,
     summarize_sync_keyword_manifest,
     summarize_sync_keyword_output,
 )
@@ -184,6 +185,100 @@ class GuiKeywordReportTests(unittest.TestCase):
         self.assertIn("待复核隔离候选：2 个去重 / 2 个原始", result_summary.facts)
         self.assertIn("整块重试：1 次", result_summary.facts)
         self.assertTrue(any("待复核 Markdown" in fact for fact in result_summary.facts))
+
+    def test_summarize_keyword_review_envelope_covers_done_warning_and_error(self):
+        done = summarize_keyword_review_envelope({
+            "ok": True,
+            "result": {
+                "manifest_path": "C:\\mv\\manifest.json",
+                "source_kind": "results_jsonl",
+                "source_path": "C:\\mv\\results.jsonl",
+                "summary": {
+                    "parsed_chunks": 2,
+                    "expected_chunks": 2,
+                    "candidate_count_raw": 4,
+                    "candidate_count_deduped": 2,
+                    "quarantined_candidate_count_raw": 0,
+                    "quarantined_candidate_count": 0,
+                    "chunk_summary_count": 2,
+                    "retry_needed_chunks": 0,
+                    "whole_chunk_retry_requests": 0,
+                },
+                "valid_candidates_raw": 4,
+                "valid_candidates_deduped": 2,
+                "quarantined_candidates_raw": 0,
+                "quarantined_candidates_deduped": 0,
+                "chunk_summaries": 2,
+                "retry_needed_chunks": 0,
+                "whole_chunk_retry_requests": 0,
+                "location_evidence": {
+                    "valid_with_locations": 2,
+                    "valid_with_cited_locations": 2,
+                    "valid_with_inferred_locations": 0,
+                    "quarantined_with_locations": 0,
+                    "chunk_summaries_with_locations": 2,
+                },
+            },
+        })
+        self.assertEqual(done.status, "done")
+        self.assertIn("已处理请求块：2/2", done.facts)
+        self.assertIn("合格候选：2 个去重 / 4 个原始", done.facts)
+        self.assertIn("待复核隔离候选：0 个去重 / 0 个原始", done.facts)
+        self.assertIn("剧情概要：2 条", done.facts)
+        self.assertIn("需重试请求块：0 个", done.facts)
+        self.assertTrue(any("定位证据：合格 2 条，隔离 0 条，概要 2 条" in fact for fact in done.facts))
+
+        warning = summarize_keyword_review_envelope({
+            "ok": True,
+            "result": {
+                "manifest_path": "C:\\mv\\manifest.json",
+                "source_kind": "checkpoint_completed",
+                "source_path": "C:\\mv\\keyword_checkpoint\\completed",
+                "summary": {
+                    "parsed_chunks": 1,
+                    "expected_chunks": 2,
+                    "quarantined_reason_counts": {"source_is_file_path": 2},
+                },
+                "valid_candidates_raw": 3,
+                "valid_candidates_deduped": 2,
+                "quarantined_candidates_raw": 2,
+                "quarantined_candidates_deduped": 1,
+                "chunk_summaries": 1,
+                "retry_needed_chunks": 1,
+                "retry_needed_reason_counts": {"missing_chunk_rows": 1},
+                "whole_chunk_retry_requests": 1,
+                "location_evidence": {
+                    "valid_with_locations": 2,
+                    "valid_with_cited_locations": 0,
+                    "valid_with_inferred_locations": 2,
+                    "quarantined_with_locations": 1,
+                    "chunk_summaries_with_locations": 1,
+                },
+                "review_jsonl_path": "C:\\out\\keyword_candidates_review.jsonl",
+            },
+        })
+        self.assertEqual(warning.status, "warning")
+        self.assertIn("合格候选：2 个去重 / 3 个原始", warning.facts)
+        self.assertIn("待复核隔离候选：1 个去重 / 2 个原始", warning.facts)
+        self.assertIn("需重试请求块：1 个（{'missing_chunk_rows': 1}）", warning.facts)
+        self.assertIn("历史整块重试：1 次", warning.facts)
+        self.assertTrue(any("文本推断 2" in fact for fact in warning.facts))
+        self.assertIn("待复核 JSONL：C:\\out\\keyword_candidates_review.jsonl", warning.facts)
+
+        failed = summarize_keyword_review_envelope(
+            {
+                "ok": False,
+                "error": {
+                    "code": "ENGINE_MANIFEST_MISMATCH",
+                    "message": "Engine mismatch.",
+                    "details": {"manifest_path": "C:\\mv\\manifest.json"},
+                },
+            },
+            exit_code=4,
+        )
+        self.assertEqual(failed.status, "failed")
+        self.assertIn("错误代码：ENGINE_MANIFEST_MISMATCH", failed.facts)
+        self.assertEqual(failed.message, "Engine mismatch.")
 
 if __name__ == "__main__":
     unittest.main()

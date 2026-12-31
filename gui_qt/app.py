@@ -222,6 +222,7 @@ from gui_qt.reports.keyword_merge_report import (
 )
 from gui_qt.reports.keyword_report import (
     summarize_keyword_result_from_manifest,
+    summarize_keyword_review_envelope,
     sync_keyword_progress_from_manifest,
     sync_keyword_progress_snapshot,
 )
@@ -9648,8 +9649,30 @@ class MainWindow(QMainWindow):
         )
         self._refresh_active_workbench_page(work_mode_spec(WorkMode.BATCH_TRANSLATION))
 
+    def _keyword_review_saved_state(
+        self,
+        *,
+        running: bool | None = None,
+    ) -> tuple[bool, str]:
+        """Return (enabled, reason) for read-only saved keyword review (#736)."""
+        from engine_adapters.project_config import engine_supports_operation
+
+        if running is None:
+            running = self._task_page_running_chrome()
+        if running:
+            return False, KEYWORD_CANDIDATE_COPY["review_running"]
+        state = getattr(self, "state", None)
+        game_root = str(state.get_game_root() or "") if state is not None else ""
+        if not game_root:
+            return False, KEYWORD_CANDIDATE_COPY["review_no_project"]
+        if not engine_supports_operation(self._active_project_engine(), "review-keywords"):
+            return False, KEYWORD_CANDIDATE_COPY["review_unsupported"]
+        return True, ""
+
     def _sync_keywords_page_controls(self, *, running: bool | None = None) -> None:
         """Mirror coordinator-owned keyword actions onto the real page."""
+        from engine_adapters.project_config import engine_supports_operation
+
         page = getattr(self, "keywords_page", None)
         if page is None:
             return
@@ -9675,7 +9698,10 @@ class MainWindow(QMainWindow):
         # #539: the standalone open entry mirrors the coordinator's project gate
         # and running lock, and the loaded candidate context stays visible.
         open_ready, open_message = self._keyword_candidate_open_state(running=running)
-        sugarcube = self._active_project_engine() == 'sugarcube'
+        engine = self._active_project_engine()
+        sugarcube = engine == 'sugarcube'
+        review_saved_visible = engine_supports_operation(engine, "review-keywords")
+        review_saved_ready, review_saved_message = self._keyword_review_saved_state(running=running)
         page.set_engine_chrome(
             start_label=KEYWORD_CANDIDATE_COPY["sugarcube_start"] if sugarcube else "提取关键词",
             mode_selector_visible=not sugarcube,
@@ -9695,6 +9721,9 @@ class MainWindow(QMainWindow):
             open_enabled=open_ready,
             open_message=open_message,
             codex_export_enabled=open_ready if sugarcube else False,
+            review_saved_enabled=review_saved_ready,
+            review_saved_visible=review_saved_visible,
+            review_saved_message=review_saved_message,
         )
         if workbench_nav_for_work_mode(mode) == WorkbenchNavItem.KEYWORDS:
             self._refresh_active_workbench_page(work_mode_spec(mode))
@@ -13363,7 +13392,100 @@ class MainWindow(QMainWindow):
         if action_id == "sugarcube_codex_keywords":
             self._start_sugarcube_keyword_screen(codex_only=True)
             return
+        if action_id == "review_saved_keywords":
+            self._on_review_saved_keywords()
+            return
         self._on_task_page_gate_action(action_id)
+
+    def _choose_keyword_review_manifest(self) -> str:
+        """Ask for a saved keyword manifest.json to review read-only (#736)."""
+        default_dir = self._keyword_candidate_default_dir()
+        latest_path, _latest = self._latest_keyword_extraction_manifest()
+        if latest_path:
+            default_dir = str(Path(latest_path).parent)
+        picked, _filter = QFileDialog.getOpenFileName(
+            self,
+            KEYWORD_CANDIDATE_COPY["review_dialog_title"],
+            default_dir,
+            KEYWORD_CANDIDATE_COPY["review_dialog_filter"],
+        )
+        return str(picked or "").strip()
+
+    def _on_review_saved_keywords(
+        self,
+        manifest_path: str = "",
+        *,
+        output_dir: str = "",
+    ) -> bool:
+        """Launch read-only ``review-keywords --output json`` for a saved manifest (#736)."""
+        ready, reason = self._keyword_review_saved_state()
+        if not ready:
+            message_box_information(
+                self,
+                KEYWORD_CANDIDATE_COPY["review_unavailable_title"],
+                reason,
+            )
+            return False
+        target = str(manifest_path or "").strip() or self._choose_keyword_review_manifest()
+        if not target:
+            return False
+        args = ["review-keywords", target, "--output", "json", "--non-interactive"]
+        if str(output_dir or "").strip():
+            args.extend(["--output-dir", str(output_dir).strip()])
+        self._pending_keyword_review_identity = self._readiness_task_identity()
+        started = bool(
+            self._start_cli_command(
+                CommandKind.REVIEW_KEYWORDS,
+                self.state.get_batch_script_path(),
+                args,
+            )
+        )
+        if not started:
+            self._pending_keyword_review_identity = None
+            return False
+        page = getattr(self, "keywords_page", None)
+        if page is not None:
+            page.set_workflow_status(
+                "running",
+                KEYWORD_CANDIDATE_COPY["review_running_heading"],
+                KEYWORD_CANDIDATE_COPY["review_running_message"],
+                [f"任务记录：{target}"],
+            )
+            page.set_project_ready(True)
+        return True
+
+    def _finish_review_keywords_command(self, exit_code: int, _buf: object = None) -> None:
+        requested_identity = getattr(self, "_pending_keyword_review_identity", None)
+        self._pending_keyword_review_identity = None
+        self._active_command = ""
+        self._set_task_running(False)
+        if requested_identity is not None and requested_identity != self._readiness_task_identity():
+            return
+        buf = self._command_dispatcher().buffer_for(CommandKind.REVIEW_KEYWORDS)
+        raw_stdout = buf.stdout_text()
+        raw_lines = buf.lines_text()
+        envelope = None
+        try:
+            envelope = cli_contract.parse_result_envelope(raw_stdout)
+        except ValueError:
+            envelope = None
+        update = summarize_keyword_review_envelope(
+            envelope,
+            exit_code=exit_code,
+            raw_output=raw_lines or raw_stdout,
+        )
+        page = getattr(self, "keywords_page", None)
+        if page is not None:
+            page.set_workflow_status(
+                update.status,
+                update.heading,
+                update.message,
+                update.facts,
+            )
+            page.set_project_ready(True)
+        self._set_workflow_update(update)
+        self._refresh_diagnostics_context()
+        self.statusBar().showMessage(update.heading, 8000)
 
     def _start_sugarcube_keyword_screen(self, *, codex_only: bool = False):
         ready, reason = self._keyword_candidate_open_state()
@@ -15467,6 +15589,12 @@ class MainWindow(QMainWindow):
                     kind=CommandKind.SUGARCUBE_KEYWORDS,
                     capture_stdout=True,
                     on_finished=lambda _code, _buf: self._finish_sugarcube_keyword_screen(),
+                ),
+                CommandSpec(
+                    kind=CommandKind.REVIEW_KEYWORDS,
+                    capture_stdout=True,
+                    capture_lines=True,
+                    on_finished=self._finish_review_keywords_command,
                 ),
                 CommandSpec(
                     kind=CommandKind.SUGARCUBE_MACRO_DRAFT,

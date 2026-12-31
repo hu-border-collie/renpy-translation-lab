@@ -407,7 +407,12 @@ def build_cli_commands(
     if engine == 'rpgmaker_mv' and (
         not manifest_path or (manifest.get('translation_plan') or {}).get('execution_strategy') != 'gemini_batch'
     ):
-        return mv_cli_commands(python_exe, batch_script_path)
+        return mv_cli_commands(
+            python_exe,
+            batch_script_path,
+            manifest_path=manifest_path,
+            manifest=manifest,
+        )
     if is_work_manifest(manifest):
         return [DiagnosticsCommand(
             label=label,
@@ -1562,8 +1567,19 @@ def _usage_report_command(
     ]
 
 
-def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[DiagnosticsCommand]:
+def mv_cli_commands(
+    python_exe: str,
+    batch_script_path: str,
+    *,
+    manifest_path: str = '',
+    manifest: dict[str, object] | None = None,
+) -> list[DiagnosticsCommand]:
     """Only advertise the actual MV product routes."""
+    kw_manifest = (
+        manifest_path
+        if manifest_path and isinstance(manifest, dict) and manifest.get('mode') == 'keyword_extraction'
+        else '<MANIFEST>'
+    )
     commands = [
         ('MV 自动识别与项目准备检查', ['doctor']),
         ('MV 覆盖与重复事件复用计数', ['coverage-status', '--output', 'json']),
@@ -1575,8 +1591,11 @@ def mv_cli_commands(python_exe: str, batch_script_path: str) -> list[Diagnostics
         ('导入覆盖审阅', ['coverage-review-import', '--file', '<REVIEW.json>']),
         ('预览审定术语合并', ['merge-keywords-to-glossary', '<CANDIDATES.jsonl>', '--dry-run', '--yes']),
         ('MV 同步关键词与概要', ['sync-keywords']),
-        ('继续 MV 同步关键词（复用有效成果，仅补缺失、失败与不完整块）', ['sync-keywords', '--resume', '<MANIFEST>']),
-        ('确认重试结果未知的关键词请求', ['sync-keywords', '--resume', '<MANIFEST>', '--retry-unknown']),
+        ('继续 MV 同步关键词（复用有效成果，仅补缺失、失败与不完整块）', ['sync-keywords', '--resume', kw_manifest]),
+        ('确认重试结果未知的关键词请求', ['sync-keywords', '--resume', kw_manifest, '--retry-unknown']),
+        ('导出 MV 关键词报告', ['export-keywords', kw_manifest]),
+        ('离线复核关键词证据（只读）', ['review-keywords', kw_manifest]),
+        ('离线复核并另存关键词报告（只读）', ['review-keywords', kw_manifest, '--output-dir', '<OUTPUT_DIR>']),
         (BOOTSTRAP_PROGRESS_COPY['source_command'], ['bootstrap-source-index', '--skip-prepare', '--output', 'json']),
         (BOOTSTRAP_PROGRESS_COPY['mv_source_index_retry_command'], [
             'bootstrap-source-index', '--strategy', '<sync|gemini_batch>', '--retry-unknown-source-index',

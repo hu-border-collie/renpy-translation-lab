@@ -11,6 +11,8 @@
     "quarantined_reason_counts": {},
     "whole_chunk_retry_requests": 0,
     "retry_reason_counts": {},
+    "retry_needed_chunks": 0,
+    "retry_needed_reason_counts": {},
     "chunk_row_errors": 0,
     "unknown_chunk_keys": 0,
     "missing_response_chunks": 0,

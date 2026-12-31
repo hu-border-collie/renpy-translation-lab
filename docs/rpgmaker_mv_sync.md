@@ -227,9 +227,19 @@ Story Memory、Project Analysis 注入、Batch 关键词、修订和外部 Agent
 ```powershell
 python gemini_translate_batch.py sync-keywords --limit 3 --output json
 python gemini_translate_batch.py sync-keywords --resume <MANIFEST> --output json
+python gemini_translate_batch.py review-keywords <MANIFEST> --output json
+python gemini_translate_batch.py review-keywords <MANIFEST> --output-dir <OUTPUT_DIR> --output json
 python gemini_translate_batch.py bootstrap-source-index --skip-prepare --output json
 python gemini_translate_batch.py bootstrap-rag --skip-prepare --output json
 ```
+
+对已保存的旧、新 MV 关键词包（`results.jsonl` 或中断后仅留存 `keyword_checkpoint/completed/` 的检查点），
+可使用 `review-keywords <MANIFEST>` 执行只读离线证据复核。该命令零模型调用，不会修改原始
+`manifest.json`、检查点、结果文件、`glossary.json` 或源包；同时区分去重前后的合格与隔离计数、
+`retry_needed_chunks`（需重试块数与原因）以及 `whole_chunk_retry_requests`（历史整块重试请求数），
+并在 JSONL/Markdown 报告中保留类型化 JSON 定位证据（旧式无引用 ID 候选保持 `source_item_ids=[]`，
+文本推断定位单独记录在 `inferred_source_locations`）。`--output-dir` 必须独立于原任务包与 MV `source_root`，
+且不会覆盖已有同名报告文件。
 
 `sync-keywords` 每个响应返回后即保存检查点，停止后可通过 `--resume <MANIFEST>` 继续；
 先恢复有效结果，只把缺失、失败和不完整块列入待补队列，进度分母只统计待补块。

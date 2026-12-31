@@ -85,6 +85,18 @@ class CliDiscoveryTests(unittest.TestCase):
         self.assertFalse(
             commands["sync-revisions"]["requires_explicit_target_in_agent_mode"]
         )
+        review_kw = commands["review-keywords"]
+        self.assertTrue(review_kw["machine_output"])
+        self.assertTrue(review_kw["supports_json"])
+        self.assertTrue(review_kw["supports_strict_exit_codes"])
+        self.assertTrue(review_kw["supports_non_interactive"])
+        self.assertTrue(review_kw["supports_compact"])
+        self.assertTrue(review_kw["supports_fields"])
+        self.assertTrue(review_kw["supports_output_file"])
+        self.assertTrue(review_kw["requires_explicit_target_in_agent_mode"])
+        review_schema = cli_discovery.command_schema(parser, "review-keywords")
+        review_args = {item["name"]: item for item in review_schema["arguments"]}
+        self.assertIn("output_dir", review_args)
 
     def test_schema_exports_live_argument_contract(self):
         stdout = io.StringIO()

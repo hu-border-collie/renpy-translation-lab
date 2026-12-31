@@ -24,6 +24,7 @@ class CommandKind(StrEnum):
     TRANSLATE_PREFLIGHT = "translate_preflight"
     SUGARCUBE_BATCH = "sugarcube_batch"
     SUGARCUBE_KEYWORDS = "sugarcube_keywords"
+    REVIEW_KEYWORDS = "review_keywords"
     SUGARCUBE_MACRO_DRAFT = "sugarcube_macro_draft"
     PROFILE_PROBE = "profile_probe"
     PROFILE_MODELS = "profile_models"

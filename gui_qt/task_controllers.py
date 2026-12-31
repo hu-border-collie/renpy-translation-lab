@@ -195,7 +195,7 @@ class KeywordTaskController(TaskController):
 
     name = "keyword"
     modes = (WorkMode.KEYWORD_EXTRACTION, WorkMode.SYNC_KEYWORD_EXTRACTION)
-    commands = (CommandKind.SUGARCUBE_KEYWORDS,)
+    commands = (CommandKind.SUGARCUBE_KEYWORDS, CommandKind.REVIEW_KEYWORDS)
 
     def __init__(
         self,

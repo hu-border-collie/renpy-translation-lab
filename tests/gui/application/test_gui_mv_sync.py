@@ -389,6 +389,204 @@ class GuiMvSyncTests(unittest.TestCase):
         self.assertTrue(settings_schema._existing_raw_accepted_by_runtime(field, 'context_metadata.json', 'context_metadata.json'))
         self.assertFalse(settings_schema._existing_raw_accepted_by_runtime(field, 123, ''))
 
+    def test_mv_diagnostics_and_gui_offline_review_match_cli_core(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        import gemini_translate_batch as batch
+        from gui_qt.command_dispatch import CommandKind
+
+        # Diagnostics advertise review-keywords generically and bound to MV keyword manifests.
+        generic_cmds = diagnostics_context.mv_cli_commands('python', 'batch.py')
+        generic_text = '\n'.join(cmd.command for cmd in generic_cmds)
+        self.assertIn('review-keywords <MANIFEST>', generic_text)
+        self.assertIn('review-keywords <MANIFEST> --output-dir <OUTPUT_DIR>', generic_text)
+
+        pkg = self.root / 'gui_mv_kw_pkg'
+        pkg.mkdir()
+        manifest_path = pkg / 'manifest.json'
+        results_path = pkg / 'results.jsonl'
+        locator = {
+            'engine': 'rpgmaker_mv',
+            'schema_version': 1,
+            'locator': {'file_rel_path': 'data/Map001.json', 'json_path': ['events', 1, 'list', 0, 'parameters', 0]},
+        }
+        new_resp = json.dumps({
+            'candidates': [
+                {'source': 'Copper Compass', 'suggested_target': '铜罗盘', 'category': 'item',
+                 'confidence': 0.9, 'evidence': 's1', 'source_item_ids': ['s1']},
+                {'source': 'data/Map001.json', 'suggested_target': '地图', 'category': 'other',
+                 'confidence': 0.8, 'evidence': 's1', 'source_item_ids': ['s1']},
+            ],
+            'chunk_summary': '摘要',
+            'summary_evidence_item_ids': ['s1'],
+        }, ensure_ascii=False)
+        old_resp = json.dumps([
+            {'source': 'Copper Compass', 'suggested_target': '铜罗盘', 'category': 'item',
+             'confidence': 0.9, 'evidence': 's1'},
+            {'source': 'data/Map001.json', 'suggested_target': '地图', 'category': 'other',
+             'confidence': 0.8, 'evidence': 's1'},
+        ], ensure_ascii=False)
+        manifest_data = {
+            'version': 2,
+            'mode': 'keyword_extraction',
+            'execution': 'sync',
+            'result_jsonl_path': str(results_path),
+            'mv_preprocessing_identity': {'fixture': 'gui'},
+            'chunks': [{
+                'key': 'kw-1',
+                'file_rel_path': 'data/Map001.json',
+                'chunk_index': 1,
+                'items': [{'id': 's1', 'file_rel_path': 'data/Map001.json',
+                           'text': 'Bring the Copper Compass.', 'source_locator': locator}],
+            }],
+        }
+        bound_cmds = diagnostics_context.build_cli_commands(
+            python_exe='python',
+            batch_script_path='batch.py',
+            manifest_path=str(manifest_path),
+            manifest=manifest_data,
+            engine='rpgmaker_mv',
+        )
+        bound_text = '\n'.join(cmd.command for cmd in bound_cmds)
+        self.assertIn(f'review-keywords {manifest_path}', bound_text)
+        self.assertIn(f'export-keywords {manifest_path}', bound_text)
+
+        # SugarCube hides the review_saved_btn; MV shows and enables it.
+        self.window._set_work_mode(WorkMode.SYNC_KEYWORD_EXTRACTION, refresh_manifest_writeback=False)
+        self.window._context_library_config_snapshot = {'engine': 'sugarcube'}
+        self.window._sync_keywords_page_controls(running=False)
+        self.assertTrue(self.window.keywords_page.review_saved_btn.isHidden())
+
+        self.window._context_library_config_snapshot = self.config
+        self.window._sync_keywords_page_controls(running=False)
+        self.assertFalse(self.window.keywords_page.review_saved_btn.isHidden())
+        self.assertTrue(self.window.keywords_page.review_saved_btn.isEnabled())
+
+        # Verify both new and old saved MV results through real CLI envelope -> GUI finish handler.
+        glossary_path = self.root / 'target' / 'glossary.json'
+        glossary_path.write_text('{"preserve_terms":[],"normalize_map":{}}', encoding='utf-8')
+        for label, resp_text, expect_inferred in (
+            ('new', new_resp, False),
+            ('old', old_resp, True),
+        ):
+            with self.subTest(kind=label):
+                results_path.write_text(json.dumps({
+                    'key': 'kw-1',
+                    'response': {'candidates': [{'content': {'parts': [{'text': resp_text}]}}]},
+                }, ensure_ascii=False) + '\n', encoding='utf-8')
+                manifest_path.write_text(json.dumps(manifest_data, ensure_ascii=False), encoding='utf-8')
+                before_manifest = manifest_path.read_bytes()
+                before_results = results_path.read_bytes()
+                before_glossary = glossary_path.read_bytes()
+
+                with mock.patch.object(self.window, '_start_cli_command', return_value=True) as start:
+                    self.assertTrue(self.window._on_review_saved_keywords(str(manifest_path)))
+                self.assertEqual(start.call_args.args[0], CommandKind.REVIEW_KEYWORDS)
+                cli_args = start.call_args.args[2]
+                self.assertEqual(cli_args[:4], ['review-keywords', str(manifest_path), '--output', 'json'])
+
+                stdout_buf = io.StringIO()
+                with (
+                    mock.patch.object(batch.legacy, 'TRANSLATOR_CONFIG', str(self.config_file)),
+                    mock.patch.object(batch.legacy, 'CONFIG_FILE', str(self.root / 'no-api-keys.json')),
+                    mock.patch.object(batch, 'run_sync_request', side_effect=AssertionError('no model calls')),
+                    redirect_stdout(stdout_buf),
+                    redirect_stderr(io.StringIO()),
+                ):
+                    code = batch.main(cli_args)
+                self.assertEqual(code, 0)
+                buf = self.window._command_dispatcher().buffer_for(CommandKind.REVIEW_KEYWORDS)
+                buf.clear()
+                buf.stdout_lines.extend(stdout_buf.getvalue().splitlines())
+                self.window._finish_review_keywords_command(code, buf)
+
+                facts = self.window.keywords_page.status_section.facts_label.text()
+                self.assertIn('已处理请求块：1/1', facts)
+                self.assertIn('合格候选：1 个去重 / 1 个原始', facts)
+                self.assertIn('待复核隔离候选：1 个去重 / 1 个原始', facts)
+                if expect_inferred:
+                    self.assertIn('文本推断 1', facts)
+                self.assertEqual(manifest_path.read_bytes(), before_manifest)
+                self.assertEqual(results_path.read_bytes(), before_results)
+                self.assertEqual(glossary_path.read_bytes(), before_glossary)
+
+    def test_review_saved_keywords_start_failure_keeps_page_status_and_clears_identity(self):
+        from gui_qt.command_dispatch import CommandKind
+        from gui_qt.user_copy import KEYWORD_CANDIDATE_COPY
+
+        pkg = self.root / 'gui_mv_kw_fail'
+        pkg.mkdir()
+        manifest_path = pkg / 'manifest.json'
+        manifest_path.write_text('{}', encoding='utf-8')
+        self.window._set_work_mode(WorkMode.SYNC_KEYWORD_EXTRACTION, refresh_manifest_writeback=False)
+        self.window._context_library_config_snapshot = self.config
+        self.window.keywords_page.set_workflow_status(
+            'done',
+            '保留状态',
+            '启动失败不应覆盖',
+            ['保留事实'],
+        )
+        status_section = self.window.keywords_page.status_section
+
+        with mock.patch.object(self.window, '_start_cli_command', return_value=False) as start:
+            started = self.window._on_review_saved_keywords(str(manifest_path))
+
+        self.assertFalse(started)
+        self.assertEqual(start.call_args.args[0], CommandKind.REVIEW_KEYWORDS)
+        self.assertIsNone(getattr(self.window, '_pending_keyword_review_identity', None))
+        self.assertNotEqual(
+            status_section.status_badge.text(),
+            KEYWORD_CANDIDATE_COPY['review_running_heading'],
+        )
+        self.assertEqual(status_section.status_badge.text(), '保留状态')
+        self.assertEqual(status_section.facts_label.text(), '保留事实')
+
+    def test_review_saved_keywords_stale_finish_resets_running_without_overwriting_page(self):
+        from gui_qt.command_dispatch import CommandKind
+
+        pkg = self.root / 'gui_mv_kw_stale'
+        pkg.mkdir()
+        manifest_path = pkg / 'manifest.json'
+        manifest_path.write_text('{}', encoding='utf-8')
+        self.window._set_work_mode(WorkMode.SYNC_KEYWORD_EXTRACTION, refresh_manifest_writeback=False)
+        self.window._context_library_config_snapshot = self.config
+
+        identity_a = ('proj-a', WorkMode.SYNC_KEYWORD_EXTRACTION, '', '', 1)
+        identity_b = ('proj-b', WorkMode.SYNC_KEYWORD_EXTRACTION, '', '', 2)
+        with (
+            mock.patch.object(self.window, '_readiness_task_identity', return_value=identity_a),
+            mock.patch.object(self.window, '_start_cli_command', return_value=True),
+        ):
+            self.assertTrue(self.window._on_review_saved_keywords(str(manifest_path)))
+
+        self.assertEqual(self.window._pending_keyword_review_identity, identity_a)
+        self.window._active_command = CommandKind.REVIEW_KEYWORDS.value
+        self.window._set_task_running(True)
+        self.window.keywords_page.set_workflow_status(
+            'done',
+            '新项目状态',
+            '新项目说明',
+            ['新项目事实'],
+        )
+        buf = self.window._command_dispatcher().buffer_for(CommandKind.REVIEW_KEYWORDS)
+        buf.clear()
+        buf.stdout_lines.append(json.dumps({
+            'ok': True,
+            'command': 'review-keywords',
+            'result': {'summary': '旧项目结果'},
+        }, ensure_ascii=False))
+
+        with mock.patch.object(self.window, '_readiness_task_identity', return_value=identity_b):
+            self.window._finish_review_keywords_command(0, buf)
+
+        self.assertIsNone(self.window._pending_keyword_review_identity)
+        self.assertEqual(self.window._active_command, '')
+        self.assertFalse(bool(self.window._task_running))
+        status_section = self.window.keywords_page.status_section
+        self.assertEqual(status_section.status_badge.text(), '新项目状态')
+        self.assertEqual(status_section.message_label.text(), '新项目说明')
+        self.assertEqual(status_section.facts_label.text(), '新项目事实')
+
 
 if __name__ == '__main__':
     unittest.main()

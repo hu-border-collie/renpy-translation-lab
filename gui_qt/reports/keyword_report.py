@@ -12,7 +12,7 @@ from gui_qt.reports.progress_display import (
 from gui_qt.workflows.translation_workflow import WorkflowUpdate
 from gui_qt.reports.sync_usage_report import collect_sync_usage_facts
 from gui_qt.reports.workflow_progress import WorkflowProgressState, strip_progress_eta_suffix
-from gui_qt.user_copy import MODEL_CONTRACT_COPY, PROGRESS_DISPLAY_COPY, SYNC_KEYWORD_COPY
+from gui_qt.user_copy import KEYWORD_CANDIDATE_COPY, MODEL_CONTRACT_COPY, PROGRESS_DISPLAY_COPY, SYNC_KEYWORD_COPY
 
 
 def _count(value: object) -> int | None:
@@ -426,6 +426,145 @@ def _collect_sync_facts(output: str) -> list[str]:
         facts.append(SYNC_KEYWORD_COPY['peak_concurrency'].format(peak_in_flight=int(peak.group(1))))
     facts.extend(collect_sync_usage_facts(output))
     return facts
+
+
+def summarize_keyword_review_envelope(
+    envelope: dict[str, object] | None,
+    *,
+    exit_code: int = 0,
+    raw_output: str = "",
+) -> WorkflowUpdate:
+    """Summarize a read-only ``review-keywords --output json`` envelope (#736)."""
+    if not isinstance(envelope, dict):
+        return WorkflowUpdate(
+            status="failed",
+            heading=KEYWORD_CANDIDATE_COPY["review_failed_heading"],
+            message=KEYWORD_CANDIDATE_COPY["review_failed_message"],
+            facts=[raw_output.strip()] if raw_output.strip() else [],
+        )
+    if exit_code != 0 or not envelope.get("ok"):
+        error = envelope.get("error") if isinstance(envelope.get("error"), dict) else {}
+        code = str(error.get("code") or "").strip()
+        msg = str(error.get("message") or "").strip() or KEYWORD_CANDIDATE_COPY["review_failed_message"]
+        facts = [f"错误代码：{code}"] if code else []
+        details = error.get("details")
+        if isinstance(details, dict) and details.get("manifest_path"):
+            facts.append(f"任务记录：{details['manifest_path']}")
+        return WorkflowUpdate(
+            status="failed",
+            heading=KEYWORD_CANDIDATE_COPY["review_failed_heading"],
+            message=msg,
+            facts=facts,
+        )
+
+    result = envelope.get("result") if isinstance(envelope.get("result"), dict) else {}
+    summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+    parsed = _count(summary.get("parsed_chunks")) or 0
+    expected = _count(summary.get("expected_chunks")) or 0
+    valid_deduped = _count(result.get("valid_candidates_deduped"))
+    if valid_deduped is None:
+        valid_deduped = _count(result.get("valid_candidates")) or 0
+    valid_raw = _count(result.get("valid_candidates_raw"))
+    if valid_raw is None:
+        valid_raw = _count(summary.get("candidate_count_raw"))
+    if valid_raw is None:
+        valid_raw = valid_deduped
+
+    quarantined_deduped = _count(result.get("quarantined_candidates_deduped"))
+    if quarantined_deduped is None:
+        quarantined_deduped = _count(result.get("quarantined_candidates")) or 0
+    quarantined_raw = _count(result.get("quarantined_candidates_raw"))
+    if quarantined_raw is None:
+        quarantined_raw = _count(summary.get("quarantined_candidate_count_raw"))
+    if quarantined_raw is None:
+        quarantined_raw = quarantined_deduped
+
+    chunk_summaries = _count(result.get("chunk_summaries"))
+    if chunk_summaries is None:
+        chunk_summaries = _count(summary.get("chunk_summary_count")) or 0
+
+    retry_needed = _count(result.get("retry_needed_chunks"))
+    if retry_needed is None:
+        retry_needed = _count(summary.get("retry_needed_chunks")) or 0
+    retry_needed_reasons = result.get("retry_needed_reason_counts")
+    if not isinstance(retry_needed_reasons, dict):
+        retry_needed_reasons = summary.get("retry_needed_reason_counts")
+    historical_retries = _count(result.get("whole_chunk_retry_requests"))
+    if historical_retries is None:
+        historical_retries = _count(summary.get("whole_chunk_retry_requests")) or 0
+
+    facts: list[str] = []
+    manifest_path = str(result.get("manifest_path") or "").strip()
+    if manifest_path:
+        facts.append(f"任务记录：{manifest_path}")
+    source_kind = str(result.get("source_kind") or "").strip()
+    source_path = str(result.get("source_path") or "").strip()
+    if source_kind or source_path:
+        label = f"{source_kind} · {source_path}" if (source_kind and source_path) else (source_kind or source_path)
+        facts.append(f"复核来源：{label}")
+    facts.append(f"已处理请求块：{parsed}/{expected}")
+    facts.append(f"合格候选：{valid_deduped:,} 个去重 / {valid_raw:,} 个原始")
+    facts.append(f"待复核隔离候选：{quarantined_deduped:,} 个去重 / {quarantined_raw:,} 个原始")
+    facts.append(f"剧情概要：{chunk_summaries:,} 条")
+    if isinstance(retry_needed_reasons, dict) and retry_needed_reasons:
+        facts.append(f"需重试请求块：{retry_needed} 个（{retry_needed_reasons}）")
+    else:
+        facts.append(f"需重试请求块：{retry_needed} 个")
+    if historical_retries > 0:
+        facts.append(f"历史整块重试：{historical_retries} 次")
+
+    quarantine_reasons = summary.get("quarantined_reason_counts")
+    if isinstance(quarantine_reasons, dict) and quarantine_reasons:
+        facts.append(f"隔离原因：{quarantine_reasons}")
+
+    loc_ev = result.get("location_evidence")
+    if isinstance(loc_ev, dict):
+        valid_loc = _count(loc_ev.get("valid_with_locations")) or 0
+        cited_loc = _count(loc_ev.get("valid_with_cited_locations")) or 0
+        inferred_loc = _count(loc_ev.get("valid_with_inferred_locations")) or 0
+        quarantined_loc = _count(loc_ev.get("quarantined_with_locations")) or 0
+        summary_loc = _count(loc_ev.get("chunk_summaries_with_locations")) or 0
+        if any((valid_loc, quarantined_loc, summary_loc)):
+            if inferred_loc:
+                facts.append(
+                    f"定位证据：合格 {valid_loc} 条（显式引用 {cited_loc} / 文本推断 {inferred_loc}），"
+                    f"隔离 {quarantined_loc} 条，概要 {summary_loc} 条"
+                )
+            else:
+                facts.append(
+                    f"定位证据：合格 {valid_loc} 条，隔离 {quarantined_loc} 条，概要 {summary_loc} 条"
+                )
+
+    for key, label in (
+        ("jsonl_path", "合格候选 JSONL"),
+        ("markdown_path", "合格候选 Markdown"),
+        ("review_jsonl_path", "待复核 JSONL"),
+        ("review_markdown_path", "待复核 Markdown"),
+        ("summary_jsonl_path", "概要 JSONL"),
+        ("summary_markdown_path", "概要 Markdown"),
+    ):
+        path = result.get(key)
+        if isinstance(path, str) and path.strip():
+            facts.append(f"{label}：{path.strip()}")
+
+    needs_attention = retry_needed > 0 or quarantined_deduped > 0
+    heading = (
+        KEYWORD_CANDIDATE_COPY["review_warning_heading"]
+        if needs_attention
+        else KEYWORD_CANDIDATE_COPY["review_done_heading"]
+    )
+    message = (
+        f"已只读复核 {parsed}/{expected} 个请求块：合格 {valid_deduped:,} 条（原始 {valid_raw:,}），"
+        f"隔离 {quarantined_deduped:,} 条（原始 {quarantined_raw:,}），"
+        f"摘要 {chunk_summaries:,} 条，需重试 {retry_needed} 块。"
+        "未调用模型，未修改原始任务包或词表。"
+    )
+    return WorkflowUpdate(
+        status="warning" if needs_attention else "done",
+        heading=heading,
+        message=message,
+        facts=facts,
+    )
 
 
 def _contract_unresolved_count(output: str) -> int:

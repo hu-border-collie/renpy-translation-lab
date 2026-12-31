@@ -114,6 +114,13 @@ class KeywordsPage(QFrame):
         self.open_candidates_btn.clicked.connect(self._trigger_open_candidates)
         self.actions.add_action(self.open_candidates_btn, min_width=124)
 
+        self.review_saved_btn = QPushButton(KEYWORD_CANDIDATE_COPY["review_action"])
+        self.review_saved_btn.setObjectName("keywords_review_saved_btn")
+        self.review_saved_btn.setEnabled(False)
+        self.review_saved_btn.setToolTip(KEYWORD_CANDIDATE_COPY["review_tooltip"])
+        self.review_saved_btn.clicked.connect(self._trigger_review_saved)
+        self.actions.add_action(self.review_saved_btn, min_width=116)
+
         self.merge_btn = QPushButton(KEYWORD_CANDIDATE_COPY["merge_action"])
         self.merge_btn.setObjectName("keywords_merge_btn")
         self.merge_btn.setEnabled(False)
@@ -235,6 +242,7 @@ class KeywordsPage(QFrame):
             self.codex_export_btn.setEnabled(False)
             self.resume_btn.setEnabled(False)
             self.open_candidates_btn.setEnabled(False)
+            self.review_saved_btn.setEnabled(False)
             self.merge_btn.setEnabled(False)
 
     def set_stop_label(self, text: str) -> None:
@@ -260,6 +268,7 @@ class KeywordsPage(QFrame):
             (self.start_btn, "language", "on_accent"),
             (self.resume_btn, "player-play", "default"),
             (self.stop_btn, "player-stop", "danger"),
+            (self.review_saved_btn, "file-text", "default"),
             (self.merge_btn, "file-import", "default"),
         ):
             if isinstance(button, QPushButton):
@@ -277,6 +286,9 @@ class KeywordsPage(QFrame):
         open_enabled: bool = True,
         open_message: str = "",
         codex_export_enabled: bool = False,
+        review_saved_enabled: bool = False,
+        review_saved_visible: bool = True,
+        review_saved_message: str = "",
     ) -> None:
         self.start_btn.setEnabled(start_enabled and not self._running)
         self.codex_export_btn.setEnabled(codex_export_enabled and not self._running)
@@ -289,6 +301,11 @@ class KeywordsPage(QFrame):
         self.open_candidates_btn.setEnabled(open_enabled and not self._running)
         self.open_candidates_btn.setToolTip(
             open_message or KEYWORD_CANDIDATE_COPY["open_tooltip"]
+        )
+        self.review_saved_btn.setVisible(review_saved_visible)
+        self.review_saved_btn.setEnabled(review_saved_enabled and not self._running)
+        self.review_saved_btn.setToolTip(
+            review_saved_message or KEYWORD_CANDIDATE_COPY["review_tooltip"]
         )
         self.merge_btn.setEnabled(merge_enabled and not self._running)
         self.result_hint.setText(merge_message)
@@ -350,6 +367,14 @@ class KeywordsPage(QFrame):
             and self._actions.open_candidates is not None
         ):
             self._actions.open_candidates()
+
+    def _trigger_review_saved(self) -> None:
+        if (
+            not self._running
+            and self.review_saved_btn.isEnabled()
+            and self._actions.action is not None
+        ):
+            self._actions.action("review_saved_keywords")
 
     def _trigger_merge(self) -> None:
         if not self._running and self.merge_btn.isEnabled() and self._actions.writeback is not None:
