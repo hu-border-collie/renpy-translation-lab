@@ -650,31 +650,17 @@ def summarize_derive_reuse(
                     ):
                         continue
 
-            winners = conn.execute(
-                'SELECT item_results.* FROM item_results JOIN requests '
-                'ON requests.run_id = item_results.run_id '
-                'AND requests.request_id = item_results.winner_request_id '
-                'WHERE item_results.run_id = ? AND requests.root_request_id = ?',
-                (source_store.run_id, request_id),
-            ).fetchall()
-            from execution.sync_derive_reuse import verify_winner_translation_payload
+            from execution.sync_derive_reuse import load_winner_rows, verify_winner_translation_payload
 
+            winners = load_winner_rows(conn, source_store.run_id, root_request_id=request_id)
             reusable_for_root: set[str] = set()
             expected_set = set(expected_ids)
             for winner in winners:
                 item_id = str(winner['item_id'])
                 if item_id not in expected_set or item_id in retry_unknown_ids:
                     continue
-                attempt_id = winner['winner_attempt_id']
-                attempt_status = None
-                if attempt_id:
-                    attempt = conn.execute(
-                        'SELECT status FROM attempts WHERE attempt_id = ?',
-                        (attempt_id,),
-                    ).fetchone()
-                    attempt_status = str(attempt['status']) if attempt is not None else None
                 valid, translation, _recorded_digest, _invalid_reason = (
-                    verify_winner_translation_payload(winner, attempt_status=attempt_status)
+                    verify_winner_translation_payload(winner)
                 )
                 if not valid:
                     continue

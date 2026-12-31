@@ -487,6 +487,25 @@ class SyncDeriveReuseTests(unittest.TestCase):
             preview_lines = sdr.format_derive_preview_lines(preview_plan.to_preview_dict())
             self.assertTrue(any('reasoning_effort' in line for line in preview_lines))
 
+            # Refreshing context invalidates accepted translations even with model opt-in.
+            refreshed = self._preview_renpy(
+                root, run0_id, prof_high, reuse_accepted_on_model_change=True, reuse_frozen_context=False,
+            )
+            self.assertEqual(refreshed.summary_dict()['reusable_translation_items'], 0)
+            self.assertEqual(refreshed.summary_dict()['retranslate_items'], 3)
+            backend = _ScriptedBackend(
+                lambda req, _: ProviderOutcome(accepted_items={
+                    i: {'translation': '你好 {name}' if len(req['expected_ids']) == 1 else '译文'}
+                    for i in req['expected_ids']
+                })
+            )
+            self._derive_renpy(
+                root, run0_id, prof_high, backend, reuse_accepted_on_model_change=True,
+                reuse_frozen_context=False, allow_embed=True,
+            )
+            self.assertEqual(len(backend.calls), refreshed.summary_dict()['dispatch_chunks'])
+            self.assertEqual(sum(len(req['expected_ids']) for req in backend.calls), 3)
+
             # Derive WITHOUT opt-in: 0 new embeddings, re-translates all 3 items with new config.
             b_no_opt = _ScriptedBackend(
                 lambda req, _: ProviderOutcome(accepted_items={i: {'translation': '新译文'} for i in req['expected_ids']})
@@ -949,6 +968,15 @@ class SyncDeriveReuseTests(unittest.TestCase):
             self.assertEqual(bad_req.exception.code, ErrorCode.SYNC_RUN_STORAGE_ERROR)
 
     def test_empty_translation_digest_tampered_payload_refused_in_preview_and_derive(self):
+        self._check_corrupt_winner('translation_payload_corrupted')
+
+    def test_attempt_from_another_successful_request_is_not_reused(self):
+        self._check_corrupt_winner('winner_request_mismatch')
+
+    def test_item_outside_winning_request_scope_is_not_reused(self):
+        self._check_corrupt_winner('winner_request_mismatch', wrong_scope=True)
+
+    def _check_corrupt_winner(self, reason, *, wrong_scope=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             _write_renpy_two_files(root)
@@ -966,7 +994,7 @@ class SyncDeriveReuseTests(unittest.TestCase):
             run0_id = run0['run_id']
             store0 = SyncRunStore(run_root, run0_id)
 
-            # Mutate the accepted placeholder-preserving translation and clear translation_digest.
+            # Corrupt only the single-item request and keep the second root valid.
             items = store0.list_item_results()
             tampered_item_id = next(
                 row['item_id']
@@ -974,23 +1002,47 @@ class SyncDeriveReuseTests(unittest.TestCase):
                 if json.loads(row['translation_payload_json']) == '你好 {name}'
             )
             with contextlib.closing(sqlite3.connect(store0.db_path)) as conn:
-                conn.execute(
-                    'UPDATE item_results SET translation_payload_json = ?, translation_digest = ? '
-                    'WHERE run_id = ? AND item_id = ?',
-                    (json.dumps('修改译文 {name}', ensure_ascii=False), '', run0_id, tampered_item_id),
-                )
+                if wrong_scope:
+                    target = next(row for row in items if row['item_id'] == tampered_item_id)
+                    conn.execute(
+                        'UPDATE requests SET expected_ids_json = ? WHERE run_id = ? AND request_id = ?',
+                        ('[]', run0_id, target['winner_request_id']),
+                    )
+                elif reason == 'winner_request_mismatch':
+                    other = next(row for row in items if row['item_id'] != tampered_item_id)
+                    conn.execute(
+                        'UPDATE item_results SET winner_attempt_id = ? WHERE run_id = ? AND item_id = ?',
+                        (other['winner_attempt_id'], run0_id, tampered_item_id),
+                    )
+                else:
+                    conn.execute(
+                        'UPDATE item_results SET translation_payload_json = ?, translation_digest = ? '
+                        'WHERE run_id = ? AND item_id = ?',
+                        (json.dumps('修改译文 {name}', ensure_ascii=False), '', run0_id, tampered_item_id),
+                    )
                 conn.commit()
 
-            # Preview marks the empty-digest tampered row as corrupted and requiring re-translation.
+            if wrong_scope:
+                # Store integrity rejects a changed scope before high-level preview.
+                with self.assertRaises(SyncRunError) as raised:
+                    self._preview_renpy(root, run0_id, prof)
+                self.assertEqual(raised.exception.code, ErrorCode.SYNC_RUN_STORAGE_ERROR)
+                with store0._conn() as conn:
+                    winners = sdr.load_winner_rows(conn, run0_id)
+                row = next(row for row in winners if row['item_id'] == tampered_item_id)
+                self.assertEqual(sdr.verify_winner_translation_payload(row)[3], reason)
+                return
+
+            # Preview marks the affected row as corrupted and requiring re-translation.
             preview_plan = self._preview_renpy(root, run0_id, prof)
             self.assertEqual(preview_plan.summary_dict()['reusable_translation_items'], 2)
             self.assertEqual(preview_plan.summary_dict()['retranslate_items'], 1)
             self.assertEqual(
-                preview_plan.reason_counts_dict()['translation'].get('translation_payload_corrupted'),
+                preview_plan.reason_counts_dict()['translation'].get(reason),
                 1,
             )
             decision_a = next(d for d in preview_plan.chunk_decisions if d.file_rel_path == 'script_a.rpy')
-            self.assertEqual(decision_a.item_reasons.get(tampered_item_id), 'translation_payload_corrupted')
+            self.assertEqual(decision_a.item_reasons.get(tampered_item_id), reason)
 
             # Actual derive with reuse_plan refuses to inherit the tampered row and dispatches only it.
             b1 = _ScriptedBackend(

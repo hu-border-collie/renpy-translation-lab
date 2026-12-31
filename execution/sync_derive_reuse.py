@@ -105,6 +105,7 @@ _REASON_LABELS_ZH = {
     'not_accepted_in_source': '源运行未验收该条目',
     'outcome_unknown_retry': '已确认重试 outcome_unknown 条目',
     'translation_payload_corrupted': '源运行译文载荷或摘要损坏',
+    'winner_request_mismatch': '译文条目或成功尝试与获胜请求不匹配',
     'winner_attempt_not_succeeded': '源运行 winner attempt 非 succeeded',
     'adapter_revalidation_failed': '未通过当前适配器复验',
     'source_plan_invalid': '源运行计划或请求校验失败',
@@ -759,10 +760,27 @@ def format_derive_preview_lines(payload: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def load_winner_rows(conn, run_id: str, *, root_request_id: str | None = None):
+    """Bind each result to its actual winning request (possibly a split child).
+
+    Keep missing or mismatched attempts visible so preview can explain rejection.
+    Inherited results have no local attempt and retain their source provenance.
+    """
+    query = (
+        'SELECT i.*, r.root_request_id, r.expected_ids_json AS winner_scope, '
+        'a.status AS winner_status, a.request_id AS attempt_request_id '
+        'FROM item_results i JOIN requests r '
+        'ON r.run_id = i.run_id AND r.request_id = i.winner_request_id '
+        'LEFT JOIN attempts a ON a.run_id = i.run_id AND a.attempt_id = i.winner_attempt_id '
+        'WHERE i.run_id = ?'
+    )
+    if root_request_id is not None:
+        return conn.execute(query + ' AND r.root_request_id = ?', (run_id, root_request_id)).fetchall()
+    return conn.execute(query, (run_id,)).fetchall()
+
+
 def verify_winner_translation_payload(
     row: Mapping[str, Any],
-    *,
-    attempt_status: str | None = None,
 ) -> tuple[bool, Any, str, str]:
     """Validate one durable ``item_results`` row for reuse across preview, derive, and budget.
 
@@ -772,8 +790,16 @@ def verify_winner_translation_payload(
     """
     winner_attempt_id = str(row['winner_attempt_id'] or '')
     reused_from_run_id = str(row['reused_from_run_id'] or '')
+    try:
+        scope = json.loads(row['winner_scope'])
+    except (ValueError, TypeError):
+        scope = None
+    if not isinstance(scope, list) or row['item_id'] not in scope:
+        return False, None, '', 'winner_request_mismatch'
     if winner_attempt_id:
-        if attempt_status != AttemptStatus.SUCCEEDED.value:
+        if row['attempt_request_id'] != row['winner_request_id']:
+            return False, None, '', 'winner_request_mismatch'
+        if row['winner_status'] != AttemptStatus.SUCCEEDED.value:
             return False, None, '', 'winner_attempt_not_succeeded'
     elif not reused_from_run_id:
         return False, None, '', 'winner_attempt_not_succeeded'
@@ -884,22 +910,7 @@ def load_verified_derive_source(source_store) -> VerifiedDeriveSource:
             for row in unknown_rows:
                 unknown_ids.update(str(x) for x in (json.loads(row['expected_ids_json'] or '[]')))
 
-            attempt_status_by_id = {
-                str(row['attempt_id']): str(row['status'])
-                for row in conn.execute(
-                    'SELECT attempt_id, status FROM attempts WHERE run_id = ?',
-                    (run_id,),
-                ).fetchall()
-            }
-
-            winner_rows = conn.execute(
-                'SELECT item_results.*, requests.root_request_id '
-                'FROM item_results JOIN requests '
-                'ON requests.run_id = item_results.run_id '
-                'AND requests.request_id = item_results.winner_request_id '
-                'WHERE item_results.run_id = ?',
-                (run_id,),
-            ).fetchall()
+            winner_rows = load_winner_rows(conn, run_id)
             for row in winner_rows:
                 item_id = str(row['item_id'])
                 root_req_id = str(row['root_request_id'])
@@ -915,14 +926,7 @@ def load_verified_derive_source(source_store) -> VerifiedDeriveSource:
                 except (TypeError, ValueError, json.JSONDecodeError):
                     diagnostics = {}
 
-                valid, translation, recorded_digest, invalid_reason = verify_winner_translation_payload(
-                    row,
-                    attempt_status=(
-                        attempt_status_by_id.get(winner_attempt_id)
-                        if winner_attempt_id
-                        else None
-                    ),
-                )
+                valid, translation, recorded_digest, invalid_reason = verify_winner_translation_payload(row)
 
                 prev_prov = diagnostics.get('reuse_provenance')
                 if isinstance(prev_prov, Mapping) and prev_prov.get('origin_run_id'):
