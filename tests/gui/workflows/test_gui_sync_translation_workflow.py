@@ -640,6 +640,19 @@ class DurableSyncRecoveryTests(unittest.TestCase):
 
 
 class DurableSyncFactTests(unittest.TestCase):
+    def test_response_failure_facts_include_read_only_recovery(self):
+        facts = durable_sync_facts({"response_failures": [
+            {"kind": "invalid_json", "reparse": "unavailable", "response_text": "private-marker"},
+            {"kind": "truncated_output", "reparse": "failed"},
+        ]})
+        joined = "\n".join(facts)
+        self.assertIn("响应 JSON 解析失败", joined)
+        self.assertIn("缺少可重解析的原始正文", joined)
+        self.assertIn("供应商报告输出截断", joined)
+        self.assertIn("本地只读重解析失败", joined)
+        self.assertIn("核对供应商计费", joined)
+        self.assertNotIn("private-marker", joined)
+
     def test_facts_show_stored_gemini_sdk_tokens_and_preserve_unknown(self) -> None:
         from execution.sync_run_service import SyncRunService
         from tests.execution.test_sync_run_store import bootstrap_run

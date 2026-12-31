@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -124,6 +125,152 @@ class ServiceTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def _receipt_backend(self, *receipts):
+        generate = mock.Mock(side_effect=receipts)
+        self.backend = ProductionSyncBackendAdapter(
+            generate, lambda _, ids: [{'id': key, 'text': 'Lantern'} for key in ids],
+        )
+        return generate
+
+    def test_invalid_json_receipts_survive_reopen_without_rebilling(self):
+        from providers.model_usage_ledger import UsageLedger
+
+        ledger = UsageLedger(self.game)
+        for text, finish, kind, pos in (
+            ('{"key":', 'stop', 'invalid_json', 7),
+            ('private-marker', 'stop', 'invalid_json', 0),
+            ('```json\n{}\n```', 'stop', 'invalid_json', 0),
+            ('', 'stop', 'empty_response', None),
+            ('[', 'MAX_TOKENS', 'truncated_output', 1),
+            ('[', 'length', 'truncated_output', 1),
+            ('?', 'private-marker', 'invalid_json', 0),
+        ):
+            with self.subTest(text=text, finish=finish):
+                before = len(ledger.load()['records'])
+                generate = self._receipt_backend({
+                    'response_text': text,
+                    'response_payload': {'finish_reason': finish, 'reasoning': 'private-marker'},
+                    'usage_metadata': {'total_tokens': 23, 'debug': 'private-marker'},
+                })
+                build = plan_build()
+                build['requests'][0]['expected_ids'].append('item-2')
+                result = self.service.start(build, wait_for_backoff=False)
+                run = result['run_id']
+                store = SyncRunStore(self.root, run)
+                attempt, = store.list_attempts()
+                self.assertEqual(attempt['error_category'], 'invalid_structured_response')
+                self.assertEqual(attempt['status'], 'terminal_failed')
+                self.assertEqual(json.loads(attempt['usage_metadata_json'])['total_tokens'], 23)
+                diag = json.loads(attempt['contract_diagnostics_json'])
+                self.assertEqual(diag['kind'], kind)
+                self.assertEqual(diag['response_chars'], len(text))
+                self.assertEqual(diag['parse_position'], pos)
+                self.assertEqual(diag['truncated'], True if kind == 'truncated_output' else None)
+                self.assertEqual(diag['finish_reason'], 'unknown' if finish == 'private-marker' else finish)
+                for snap in (result, self.service.status(run), self.service.resume(run),
+                             self.service.resume(run)):
+                    self.assertEqual(snap['response_failures'][0]['kind'], kind)
+                    self.assertEqual(snap['progress']['usage']['total_tokens'], 23)
+                    self.assertEqual(snap['progress']['usage']['known_calls'], 1)
+                    self.assertIsNone(snap['progress']['usage']['actual_cost'])
+                    self.assertNotIn('private-marker', json.dumps(snap))
+                self.assertNotIn('private-marker', Path(result['artifacts']['results_jsonl']).read_text('utf8'))
+                self.assertEqual(generate.call_count, 1)
+                self.assertEqual(store.list_attempts(), [attempt])
+                self.assertEqual(len(ledger.load()['records']), before + 1)
+
+    def test_transport_unknown_never_redispatched(self):
+        from providers.sync_model_backend import SyncBackendError
+
+        wrapped = SyncBackendError('service_unavailable', request_metadata={'reason': 'transport_error'})
+        for error in (ConnectionResetError('private-marker'), TimeoutError('private-marker'), wrapped):
+            generate = self._receipt_backend(error)
+            result = self.service.start(plan_build(), wait_for_backoff=False)
+            run = result['run_id']
+            self.assertEqual(result['response_failures'][0]['kind'], 'transport')
+            self.assertEqual(result['progress']['usage']['billing_unknown_attempts'], 1)
+            self.assertEqual(self.service.resume(run)['progress']['requests']['outcome_unknown'], 1)
+            with self.assertRaises(SyncRunError):
+                self.service.derive(run, plan_build())
+            self.assertEqual(generate.call_count, 1)
+
+    def test_status_reparses_legacy_json_without_writes(self):
+        self._receipt_backend({'response_text': 'bad'})
+        run = self.service.start(plan_build())['run_id']
+        store = SyncRunStore(self.root, run)
+        for payload, expected in (
+            ({}, 'unavailable'),
+            ({'choices': [{'message': {'content': 'private-marker'}}]}, 'failed'),
+            ({'candidates': [{'content': {'parts': [
+                {'thought': True, 'text': 'private-marker'}, {'text': '{}'},
+            ]}}]}, 'parsed'),
+        ):
+            with store._tx() as conn:
+                conn.execute(
+                    "UPDATE attempts SET error_category='unknown_provider', "
+                    "error_reason_code='provider.provider_error', error_safe_details_json=?, "
+                    "response_payload_json=?, contract_diagnostics_json=NULL",
+                    (json.dumps({'exception_type': 'JSONDecodeError'}), json.dumps(payload)),
+                )
+            before = store.list_attempts()
+            snap = self.service.status(run)
+            self.assertEqual(snap['response_failures'][0]['reparse'], expected)
+            self.assertNotIn('private-marker', json.dumps(snap))
+            self.assertFalse(snap['changed'])
+            self.assertEqual(store.list_attempts(), before)
+            self.assertEqual(snap['progress']['items']['accepted'], 0)
+
+    def test_partial_winner_survives_invalid_compensation_and_budget_stop(self):
+        for budget in (1, 2):
+            generate = self._receipt_backend(
+                {'parsed': {'translations': [{'id': 'item-1', 'translation': '灯'}]},
+                 'usage_metadata': {'total_tokens': 5}},
+                {'response_text': '[', 'finish_reason': 'stop',
+                 'usage_metadata': {'total_tokens': 23, 'actual_cost': 0.3}},
+            )
+            build = plan_build()
+            build['requests'][0]['expected_ids'].append('item-2')
+            result = self.service.start(build, policy={'max_total_attempts_per_run': budget})
+            self.assertEqual(result['run_status'], 'completed_with_errors')
+            snap = self.service.resume(result['run_id'])
+            self.assertEqual(snap['progress']['items']['accepted'], 1)
+            self.assertEqual(snap['progress']['items']['unresolved'], 1)
+            self.assertEqual(generate.call_count, budget)
+            if budget == 2:
+                self.assertEqual(generate.call_args.args[0]['expected_ids'], ['item-2'])
+                self.assertEqual(snap['progress']['usage']['total_tokens'], 28)
+                self.assertEqual(snap['progress']['usage']['actual_cost'], 0.3)
+            else:
+                self.assertEqual(snap['progress']['usage']['total_tokens'], 5)
+
+    def test_invalid_json_cost_stops_next_dispatch(self):
+        build = plan_build()
+        build['requests'].append(dict(
+            build['requests'][0], request_id='req-2', chunk_id='chunk-2',
+            request_fingerprint='request-2', expected_ids=['item-2'],
+        ))
+        generate = self._receipt_backend({
+            'response_text': 'unreadable',
+            'response_payload': {'usageMetadata': {'totalTokenCount': 23, 'actual_cost': 0.25}},
+        })
+        self.service.reservation_factory = ReservationFactory()
+        snap = self.service.start(build, policy={'max_actual_cost': 0.25, 'max_in_flight': 1})
+        self.assertEqual(snap['progress']['usage']['total_tokens'], 23)
+        self.assertEqual(snap['progress']['usage']['actual_cost'], 0.25)
+        self.assertEqual(snap['budget_stop_reason'], 'run_budget_exhausted.cost')
+        self.service.resume(snap['run_id'])
+        self.assertEqual(generate.call_count, 1)
+
+    def test_empty_object_keeps_structural_diagnostics(self):
+        self._receipt_backend({'response_text': '{}', 'response_payload': {'finish_reason': 'stop'},
+                               'usage_metadata': {'total_tokens': 23}})
+        snap = self.service.start(plan_build())
+        attempt, = SyncRunStore(self.root, snap['run_id']).list_attempts()
+        self.assertEqual(attempt['error_category'], 'invalid_structured_response')
+        self.assertTrue(json.loads(attempt['contract_diagnostics_json']))
+        self.assertEqual(snap['progress']['usage']['total_tokens'], 23)
+        self.assertFalse(snap['response_failures'])
 
     def test_start_materializes_terminal_artifacts_and_status(self):
         snapshot = self.service.start(plan_build())
