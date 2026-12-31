@@ -2181,7 +2181,7 @@ SUGARCUBE_REQUEST_GROUPING_LABELS = {
 }
 
 DURABLE_SYNC_RUN_COPY = {
-    "status_by_id": "按运行 ID 查询同步任务",
+    "status_by_id": "按运行 ID 查询同步任务并只读重解析失败回执",
     "run_label": "运行 ID",
     "run_dir_label": "运行目录",
     "check_manifest_label": "检查清单",

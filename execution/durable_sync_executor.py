@@ -84,6 +84,8 @@ class ProviderFailure(RuntimeError):
         contract_diagnostics: Any = None,
         isolatable: bool = False,
         repairable: bool = False,
+        prevent_retry: bool = False,
+        outcome_unknown: bool = False,
     ):
         self.category = (
             category
@@ -101,6 +103,8 @@ class ProviderFailure(RuntimeError):
         self.contract_diagnostics = contract_diagnostics
         self.isolatable = bool(isolatable)
         self.repairable = bool(repairable)
+        self.prevent_retry = prevent_retry
+        self.outcome_unknown = outcome_unknown
         super().__init__(self.reason_code)
 
 
@@ -594,7 +598,11 @@ class DurableSyncExecutor:
             isolatable=failure.isolatable,
             repairable=failure.repairable,
         )
-        if disposition.decision is RetryDecision.RETRYABLE:
+        decision = (
+            RetryDecision.TERMINAL if failure.outcome_unknown or failure.prevent_retry
+            else disposition.decision
+        )
+        if decision is RetryDecision.RETRYABLE:
             if failure.category in {ErrorCategory.RATE_LIMIT, ErrorCategory.QUOTA_EXHAUSTED}:
                 self.concurrency_gate.on_rate_limit(failure.retry_after_seconds)
             elif failure.category in {ErrorCategory.TIMEOUT, ErrorCategory.PROVIDER_SERVER}:
@@ -620,7 +628,7 @@ class DurableSyncExecutor:
             )
             return
 
-        if disposition.decision is RetryDecision.DERIVED:
+        if decision is RetryDecision.DERIVED:
             self.concurrency_gate.on_partial_failure()
             accepted = self.store.record_failure(
                 attempt_id=attempt['attempt_id'],
@@ -646,12 +654,13 @@ class DurableSyncExecutor:
             error_reason_code=failure.reason_code,
             error_safe_details=failure.safe_details,
             terminal=True,
+            outcome_unknown=failure.outcome_unknown,
             usage_metadata=failure.usage_metadata,
             response_payload=failure.response_payload,
             normalized_payload=failure.normalized_payload,
             contract_diagnostics=failure.contract_diagnostics,
         )
-        if accepted and disposition.decision is RetryDecision.RUN_LEVEL_STOP:
+        if accepted and decision is RetryDecision.RUN_LEVEL_STOP:
             self.concurrency_gate.request_cancel(failure.reason_code)
             self.store.stop_run_dispatch(
                 owner_token=self.owner_token,

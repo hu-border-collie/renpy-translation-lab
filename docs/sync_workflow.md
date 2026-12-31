@@ -152,6 +152,12 @@ Ren’Py 与 RPG Maker MV 的 `sync-resume` 在本地核对项目、源材料、
 
 `sync-status` 接受三种互斥选择器，分别是位置参数 `RUN`、`--run-id <RUN>` 和 `--latest`。`--latest` 只选择含有效 `state.sqlite3` 的 `sync-run-v1-*` 目录。`sync-start` 的非空 `--client-token` 提供幂等启动；同一 token 配合不同 plan/policy 会拒绝，不传或传空值始终新建运行。含 outcome-unknown 的来源运行默认不能派生；确认重复调用/计费风险时使用 `--retry-unknown --ack-duplicate-billing-risk`，或先构造排除 unknown ID 的当前 scope 再使用 `--exclude-unknown`。
 
+查询时，`response_failures` 按尝试列出请求 ID、尝试 ID、原因和只读重解析状态。响应正文无法解析（`invalid_json`，包括带 Markdown 围栏的 JSON）、正文为空（`empty_response`）和有明确输出上限停止信号（`truncated_output`）均归入 `invalid_structured_response`。这三类尝试保留已有用量并终止当前请求，恢复时不会自动重发或拆分。能解析的空对象仍走原有结构校验。连接中断或超时导致调用结果未知时，按上面的结果未知规则处理。
+
+`response_chars` 是原正文字符数，`parse_position` 从 0 开始，无法确定的位置和截断状态用 `null`，未识别的停止原因用 `unknown`。未闭合 JSON 不能证明截断，token 数也不能证明实际计费。请核对供应商用量和输出上限，再决定是否新建任务重试。
+
+新解析失败只保存脱敏诊断和已有用量，不额外保存正文。对本地已有回执，查询会尝试只读解析已有文本（`parsed` 或 `failed`）。缺少可用原文时显示 `unavailable`，仅有旧版 JSONDecodeError 时无法确定失败阶段。重解析只检查 JSON 语法，不修改历史分类、不接受译文、不重复记账，也不提供写回授权。写回仍需通过匹配的 `check` 和显式 `apply`。
+
 `sync-status` 快照包含只读 `frozen_profile`（`profile_id` / `label` / `adapter` / `provider` / `model` / `embedding_profile_id` / `execution_strategy` / `source`）：优先来自 run 启动时冻结的 plan 快照；旧 run 没有快照时回退到 attempt 记录的 provider/model；两者都没有时 `source=unknown` 且不显示假值。CLI 文本输出与 GUI 运行事实都会显示该 Provider/模型，失败或降级时不再只能看到错误分类。
 
 快照的 `progress.usage.total_tokens` 与[模型用量账本](model_usage_ledger.md)共用归一化逻辑，

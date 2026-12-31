@@ -256,6 +256,8 @@ def durable_sync_facts(
     requests = _as_mapping(progress.get("requests"))
     items = _as_mapping(progress.get("items"))
     usage = _as_mapping(progress.get("usage"))
+    from execution.sync_response_failure import failure_lines
+
     facts: list[str] = []
     run_id = str(snapshot.get("run_id") or "").strip()
     if run_id:
@@ -379,6 +381,7 @@ def durable_sync_facts(
             )
         )
     next_action = str(snapshot.get("next_action") or "").strip()
+    facts.extend(failure_lines(snapshot))
     if next_action:
         label = DURABLE_SYNC_RUN_COPY["next_action_labels"].get(
             next_action, next_action

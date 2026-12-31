@@ -24622,6 +24622,7 @@ def build_arg_parser():
     sync_status_parser = subparsers.add_parser(
         'sync-status',
         help='Inspect one explicit durable Sync run or the latest valid durable run.',
+        description='Inspect status and reparse available failed JSON receipts read-only. No provider calls.',
     )
     add_durable_sync_output_arguments(sync_status_parser)
     sync_status_parser.add_argument(
@@ -26812,6 +26813,9 @@ def _print_durable_sync_snapshot(snapshot):
             f"frozen_context_chunks={int(rs.get('reusable_retrieval_chunks') or 0)}, "
             f"re_retrieve_chunks={int(rs.get('re_retrieve_chunks') or 0)}"
         )
+    from execution.sync_response_failure import failure_lines
+    for line in failure_lines(snapshot):
+        print(line)
     print(f"Next action: {snapshot.get('next_action') or 'none'}")
     run_dir = ((snapshot.get('artifacts') or {}).get('run_dir') or '')
     if run_dir:

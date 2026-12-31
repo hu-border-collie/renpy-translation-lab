@@ -301,6 +301,24 @@ class BatchCliContractTests(unittest.TestCase):
                 with self.subTest(selectors=selectors), self.assertRaises(batch.cli_contract.MachineContractError):
                     batch.run_durable_sync_command(parser.parse_args(["sync-status", *selectors]))
 
+    def test_sync_status_prints_receipt_recovery_without_raw_content(self):
+        service = mock.Mock()
+        service.status.return_value = {
+            'run_id': 'sync-run-v1-demo',
+            'response_failures': [{'kind': 'invalid_json', 'reparse': 'unavailable',
+                                   'response_text': 'private-marker'}],
+        }
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(batch, '_durable_sync_store_only_service', return_value=service),
+            contextlib.redirect_stdout(stdout),
+        ):
+            batch.run_durable_sync_command(batch.build_arg_parser().parse_args(['sync-status', '--latest']))
+        self.assertIn('响应 JSON 解析失败', stdout.getvalue())
+        self.assertIn('缺少可重解析的原始正文', stdout.getvalue())
+        self.assertIn('核对供应商计费', stdout.getvalue())
+        self.assertNotIn('private-marker', stdout.getvalue())
+
     def test_sync_status_json_reports_stored_gemini_sdk_usage(self):
         from execution.sync_run_service import SyncRunService
         from tests.execution.test_sync_run_store import bootstrap_run

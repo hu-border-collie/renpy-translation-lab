@@ -22,6 +22,7 @@ from typing import Any, Mapping, Sequence
 
 from foundation.atomic_io import AtomicFileLockTimeoutError, exclusive_file_lock, file_sha256
 from providers.model_usage_ledger import normalize_usage_metadata
+from execution.sync_response_failure import inspect_failure
 from execution import sync_run_contracts as contracts
 from execution.sync_run_contracts import (
     AttemptStatus,
@@ -2098,6 +2099,7 @@ class SyncRunStore:
         error_safe_details: Mapping[str, Any] | None = None,
         next_eligible_at: str | None = None,
         terminal: bool | None = None,
+        outcome_unknown: bool = False,
         response_payload: Any = None,
         normalized_payload: Any = None,
         contract_diagnostics: Any = None,
@@ -2108,7 +2110,8 @@ class SyncRunStore:
         Generated responses, normalized candidates and contract diagnostics stay
         in the attempt artifact columns; they are not item winners or public
         event details. Returns ``True`` for a normal receipt; a late receipt is
-        only audited.
+        only audited. A lost response closes both records as outcome_unknown
+        so resume cannot re-dispatch the request without a billing decision.
         """
         category = (
             error_category
@@ -2144,6 +2147,10 @@ class SyncRunStore:
             request_status = (
                 RequestStatus.TERMINAL_FAILED if terminal else RequestStatus.RETRYABLE_FAILED
             )
+            if outcome_unknown:
+                terminal = True
+                attempt_status = AttemptStatus.OUTCOME_UNKNOWN
+                request_status = RequestStatus.OUTCOME_UNKNOWN
             self._update_attempt_receipt_tx(
                 conn,
                 attempt=attempt,
@@ -3149,6 +3156,11 @@ class SyncRunStore:
                         'delivery_pending': usage_pending,
                     },
                 },
+                'response_failures': [
+                    dict(diagnostic, attempt_id=row['attempt_id'], request_id=row['request_id'])
+                    for row in attempts if row['error_category']
+                    if (diagnostic := inspect_failure(row))
+                ],
                 'next_action': next_action,
             }
 

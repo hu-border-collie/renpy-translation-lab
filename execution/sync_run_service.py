@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -28,6 +29,7 @@ from execution.sync_run_contracts import (
     sha256_hex,
 )
 from execution.sync_run_store import SyncRunStore
+from execution.sync_response_failure import decode_response, finish_reason, receipt_usage
 
 
 def _notify_run_created(
@@ -824,6 +826,20 @@ _BACKEND_CATEGORY_MAP = {
 }
 
 
+def _transport_outcome_unknown(exc, category):
+    """Distinguish a lost response from an explicit provider server error."""
+    if category == 'timeout':
+        return True
+    metadata = getattr(exc, 'request_metadata', None)
+    if isinstance(metadata, Mapping) and metadata.get('reason') == 'transport_error':
+        return True
+    cause = exc.__cause__ or exc
+    return category == 'service_unavailable' and (
+        isinstance(cause, (ConnectionError, HTTPException))
+        or type(cause).__name__ in {'APIConnectionError', 'ConnectError', 'ReadError'}
+    )
+
+
 class ProductionSyncBackendAdapter:
     """Convert the shipped one-call Sync backend into executor receipts.
 
@@ -846,12 +862,24 @@ class ProductionSyncBackendAdapter:
         from providers import sync_model_backend
         from quality_review import translation_core
 
+        result = None
         try:
             result = dict(self.generate_once(request, timeout_seconds) or {})
             parsed = result.get('parsed')
             if parsed is None:
                 text = str(result.get('response_text') or '')
-                parsed = json.loads(text) if text else None
+                finish = finish_reason(result.get('response_payload'), result.get('finish_reason'))
+                parsed, failure = decode_response(text, finish)
+                if failure:
+                    # Only the safe projection belongs in exported failed attempts.
+                    raise ProviderFailure(
+                        ErrorCategory.INVALID_STRUCTURED_RESPONSE,
+                        'response.' + failure['kind'],
+                        response_payload={'finish_reason': finish},
+                        contract_diagnostics=failure,
+                        usage_metadata=receipt_usage(result),
+                        prevent_retry=True,
+                    )
             expected_ids = list(request.get('expected_ids') or [])
             target_items = list(self.item_resolver(request, expected_ids))
             actual_ids = [str(item.get('id') or '') for item in target_items]
@@ -902,6 +930,12 @@ class ProductionSyncBackendAdapter:
             raise
         except Exception as exc:
             category = sync_model_backend.sync_error_category(exc)
+            if result is None and _transport_outcome_unknown(exc, category):
+                raise ProviderFailure(
+                    ErrorCategory.TIMEOUT if category == 'timeout' else ErrorCategory.TRANSPORT,
+                    'provider.transport_unknown',
+                    outcome_unknown=True,
+                ) from exc
             raise ProviderFailure(
                 _BACKEND_CATEGORY_MAP.get(category, ErrorCategory.UNKNOWN_PROVIDER),
                 f'provider.{category}',
