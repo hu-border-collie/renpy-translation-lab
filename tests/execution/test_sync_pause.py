@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from execution.durable_sync_executor import ProviderFailure, ProviderOutcome
 from execution.sync_run_contracts import ErrorCategory, SyncRunError, build_run_id
@@ -199,6 +200,58 @@ service.resume(sys.argv[2])
         self.backend = ScriptedBackend()
         self.service.resume(self.run, paused_limits={"max_in_flight": 1})
         self.assertEqual([x[0] for x in self.backend.calls], [f"req-{i}" for i in range(2, 6)])
+
+    def test_cancel_after_last_receipt_wins_pause_release(self):
+        self.create()
+        original = SyncRunStore.dispatch_control
+        observations = []
+
+        def during_control(store):
+            control = original(store)
+            if (control["state"] == "pause_requested" and store.list_item_results()
+                    and store.get_run()["status"] == "running"):
+                observations.append(self.service.cancel(self.run)["run_status"])
+            return control
+
+        def respond(request, attempt):
+            self.service.pause(self.run)
+            return ProviderOutcome(accepted_items=request["expected_ids"])
+
+        self.backend = ScriptedBackend(default=respond)
+        with patch.object(SyncRunStore, "dispatch_control", during_control):
+            result = self.service.resume(self.run)
+        self.assertEqual(observations, ["cancel_requested"])
+        self.assertEqual(result["run_status"], "cancelled")
+        self.assertEqual(result["progress"]["items"]["accepted"], 1)
+        self.assertEqual(result["progress"]["requests"]["cancelled"], 5)
+        self.assertEqual(len(self.backend.calls), 1)
+        with self.store._conn() as conn:
+            self.assertIsNone(conn.execute("SELECT * FROM leases").fetchone())
+
+    def test_shared_429_cooldown_survives_zero_jitter_and_restart(self):
+        from execution.durable_sync_executor import DurableSyncExecutor
+
+        self.create()
+
+        def fail(request, attempt):
+            self.service.pause(self.run)
+            raise ProviderFailure(ErrorCategory.RATE_LIMIT, "429")
+
+        self.backend = ScriptedBackend(default=fail)
+        executor = DurableSyncExecutor(self.store, self.backend,
+                                       derived_request_builder=simple_child_builder, clock=lambda: 0)
+        now = "2000-01-01T00:00:00.000000Z"
+        with (patch("execution.sync_retry_policy.random.SystemRandom.uniform", return_value=0),
+              patch("execution.durable_sync_executor.utcnow_iso", return_value=now)):
+            self.assertEqual(executor.run()["run_status"], "paused")
+            self.assertEqual(executor.concurrency_gate.can_dispatch(0), (False, 0.5))
+            self.assertEqual(self.store.get_request("req-0")["next_eligible_at"], now)
+            self.backend = ScriptedBackend()
+            self.service.resume(self.run, wait_for_backoff=False)
+            self.assertFalse(self.backend.calls)
+        with patch("execution.durable_sync_executor.utcnow_iso", return_value="2000-01-01T00:00:00.500000Z"):
+            self.assertEqual(self.service.resume(self.run, wait_for_backoff=False)["run_status"], "completed")
+        self.assertEqual(len(self.backend.calls), 6)
 
     def test_pause_interrupts_sleep_and_rejects_exhausted_wall_time(self):
         from execution.durable_sync_executor import DurableSyncExecutor

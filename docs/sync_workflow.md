@@ -229,7 +229,7 @@ python gemini_translate_batch.py sync-pause <RUN> --json
 python gemini_translate_batch.py sync-status <RUN> --json
 ```
 
-- `pause_requested` 表示停止登记新派发和重试。已登记派发的请求仍按正常规则验收成功、失败或未知回执。退避中的请求保留截止时间。等到 `paused`，执行租约已经释放，可以关闭原终端。
+- `pause_requested` 表示停止登记新派发和重试。已登记派发的请求仍按正常规则验收成功、失败或未知回执。单请求退避和 429 共享冷却分别保存，继续时两者都要满足。使用 `--json --strict-exit-codes` 时，成功返回 `pause_requested` 或 `paused` 的退出码均为 0。等到 `paused`，执行租约已经释放，可以关闭原终端。
 - 若执行进程先退出，等租约过期后再次执行 `sync-pause`。只准备、尚未登记派发的尝试保留原编号。已派发但缺少回执的尝试记为 `outcome_unknown`，可能已计费，继续时不会自动重发。重复请求暂停不会取消任务。
 - `sync-cancel` 会取消运行，不能原地继续。结束本机进程可能丢失在途回执。队列暂停由队列控制器负责。直启暂停不适用于队列、其他引擎或无法辨别来源的旧版带令牌运行。
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from datetime import timedelta
 import json
 import os
 import secrets
@@ -32,6 +33,7 @@ from execution.sync_retry_policy import (
     ExecutorPolicy,
     classify_failure,
     compute_next_eligible_at,
+    format_utc,
     missing_lineage_suffix,
     parse_utc,
 )
@@ -252,12 +254,14 @@ class DurableSyncExecutor:
                 # from durable receipts before considering unrelated pending work.
                 now = parse_utc(utcnow_iso())
                 for attempt in self.store.list_attempts():
-                    if (attempt['error_category'] in (ErrorCategory.RATE_LIMIT.value,
-                                                      ErrorCategory.QUOTA_EXHAUSTED.value)
-                            and attempt['next_eligible_at']):
-                        remaining = (parse_utc(attempt['next_eligible_at']) - now).total_seconds()
-                        if remaining > 0:
-                            self.concurrency_gate.on_rate_limit(remaining)
+                    if attempt['error_category'] not in (ErrorCategory.RATE_LIMIT.value,
+                                                         ErrorCategory.QUOTA_EXHAUSTED.value):
+                        continue
+                    details = json.loads(attempt['error_safe_details_json'] or '{}')
+                    # Older receipts only recorded the individual retry deadline.
+                    until = details.get('shared_cooldown_until') or attempt['next_eligible_at']
+                    if until and (remaining := (parse_utc(until) - now).total_seconds()) > 0:
+                        self.concurrency_gate.on_rate_limit(remaining)
             recovered = deque(self._recover_active_attempts())
             futures: dict[Future, Mapping[str, Any]] = {}
             cancel_attempted_ids: set[str] = set()
@@ -639,8 +643,14 @@ class DurableSyncExecutor:
             else disposition.decision
         )
         if decision is RetryDecision.RETRYABLE:
+            details = dict(failure.safe_details)
             if failure.category in {ErrorCategory.RATE_LIMIT, ErrorCategory.QUOTA_EXHAUSTED}:
-                self.concurrency_gate.on_rate_limit(failure.retry_after_seconds)
+                delay = self.concurrency_gate.on_rate_limit(failure.retry_after_seconds)
+                # T4 persists the shared delay with the receipt, independently
+                # of the jittered per-request deadline. All live limits apply.
+                details['shared_cooldown_until'] = format_utc(
+                    parse_utc(utcnow_iso()) + timedelta(seconds=delay)
+                )
             elif failure.category in {ErrorCategory.TIMEOUT, ErrorCategory.PROVIDER_SERVER}:
                 self.concurrency_gate.on_timeout_or_transient()
             next_eligible_at = compute_next_eligible_at(
@@ -654,7 +664,7 @@ class DurableSyncExecutor:
                 owner_token=self.owner_token,
                 error_category=failure.category,
                 error_reason_code=failure.reason_code,
-                error_safe_details=failure.safe_details,
+                error_safe_details=details,
                 next_eligible_at=next_eligible_at,
                 terminal=False,
                 usage_metadata=failure.usage_metadata,

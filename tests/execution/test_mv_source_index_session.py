@@ -413,6 +413,57 @@ class MvSourceIndexSessionTests(unittest.TestCase):
         self.embed_adapter.receive.assert_not_called()
         self.assertEqual(resumed['run_status'], 'completed')
 
+    def test_litellm_ssl_eof_pause_never_replays_and_strict_cli_accepts_pause(self):
+        import ssl
+        from providers.litellm_sync_backend import LiteLLMSyncBackend
+
+        with redirect_stdout(io.StringIO()):
+            context = runtime.prepare_sync_translation_execution_context(require_provider=False)
+        run_file = self.root / "pause-id.json"
+        calls, pauses = [], []
+
+        def cli(*args):
+            output = io.StringIO()
+            with redirect_stdout(output), redirect_stderr(io.StringIO()):
+                code = batch.main([*args, "--json", "--strict-exit-codes", "--non-interactive"])
+            envelope = json.loads(output.getvalue())
+            return code, envelope
+
+        def completion(**kwargs):
+            content = kwargs["messages"][-1]["content"]
+            calls.append(content)
+            if len(calls) <= 2:
+                identity = json.loads(run_file.read_text(encoding="utf8"))["run_id"]
+                pauses.append(cli("sync-pause", identity))
+                if len(calls) == 1:
+                    raise ssl.SSLEOFError(8, "UNEXPECTED_EOF_WHILE_READING")
+            response = self._translation_response(context, {"contents": content})
+            return {"choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps(response["parsed"])}}], "usage": {"total_tokens": 10}}
+
+        with (mock.patch.object(LiteLLMSyncBackend, "_resolve_completion", return_value=completion),
+              mock.patch.object(LiteLLMSyncBackend, "_resolve_credentials", return_value=())):
+            start = cli("sync-start", "--run-id-file", str(run_file))
+            run = start[1]["result"]["run_id"]
+            status = cli("sync-status", run)
+            duplicate = cli("sync-pause", run)
+            resumed = cli("sync-resume", run)
+            finished = cli("sync-resume", run)
+        with self.subTest("billing"):
+            self.assertEqual(len(calls), 8)
+            self.assertEqual(calls.count(calls[0]), 1)
+            self.assertEqual(start[1]["result"]["progress"]["requests"]["outcome_unknown"], 1)
+            self.assertCountEqual(calls, [row.user_prompt for row in context.plan_build.requests])
+            self.assertEqual(finished[1]["status"], "completed_with_errors")
+            self.assertEqual(finished[0], cli_contract.EXIT_NEEDS_ACTION)
+        self.assertEqual(len(pauses), 2)
+        for expected, results in (("paused", [start, status, duplicate, resumed]), ("pause_requested", pauses)):
+            for code, envelope in results:
+                with self.subTest(command=envelope["command"], status=envelope["status"]):
+                    self.assertTrue(envelope["ok"])
+                    self.assertEqual(envelope["status"], expected)
+                    self.assertEqual(code, cli_contract.EXIT_OK)
+
     def test_cli_paused_resume_uses_only_unsent_frozen_requests(self):
         with redirect_stdout(io.StringIO()):
             context = runtime.prepare_sync_translation_execution_context(require_provider=False)

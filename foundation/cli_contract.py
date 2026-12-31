@@ -235,7 +235,7 @@ def strict_exit_code(envelope: Mapping[str, Any]) -> int:
         "sync-pause",
         "sync-derive",
     }:
-        if status in {"planned", "running", "cancel_requested", "completed"}:
+        if status in {"planned", "running", "pause_requested", "paused", "cancel_requested", "completed"}:
             return EXIT_OK
         if status == "completed_with_errors":
             return EXIT_NEEDS_ACTION

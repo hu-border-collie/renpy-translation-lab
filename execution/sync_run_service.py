@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from http.client import HTTPException
+from ssl import SSLEOFError
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -884,11 +885,23 @@ def _transport_outcome_unknown(exc, category):
     metadata = getattr(exc, 'request_metadata', None)
     if isinstance(metadata, Mapping) and metadata.get('reason') == 'transport_error':
         return True
-    cause = exc.__cause__ or exc
-    return category == 'service_unavailable' and (
-        isinstance(cause, (ConnectionError, HTTPException))
-        or type(cause).__name__ in {'APIConnectionError', 'ConnectError', 'ReadError'}
-    )
+    # LiteLLM wraps transport failures in a sanitized backend error. Inspect
+    # explicit causes without exposing their messages or treating a plain 503
+    # (or a TLS certificate check failure) as a lost response.
+    cause = exc
+    seen = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, SSLEOFError):
+            return True
+        if category == 'service_unavailable' and (
+            isinstance(cause, (ConnectionError, HTTPException))
+            or type(cause).__name__ in {'APIConnectionError', 'ConnectError', 'ReadError', 'RemoteProtocolError'}
+            or 'UNEXPECTED_EOF_WHILE_READING' in str(cause).upper()
+        ):
+            return True
+        cause = cause.__cause__
+    return False
 
 
 class ProductionSyncBackendAdapter:

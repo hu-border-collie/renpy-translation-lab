@@ -1185,9 +1185,16 @@ class SyncRunStore:
                 )
             control = self._control_tx(conn)
             if (control['state'] == 'pause_requested'
-                    and self._load_run_tx(conn)['status'] in ('planned', 'running')
-                    and not conn.execute("SELECT 1 FROM attempts WHERE status='dispatched'").fetchone()):
-                self._control_event_tx(conn, control, 'paused', control['limits'])
+                    and not conn.execute(
+                        "SELECT 1 FROM attempts WHERE status IN ('dispatched', 'cancel_requested')"
+                    ).fetchone()):
+                # A cancel can commit after the scheduler's last status read.
+                # Resolve it before dropping ownership, in the same transaction.
+                status = self._load_run_tx(conn)['status']
+                if status == RunStatus.CANCEL_REQUESTED.value:
+                    self._cancel_closeout_tx(conn)
+                elif status in ('planned', 'running'):
+                    self._control_event_tx(conn, control, 'paused', control['limits'])
             conn.execute('DELETE FROM leases WHERE run_id = ?', (self.run_id,))
             self._write_event_tx(
                 conn,
@@ -2736,78 +2743,81 @@ class SyncRunStore:
         """T6b: close out cancellable leaves as the current lease owner."""
         with self._tx() as conn:
             self._require_lease_owner_tx(conn, owner_token)
-            run = self._load_run_tx(conn, self.run_id)
-            changed = False
-            if str(run['status']) == RunStatus.CANCELLED.value:
-                return False
-            if str(run['status']) != RunStatus.CANCEL_REQUESTED.value:
-                raise SyncRunError(
-                    ErrorCode.SYNC_RUN_STORAGE_ERROR,
-                    'cancel closeout requires a committed cancel intent',
-                    retryable=False,
-                    safe_details={
-                        'run_id': self.run_id,
-                        'run_status': run['status'],
-                    },
-                )
+            return self._cancel_closeout_tx(conn)
 
-            pending = conn.execute(
-                'SELECT * FROM requests WHERE run_id = ? AND status IN (?, ?)',
-                (self.run_id, RequestStatus.PENDING.value, RequestStatus.RETRYABLE_FAILED.value),
-            ).fetchall()
-            for request in pending:
-                self._transition_request_tx(
-                    conn, request, RequestStatus.CANCELLED,
-                    safe_details={'reason': 'cancel_closeout'},
-                )
-                changed = True
+    def _cancel_closeout_tx(self, conn: sqlite3.Connection) -> bool:
+        run = self._load_run_tx(conn, self.run_id)
+        changed = False
+        if str(run['status']) == RunStatus.CANCELLED.value:
+            return False
+        if str(run['status']) != RunStatus.CANCEL_REQUESTED.value:
+            raise SyncRunError(
+                ErrorCode.SYNC_RUN_STORAGE_ERROR,
+                'cancel closeout requires a committed cancel intent',
+                retryable=False,
+                safe_details={
+                    'run_id': self.run_id,
+                    'run_status': run['status'],
+                },
+            )
 
-            in_flight = conn.execute(
-                'SELECT * FROM requests WHERE run_id = ? AND status = ?',
-                (self.run_id, RequestStatus.IN_FLIGHT.value),
+        pending = conn.execute(
+            'SELECT * FROM requests WHERE run_id = ? AND status IN (?, ?)',
+            (self.run_id, RequestStatus.PENDING.value, RequestStatus.RETRYABLE_FAILED.value),
+        ).fetchall()
+        for request in pending:
+            self._transition_request_tx(
+                conn, request, RequestStatus.CANCELLED,
+                safe_details={'reason': 'cancel_closeout'},
+            )
+            changed = True
+
+        in_flight = conn.execute(
+            'SELECT * FROM requests WHERE run_id = ? AND status = ?',
+            (self.run_id, RequestStatus.IN_FLIGHT.value),
+        ).fetchall()
+        for request in in_flight:
+            active_attempts = conn.execute(
+                'SELECT * FROM attempts WHERE run_id = ? AND request_id = ? '
+                'AND status IN (?, ?, ?)',
+                (
+                    self.run_id,
+                    request['request_id'],
+                    AttemptStatus.PREPARED.value,
+                    AttemptStatus.DISPATCHED.value,
+                    AttemptStatus.CANCEL_REQUESTED.value,
+                ),
             ).fetchall()
-            for request in in_flight:
-                active_attempts = conn.execute(
-                    'SELECT * FROM attempts WHERE run_id = ? AND request_id = ? '
-                    'AND status IN (?, ?, ?)',
-                    (
-                        self.run_id,
-                        request['request_id'],
-                        AttemptStatus.PREPARED.value,
-                        AttemptStatus.DISPATCHED.value,
-                        AttemptStatus.CANCEL_REQUESTED.value,
-                    ),
-                ).fetchall()
-                for attempt in active_attempts:
-                    current = AttemptStatus(str(attempt['status']))
-                    if current is AttemptStatus.PREPARED:
-                        self._transition_attempt_tx(conn, attempt, AttemptStatus.CANCELLED)
-                        self._transition_request_tx(
-                            conn, request, RequestStatus.CANCELLED,
-                            safe_details={'reason': 'cancel_closeout.prepared'},
-                        )
-                        changed = True
-                    elif current is AttemptStatus.DISPATCHED:
-                        self._transition_attempt_tx(
-                            conn, attempt, AttemptStatus.CANCEL_REQUESTED,
-                            safe_details={'reason': 'cancel_closeout.dispatched'},
-                        )
-                        changed = True
-                    elif current is AttemptStatus.CANCEL_REQUESTED:
-                        pass
-            if not self._has_active_leaves_tx(conn):
-                run_after = self._load_run_tx(conn, self.run_id)
-                if RunStatus(str(run_after['status'])) is RunStatus.CANCEL_REQUESTED:
-                    self._transition_run_tx(
-                        conn, run_after, RunStatus.CANCELLED,
-                        safe_details={'reason': 'cancel_closeout'},
-                    )
-                    conn.execute(
-                        'UPDATE runs SET finished_at = ? WHERE run_id = ?',
-                        (_now_iso(), self.run_id),
+            for attempt in active_attempts:
+                current = AttemptStatus(str(attempt['status']))
+                if current is AttemptStatus.PREPARED:
+                    self._transition_attempt_tx(conn, attempt, AttemptStatus.CANCELLED)
+                    self._transition_request_tx(
+                        conn, request, RequestStatus.CANCELLED,
+                        safe_details={'reason': 'cancel_closeout.prepared'},
                     )
                     changed = True
-            return changed
+                elif current is AttemptStatus.DISPATCHED:
+                    self._transition_attempt_tx(
+                        conn, attempt, AttemptStatus.CANCEL_REQUESTED,
+                        safe_details={'reason': 'cancel_closeout.dispatched'},
+                    )
+                    changed = True
+                elif current is AttemptStatus.CANCEL_REQUESTED:
+                    pass
+        if not self._has_active_leaves_tx(conn):
+            run_after = self._load_run_tx(conn, self.run_id)
+            if RunStatus(str(run_after['status'])) is RunStatus.CANCEL_REQUESTED:
+                self._transition_run_tx(
+                    conn, run_after, RunStatus.CANCELLED,
+                    safe_details={'reason': 'cancel_closeout'},
+                )
+                conn.execute(
+                    'UPDATE runs SET finished_at = ? WHERE run_id = ?',
+                    (_now_iso(), self.run_id),
+                )
+                changed = True
+        return changed
 
     def confirm_attempt_cancelled(
         self,
