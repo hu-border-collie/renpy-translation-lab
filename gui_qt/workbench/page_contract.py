@@ -23,6 +23,7 @@ class WorkbenchPageActions:
     resume: Callable[[], None] | None = None
     stop: Callable[[], None] | None = None
     cancel: Callable[[], None] | None = None
+    pause: Callable[[], None] | None = None
     derive: Callable[[], None] | None = None
     writeback: Callable[[], None] | None = None
     open_candidates: Callable[[], None] | None = None

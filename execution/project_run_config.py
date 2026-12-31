@@ -68,6 +68,7 @@ ISOLATED_RENPY_ALLOWED_COMMANDS = frozenset(
         "sync-status",
         "sync-resume",
         "sync-cancel",
+        "sync-pause",
         "sync-derive",
         "check",
         "usage-report",

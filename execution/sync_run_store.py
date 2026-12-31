@@ -411,6 +411,9 @@ class SyncRunStore:
             ')'
         )
         conn.execute(
+            "CREATE INDEX idx_dispatch_control ON events(event_seq) WHERE entity_type='dispatch_control'"
+        )
+        conn.execute(
             'CREATE INDEX idx_events_run_seq '
             'ON events(run_id, event_seq)'
         )
@@ -470,6 +473,11 @@ class SyncRunStore:
         policy_payload = ExecutorPolicy.from_mapping(executor_policy).to_dict()
         meta = dict(run_meta or {})
         token_digest = client_token_digest(client_token)
+        meta['direct_mv'] = (
+            (plan_payload.get('source_identity') or {}).get('engine') == 'rpgmaker_mv'
+            and not meta.get('queue_run')
+            and not str(client_token or '').strip().startswith('queue:')
+        )
         if token_digest is not None and run_id != contracts.build_run_id(client_token):
             raise ValueError('token-backed run_id does not match the client token digest')
         input_snapshot = _bootstrap_input_snapshot(
@@ -674,7 +682,8 @@ class SyncRunStore:
             event_type=EventType.RUN_CREATED,
             old_status=None,
             new_status=RunStatus.PLANNED.value,
-            safe_details={'plan_id': plan_id, 'plan_fingerprint': plan_fingerprint},
+            safe_details={'plan_id': plan_id, 'plan_fingerprint': plan_fingerprint,
+                          'direct_mv': run_meta['direct_mv']},
         )
 
     @staticmethod
@@ -977,19 +986,133 @@ class SyncRunStore:
             return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------
-    # Lease helpers
+    # Dispatch controls and lease helpers
     # ------------------------------------------------------------------
+    def _control_tx(self, conn):
+        """Pause is orthogonal to the receipt lifecycle and never changes cancel_epoch."""
+        row = conn.execute(
+            "SELECT event_seq,new_status,safe_details_json FROM events "
+            "WHERE entity_type='dispatch_control' ORDER BY event_seq DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return {'state': 'active', 'generation': 0, 'limits': {}}
+        details = json.loads(row['safe_details_json'])
+        limits = details['limits']
+        if (details.get('digest') != sha256_hex(canonical_json([self.run_id, row['new_status'], limits]))
+                or row['new_status'] not in {'active', 'pause_requested', 'paused'}):
+            raise SyncRunError(ErrorCode.SYNC_RUN_STORAGE_ERROR, 'invalid dispatch control event')
+        return {'state': row['new_status'], 'generation': row['event_seq'], 'limits': limits}
+
+    def _direct_mv_tx(self, conn, run):
+        created = conn.execute(
+            "SELECT safe_details_json FROM events WHERE event_type='run_created' LIMIT 1"
+        ).fetchone()
+        details = json.loads(created[0])
+        if 'direct_mv' in details:
+            return details['direct_mv']
+        # Legacy token digests cannot distinguish queue jobs from direct runs.
+        plan = json.loads(conn.execute('SELECT canonical_json FROM plans').fetchone()[0])
+        return not run['client_token_digest'] and (
+            plan.get('source_identity') or {}
+        ).get('engine') == 'rpgmaker_mv'
+
+    def _control_event_tx(self, conn, previous, state, limits):
+        self._write_event_tx(
+            conn, run_id=self.run_id, entity_type='dispatch_control', entity_id=self.run_id,
+            event_type=EventType.NOTICE, old_status=previous['state'], new_status=state,
+            safe_details={'limits': limits, 'digest': sha256_hex(canonical_json([self.run_id, state, limits]))},
+        )
+        self._touch_run_tx(conn)
+
+    def dispatch_control(self):
+        """Read the last durable scheduling decision, including its concurrency token."""
+        with self._conn() as conn:
+            return self._control_tx(conn)
+
+    def request_pause(self):
+        """Serialize pause intent with both preparation and dispatch."""
+        with self._tx() as conn:
+            run = self._load_run_tx(conn)
+            if not self._direct_mv_tx(conn, run):
+                raise SyncRunError(ErrorCode.SYNC_RUN_STORAGE_ERROR, 'pause requires a direct MV run')
+            if run['status'] not in ('planned', 'running'):
+                return False
+            control = self._control_tx(conn)
+            if control['state'] != 'active':
+                return False
+            self._control_event_tx(conn, control, 'pause_requested', control['limits'])
+            if (not conn.execute('SELECT 1 FROM leases').fetchone()
+                    and not conn.execute("SELECT 1 FROM attempts WHERE status='dispatched'").fetchone()):
+                self._control_event_tx(conn, self._control_tx(conn), 'paused', control['limits'])
+            return True
+
+    @staticmethod
+    def _elapsed(run):
+        if not run['first_dispatched_at']:
+            return 0.0
+        started = datetime.fromisoformat(run['first_dispatched_at'].replace('Z', '+00:00'))
+        end = (datetime.fromisoformat(run['finished_at'].replace('Z', '+00:00'))
+               if run['finished_at'] else datetime.now(timezone.utc))
+        return max(0.0, (end - started).total_seconds())
+
+    def _resume_tx(self, conn, generation, changes):
+        from execution.sync_run_budget import validate_positive_budget_int
+        from execution.sync_concurrency import validate_concurrency_limit
+
+        control = self._control_tx(conn)
+        run = self._load_run_tx(conn)
+        if (control['generation'] != generation or control['state'] != 'paused'
+                or run['status'] not in ('planned', 'running') or not self._direct_mv_tx(conn, run)):
+            raise SyncRunError(ErrorCode.SYNC_RUN_BUSY, 'expected the same paused direct MV run')
+        limits = {**control['limits'], **changes}
+        try:
+            for key, value in limits.items():
+                if key == 'max_in_flight':
+                    validate_concurrency_limit(value)
+                elif key in ('max_elapsed_seconds', 'max_total_attempts_per_run'):
+                    validate_positive_budget_int(value, field_name=key)
+                else:
+                    raise ValueError('invalid MV resume limit')
+        except ValueError as exc:
+            raise SyncRunError(ErrorCode.SYNC_RUN_BUDGET_EXHAUSTED, str(exc)) from exc
+        policy = ExecutorPolicy.from_mapping({**json.loads(run['policy_json']), **limits})
+        used = conn.execute('SELECT COUNT(*) FROM attempts').fetchone()[0]
+        # Prepared attempts already reserve a slot. Pending and retryable
+        # leaves each need at least one more when selecting a new total.
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM requests WHERE status IN ('pending', 'retryable_failed')"
+        ).fetchone()[0]
+        minimum = used + (pending if 'max_total_attempts_per_run' in changes else int(bool(pending)))
+        elapsed = self._elapsed(run)
+        if (policy.max_total_attempts_per_run < minimum
+                or (elapsed >= policy.max_elapsed_seconds
+                    and ('max_elapsed_seconds' in changes or self._has_active_leaves_tx(conn)))):
+            raise SyncRunError(
+                ErrorCode.SYNC_RUN_BUDGET_EXHAUSTED, 'increase the exhausted total before resuming',
+                safe_details={'minimum_total_attempts': minimum, 'elapsed_seconds': elapsed},
+            )
+        self._control_event_tx(conn, control, 'active', limits)
+
     def acquire_lease(
         self,
         *,
         owner_token: str,
         pid: int | None = None,
         ttl_seconds: float = DEFAULT_LEASE_TTL_SECONDS,
+        resume_generation: int | None = None,
+        changes: Mapping[str, int] | None = None,
+        drain_generation: int | None = None,
     ) -> dict:
-        now = _now_iso()
+        """Fence pause recovery and apply resume limits atomically with lease acquisition."""
         pid = int(pid if pid is not None else os.getpid())
         with self._tx() as conn:
-            self._load_run_tx(conn, self.run_id)
+            run = self._load_run_tx(conn, self.run_id)
+            if drain_generation is not None:
+                control = self._control_tx(conn)
+                if (control['state'] != 'pause_requested' or control['generation'] != drain_generation
+                        or run['status'] not in ('planned', 'running')):
+                    raise SyncRunError(ErrorCode.SYNC_RUN_BUSY, 'pause no longer pending')
+            now = _now_iso()
             row = conn.execute('SELECT * FROM leases WHERE run_id = ?', (self.run_id,)).fetchone()
             if row is not None and str(row['expires_at']) > now and row['owner_token'] != owner_token:
                 raise SyncRunError(
@@ -1001,6 +1124,8 @@ class SyncRunStore:
                         'expires_at': row['expires_at'],
                     },
                 )
+            if resume_generation is not None:
+                self._resume_tx(conn, resume_generation, changes or {})
             if row is None:
                 conn.execute(
                     'INSERT INTO leases(run_id, owner_token, pid, acquired_at, heartbeat_at, expires_at)'
@@ -1058,6 +1183,11 @@ class SyncRunStore:
                     retryable=True,
                     safe_details={'run_id': self.run_id},
                 )
+            control = self._control_tx(conn)
+            if (control['state'] == 'pause_requested'
+                    and self._load_run_tx(conn)['status'] in ('planned', 'running')
+                    and not conn.execute("SELECT 1 FROM attempts WHERE status='dispatched'").fetchone()):
+                self._control_event_tx(conn, control, 'paused', control['limits'])
             conn.execute('DELETE FROM leases WHERE run_id = ?', (self.run_id,))
             self._write_event_tx(
                 conn,
@@ -1369,6 +1499,8 @@ class SyncRunStore:
             self._require_lease_owner_tx(conn, owner_token)
             run = self._load_run_tx(conn, self.run_id)
             request = self._load_request_tx(conn, request_id)
+            if self._control_tx(conn)['state'] != 'active' or run['cancel_epoch']:
+                return {'prepared': False, 'scope': 'run'}
             request_reason = self._request_budget_reason_tx(
                 conn, request=request, policy=limits
             )
@@ -1498,17 +1630,8 @@ class SyncRunStore:
         if int(total_attempts) >= int(policy['max_total_attempts_per_run']):
             return contracts.REASON_RUN_POLICY_ATTEMPTS
 
-        first_dispatched_at = run['first_dispatched_at']
-        if first_dispatched_at:
-            try:
-                started = datetime.fromisoformat(
-                    str(first_dispatched_at).replace('Z', '+00:00')
-                )
-                elapsed = (datetime.now(timezone.utc) - started).total_seconds()
-            except (TypeError, ValueError):
-                elapsed = float('inf')
-            if elapsed >= float(policy['max_elapsed_seconds']):
-                return contracts.REASON_RUN_BUDGET_EXHAUSTED_TIME
+        if self._elapsed(run) >= float(policy['max_elapsed_seconds']):
+            return contracts.REASON_RUN_BUDGET_EXHAUSTED_TIME
 
         attempt_rows = conn.execute(
             'SELECT reservation_json, usage_metadata_json FROM attempts WHERE run_id = ?',
@@ -1664,6 +1787,8 @@ class SyncRunStore:
         reservation: Mapping[str, Any] | None,
     ) -> str:
         run = self._load_run_tx(conn, self.run_id)
+        if self._control_tx(conn)['state'] != 'active':
+            raise SyncRunError(ErrorCode.SYNC_RUN_BUSY, 'dispatch paused')
         if run['status'] == RunStatus.PLANNED.value:
             self._transition_run_tx(conn, run, RunStatus.RUNNING)
             run['status'] = RunStatus.RUNNING.value
@@ -1760,10 +1885,23 @@ class SyncRunStore:
         return attempt_id
 
     def dispatch_attempt(self, *, attempt_id: str, owner_token: str) -> dict:
-        """T2: persist dispatch intent before any network byte is sent."""
+        """Persist T2 before any network byte. An empty result means no dispatch.
+
+        A previously prepared attempt can exhaust wall time during a pause
+        or restored cooldown. Retain its reservation for an explicit extension.
+        """
         with self._tx() as conn:
             self._require_lease_owner_tx(conn, owner_token)
             run = self._load_run_tx(conn, self.run_id)
+            control = self._control_tx(conn)
+            if control['state'] != 'active':
+                raise SyncRunError(ErrorCode.SYNC_RUN_BUSY, 'dispatch paused')
+            if control['generation'] and run['status'] == RunStatus.RUNNING.value:
+                policy = {**json.loads(run['policy_json']), **control['limits']}
+                if self._elapsed(run) >= policy['max_elapsed_seconds']:
+                    # A prepared claim may outlive its T1 budget during a pause.
+                    self._control_event_tx(conn, control, 'pause_requested', control['limits'])
+                    return {}
             if run['status'] not in (RunStatus.RUNNING.value, RunStatus.CANCEL_REQUESTED.value):
                 raise SyncRunError(
                     ErrorCode.SYNC_RUN_STORAGE_ERROR,
@@ -2776,6 +2914,8 @@ class SyncRunStore:
             current = RunStatus(str(run['status']))
             if current in contracts.RUN_TERMINAL_STATES:
                 return dict(run)
+            if current is not RunStatus.CANCEL_REQUESTED and self._control_tx(conn)['state'] != 'active':
+                return dict(run)
             if self._has_active_leaves_tx(conn) or self._has_active_attempts_tx(conn):
                 raise SyncRunError(
                     ErrorCode.SYNC_RUN_STORAGE_ERROR,
@@ -2985,6 +3125,7 @@ class SyncRunStore:
         read without modification.
         """
         with self._conn() as conn:
+            conn.execute('BEGIN')
             run = self._load_run_tx(conn, self.run_id)
             request_rows = conn.execute(
                 'SELECT * FROM requests WHERE run_id = ?', (self.run_id,)
@@ -3093,9 +3234,37 @@ class SyncRunStore:
                 next_action = 'wait_cancel'
             else:
                 next_action = 'resume'
+            control = self._control_tx(conn)
+            control['supported'] = self._direct_mv_tx(conn, run)
+            visible_status = run['status']
+            if run_status in (RunStatus.PLANNED, RunStatus.RUNNING):
+                if control['state'] != 'active':
+                    visible_status = control['state']
+                    next_action = 'wait_pause' if visible_status == 'pause_requested' else 'resume'
+            if visible_status in ('paused', 'pause_requested'):
+                prepared = sum(a['status'] == AttemptStatus.PREPARED.value for a in attempts)
+                in_flight -= prepared
+                pending += prepared
+            policy = {**json.loads(run['policy_json']), **control['limits']}
+            elapsed = self._elapsed(run)
+            history = [
+                {'generation': row[0], 'at': row[1], 'limits': json.loads(row[2])['limits']}
+                for row in conn.execute(
+                    "SELECT event_seq,committed_at,safe_details_json FROM events "
+                    "WHERE entity_type='dispatch_control' AND new_status='active' ORDER BY event_seq"
+                )
+            ]
             return {
                 'run_id': run['run_id'],
-                'run_status': run['status'],
+                'run_status': visible_status,
+                'dispatch_control': control,
+                'policy_history': history,
+                'budget_usage': {
+                    'attempts_used': len(attempts),
+                    'attempts_remaining': max(0, policy['max_total_attempts_per_run'] - len(attempts)),
+                    'elapsed_seconds': round(elapsed, 2),
+                    'remaining_seconds': round(max(0, policy['max_elapsed_seconds'] - elapsed), 2),
+                },
                 'revision': run['revision'],
                 'plan': {
                     'plan_id': run['plan_id'],

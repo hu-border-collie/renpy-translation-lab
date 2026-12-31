@@ -413,6 +413,45 @@ class MvSourceIndexSessionTests(unittest.TestCase):
         self.embed_adapter.receive.assert_not_called()
         self.assertEqual(resumed['run_status'], 'completed')
 
+    def test_cli_paused_resume_uses_only_unsent_frozen_requests(self):
+        with redirect_stdout(io.StringIO()):
+            context = runtime.prepare_sync_translation_execution_context(require_provider=False)
+        service = build_production_sync_run_service(self.root / "logs/sync_runs", context)
+        identity = []
+        calls = []
+
+        def respond(request, *args, **kwargs):
+            calls.append(request["contents"])
+            if len(calls) == 1:
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    result = batch.main(["sync-pause", identity[0], "--output", "json", "--non-interactive"])
+                self.assertEqual(result, 0)
+                self.assertEqual(json.loads(output.getvalue())["status"], "pause_requested")
+            return self._translation_response(context, request, *args, **kwargs)
+
+        with mock.patch("execution.sync_request.run_sync_request", side_effect=respond):
+            paused = service.start(context.plan_build, on_run_created=identity.append)
+            self.assertEqual(paused["run_status"], "paused")
+            self.assertEqual(paused["progress"]["requests"]["succeeded"], 1)
+            self.assertGreater(len(context.plan_build.requests), 1)
+            self.embed_adapter.receive.reset_mock()
+            self.embed_texts.reset_mock()
+            with mock.patch.object(mv, "_load_and_validate_store", side_effect=AssertionError("reload")):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    result = batch.main([
+                        "sync-resume", identity[0], "--max-in-flight", "2", "--output", "json",
+                        "--pause-generation", str(paused["dispatch_control"]["generation"]),
+                    ])
+                self.assertEqual(result, 0, output.getvalue())
+                resumed = json.loads(output.getvalue())["result"]
+            self.assertEqual(resumed["run_status"], "completed")
+            self.assertEqual(resumed["policy"]["max_in_flight"], 2)
+            self.assertCountEqual(calls, [row.user_prompt for row in context.plan_build.requests])
+            self.embed_adapter.receive.assert_not_called()
+            self.embed_texts.assert_not_called()
+
     def test_mv_sync_resume_restores_frozen_retrieval_without_embedding(self):
         # Create a real MV durable run via service.start with one failing translation, then resume via CLI.
         with redirect_stdout(io.StringIO()):

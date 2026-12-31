@@ -179,6 +179,8 @@ class DurableSyncExecutor:
         credential_identity: str = '',
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        resume_generation: int | None = None,
+        changes: Mapping[str, int] | None = None,
     ):
         self.store = store
         self.backend = backend
@@ -201,7 +203,10 @@ class DurableSyncExecutor:
                 'executor policy differs from the policy frozen at T0',
                 safe_details={'run_id': store.run_id},
             )
+        self.resume_generation = resume_generation
+        self.changes = changes
         self.policy = stored_policy
+        self.clock = clock
         self.reservation_provider = reservation_provider or (lambda _request: {})
         self.freshness_check = freshness_check or (lambda _store: True)
         self.owner_token = str(owner_token or f'worker-{secrets.token_hex(16)}')
@@ -229,9 +234,30 @@ class DurableSyncExecutor:
             owner_token=self.owner_token,
             pid=os.getpid(),
             ttl_seconds=self.lease_ttl_seconds,
+            resume_generation=self.resume_generation,
+            changes=self.changes,
         )
         try:
+            control = self.store.dispatch_control()
+            if control['limits']:
+                self.policy = ExecutorPolicy.from_mapping({**self.policy.to_dict(), **control['limits']})
+                self.concurrency_gate = SharedConcurrencyGate(
+                    self.policy.max_in_flight, clock=self.clock,
+                    base_cooldown_seconds=min(0.5, self.policy.backoff_base_seconds),
+                    cap_cooldown_seconds=self.policy.backoff_cap_seconds,
+                )
             self._verify_before_dispatch()
+            if control['generation']:
+                # A new process has a fresh gate. Restore shared provider cooldown
+                # from durable receipts before considering unrelated pending work.
+                now = parse_utc(utcnow_iso())
+                for attempt in self.store.list_attempts():
+                    if (attempt['error_category'] in (ErrorCategory.RATE_LIMIT.value,
+                                                      ErrorCategory.QUOTA_EXHAUSTED.value)
+                            and attempt['next_eligible_at']):
+                        remaining = (parse_utc(attempt['next_eligible_at']) - now).total_seconds()
+                        if remaining > 0:
+                            self.concurrency_gate.on_rate_limit(remaining)
             recovered = deque(self._recover_active_attempts())
             futures: dict[Future, Mapping[str, Any]] = {}
             cancel_attempted_ids: set[str] = set()
@@ -274,6 +300,11 @@ class DurableSyncExecutor:
                         )
                         continue
 
+                    if self.store.dispatch_control()['state'] != 'active':
+                        if futures:
+                            self._wait_for_worker(futures)
+                            continue
+                        break
                     if len(futures) >= self.policy.max_in_flight:
                         self._wait_for_worker(futures)
                         continue
@@ -289,7 +320,7 @@ class DurableSyncExecutor:
                                 self.sleep(
                                     min(
                                         wait_seconds,
-                                        max(0.05, self.lease_ttl_seconds / 3.0),
+                                        min(0.5, max(0.05, self.lease_ttl_seconds / 3.0)),
                                     )
                                 )
                                 continue
@@ -322,13 +353,14 @@ class DurableSyncExecutor:
                         self.sleep(
                             min(
                                 delay,
-                                max(0.05, self.lease_ttl_seconds / 3.0),
+                                min(0.5, max(0.05, self.lease_ttl_seconds / 3.0)),
                             )
                         )
                         continue
                     self.store.finalize_run(owner_token=self.owner_token)
         finally:
             self.store.release_lease(owner_token=self.owner_token)
+        return self.store.build_snapshot()
 
     def _collect_worker_results(
         self, futures: dict[Future, Mapping[str, Any]]
@@ -426,6 +458,8 @@ class DurableSyncExecutor:
                 attempt_id=attempt_id, owner_token=self.owner_token
             )
         except SyncRunError:
+            if self.store.dispatch_control()['state'] != 'active':
+                return False
             run_status = RunStatus(str(self.store.get_run()['status']))
             attempt_row = self.store.get_attempt(attempt_id)
             if attempt_row is None:
@@ -440,6 +474,8 @@ class DurableSyncExecutor:
             }:
                 return False
             raise
+        if not attempt:
+            return False
         future = pool.submit(
             self._send_to_provider,
             attempt=attempt,

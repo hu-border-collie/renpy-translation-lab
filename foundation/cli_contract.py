@@ -232,6 +232,7 @@ def strict_exit_code(envelope: Mapping[str, Any]) -> int:
         "sync-resume",
         "sync-status",
         "sync-cancel",
+        "sync-pause",
         "sync-derive",
     }:
         if status in {"planned", "running", "cancel_requested", "completed"}:

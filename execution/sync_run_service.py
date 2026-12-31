@@ -182,7 +182,7 @@ class SyncRunService:
     """GUI/CLI-neutral facade; all methods return JSON-safe snapshots.
 
     ``default_policy`` applies only when starting or deriving a new run.
-    Resume always reads the policy frozen in the run store.
+    Resume uses the frozen policy plus any committed direct MV limits.
     """
 
     def __init__(
@@ -224,6 +224,7 @@ class SyncRunService:
         *,
         policy: ExecutorPolicy | Mapping[str, Any] | None = None,
         client_token: str | None = None,
+        queue_run: bool = False,
         wait_for_backoff: bool = True,
         on_run_created: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
@@ -246,6 +247,7 @@ class SyncRunService:
             client_token=normalized_token,
             executor_policy=frozen_policy.to_dict(),
             run_meta={
+                'queue_run': queue_run,
                 'profile_digest': _profile_digest(plan),
                 'config_digest': str(plan.get('config_fingerprint') or ''),
                 'resume_compatibility_fingerprint': _resume_fingerprint(plan),
@@ -259,14 +261,59 @@ class SyncRunService:
         snapshot['changed'] = bool(created or int(snapshot['revision']) != before)
         return snapshot
 
+    def pause(self, run_id: str) -> dict[str, Any]:
+        """Request a drain, or reconcile orphaned dispatches after lease expiry."""
+        import secrets
+
+        store = SyncRunStore(self.root_dir, run_id)
+        changed = store.request_pause()
+        control = store.dispatch_control()
+        if control['state'] == 'pause_requested':
+            owner = 'pause-' + secrets.token_hex(16)
+            try:
+                store.acquire_lease(owner_token=owner, drain_generation=control['generation'])
+            except SyncRunError as exc:
+                if exc.code is not ErrorCode.SYNC_RUN_BUSY:
+                    raise
+            else:
+                try:
+                    for attempt in store.list_active_attempts():
+                        if attempt['status'] == 'dispatched':
+                            store.mark_outcome_unknown(
+                                attempt_id=attempt['attempt_id'], owner_token=owner,
+                                reason_code='orphaned_after_lease_takeover',
+                            )
+                finally:
+                    store.release_lease(owner_token=owner)
+                changed = True
+        snapshot = self._snapshot(store)
+        snapshot['changed'] = changed
+        return snapshot
+
     def resume(
         self,
         run_id: str,
         *,
         policy_overrides: Mapping[str, Any] | None = None,
+        paused_limits: Mapping[str, int] | None = None,
+        expected_generation: int | None = None,
         wait_for_backoff: bool = True,
     ) -> dict[str, Any]:
+        """Resume an explicit run, optionally binding new limits to one paused generation.
+
+        Legacy policy_overrides is still an equality assertion against T0.
+        Only paused_limits can change dispatch, never provider or cost policy.
+        """
         store = SyncRunStore(self.root_dir, run_id)
+        control = store.dispatch_control()
+        generation = None
+        if control['state'] == 'paused' and store.get_run()['status'] in ('planned', 'running'):
+            generation = control['generation']
+        if ((paused_limits and generation is None)
+                or (expected_generation is not None and generation != expected_generation)):
+            raise SyncRunError(ErrorCode.SYNC_RUN_BUSY, 'expected a paused direct MV run')
+        if generation is not None and store.verify_integrity():
+            raise SyncRunError(ErrorCode.SYNC_RUN_STORAGE_ERROR, 'invalid paused run')
         if policy_overrides:
             stored = ExecutorPolicy.from_mapping(
                 json.loads(store.get_run()['policy_json'] or '{}')
@@ -284,7 +331,8 @@ class SyncRunService:
         if run_status in contracts.RUN_TERMINAL_STATES:
             snapshot = self._postprocess(store)
         else:
-            snapshot = self._execute(store, wait_for_backoff=wait_for_backoff)
+            snapshot = self._execute(store, wait_for_backoff=wait_for_backoff,
+                                     resume_generation=generation, changes=paused_limits)
         snapshot['changed'] = int(snapshot['revision']) != before
         return snapshot
 
@@ -619,7 +667,8 @@ class SyncRunService:
                 safe_details={'reason_code': contracts.REASON_RUN_BUDGET_EXHAUSTED_COST},
             )
 
-    def _execute(self, store: SyncRunStore, *, wait_for_backoff: bool) -> dict[str, Any]:
+    def _execute(self, store: SyncRunStore, *, wait_for_backoff: bool,
+                 resume_generation=None, changes=None) -> dict[str, Any]:
         if RunStatus(str(store.get_run()['status'])) in contracts.RUN_TERMINAL_STATES:
             return self._postprocess(store)
         if self.backend_factory is None or self.derived_builder_factory is None:
@@ -649,6 +698,7 @@ class SyncRunService:
         executor = DurableSyncExecutor(
             store,
             self.backend_factory(store),
+            resume_generation=resume_generation, changes=changes,
             derived_request_builder=self.derived_builder_factory(store),
             reservation_provider=reservation,
             freshness_check=lambda _store: bool(
@@ -735,6 +785,7 @@ class SyncRunService:
         snapshot = store.build_snapshot()
         try:
             policy_payload = json.loads(store.get_run()['policy_json'] or '{}')
+            policy_payload.update(snapshot['dispatch_control']['limits'])
             frozen_policy = ExecutorPolicy.from_mapping(policy_payload)
             from execution.sync_retry_policy import (
                 DEFAULT_ATTEMPT_TIMEOUT_SECONDS,

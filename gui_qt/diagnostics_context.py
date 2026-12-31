@@ -623,6 +623,10 @@ def build_cli_commands(
                 python_exe, batch_script_path, ['sync-resume', '<RUN>']
             ),
         ),
+        *[
+            DiagnosticsCommand(label=label, command=format_cli_command(python_exe, batch_script_path, args))
+            for label, args in _mv_pause_commands() if engine == 'rpgmaker_mv'
+        ],
         DiagnosticsCommand(
             label=DURABLE_SYNC_COPY['cancel'],
             command=format_cli_command(
@@ -1588,6 +1592,16 @@ def _usage_report_command(
     ]
 
 
+def _mv_pause_commands():
+    return [
+        (DURABLE_SYNC_RUN_COPY['pause'], ['sync-pause', '<RUN>']),
+        (DURABLE_SYNC_RUN_COPY['resume_limits'], [
+            'sync-resume', '<RUN>', '--max-in-flight', '<N>', '--max-total-attempts', '<N>',
+            '--max-elapsed-seconds', '<SECONDS>', '--pause-generation', '<GENERATION>',
+        ]),
+    ]
+
+
 def mv_cli_commands(
     python_exe: str,
     batch_script_path: str,
@@ -1653,6 +1667,7 @@ def mv_cli_commands(
     commands.append((DURABLE_SYNC_RUN_COPY['derive_model_change_command'], [
         'sync-derive', '<RUN>', '--profile', '<PROFILE_ID>', '--reuse-accepted-on-model-change', '--run-id-file', '<NEW_JSON_FILE>',
     ]))
+    commands.extend(_mv_pause_commands())
     for name in ('sync-start', 'sync-status', 'sync-resume', 'sync-cancel', 'sync-derive', 'check', 'apply'):
         args = [name, *(['--latest'] if name == 'sync-status' else ([] if name == 'sync-start' else ['<RUN>']))]
         label_key = 'resume_frozen' if name == 'sync-resume' else name.removeprefix('sync-')

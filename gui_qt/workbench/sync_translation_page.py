@@ -129,6 +129,12 @@ class SyncTranslationPage(QFrame):
         self.stop_btn.setEnabled(False)
         self.actions.add_action(self.stop_btn, min_width=80)
 
+        self.pause_btn = QPushButton(DURABLE_SYNC_RUN_COPY["pause"])
+        self.pause_btn.setObjectName("sync_translation_pause_btn")
+        self.pause_btn.setToolTip(DURABLE_SYNC_RUN_COPY["pause_hint"])
+        self.pause_btn.clicked.connect(self._trigger_pause)
+        self.pause_btn.hide()
+        self.actions.add_action(self.pause_btn, min_width=88)
         self.cancel_btn = QPushButton("取消任务")
         self.cancel_btn.setObjectName("sync_translation_cancel_btn")
         self.cancel_btn.setToolTip("请求执行器停止后续调度；已完成结果仍会保留。")
@@ -267,6 +273,13 @@ class SyncTranslationPage(QFrame):
     def run_id(self) -> str:
         return self._run_id
 
+    def is_older_snapshot(self, snapshot: Mapping[str, Any]) -> bool:
+        """Ignore out-of-order poll or pause replies for the same run."""
+        return (
+            snapshot.get("run_id") == self._run_snapshot.get("run_id")
+            and int(snapshot.get("revision") or 0) < int(self._run_snapshot.get("revision") or 0)
+        )
+
     def set_run_snapshot(
         self,
         snapshot: Mapping[str, Any] | None,
@@ -317,6 +330,8 @@ class SyncTranslationPage(QFrame):
         # Disassociate any cached snapshot from a previous run so stopping
         # before the first poll cannot reuse the old run's terminal state.
         self._run_snapshot = {}
+        self.pause_btn.hide()
+        self.pause_btn.setEnabled(False)
         self._run_progress = UnifiedProgressSnapshot(
             identity=ProgressIdentity(
                 project_key=project_key or self._project_key,
@@ -438,6 +453,13 @@ class SyncTranslationPage(QFrame):
 
     def _refresh_run_controls(self) -> None:
         has_run = bool(self._run_id)
+        can_pause = bool((self._run_snapshot.get("dispatch_control") or {}).get("supported"))
+        self.pause_btn.setVisible(can_pause)
+        self.pause_btn.setEnabled(
+            can_pause and has_run and self._actions.pause is not None
+            and (self._run_status in {"running", "planned"}
+                 or (self._run_status == "pause_requested" and not self._running))
+        )
         self.cancel_btn.setEnabled(
             has_run
             and not self._run_terminal
@@ -539,6 +561,10 @@ class SyncTranslationPage(QFrame):
     def _trigger_stop(self) -> None:
         if self._running and self._actions.stop is not None:
             self._actions.stop()
+
+    def _trigger_pause(self) -> None:
+        if self.pause_btn.isEnabled() and self._actions.pause is not None:
+            self._actions.pause()
 
     def _trigger_cancel(self) -> None:
         if (

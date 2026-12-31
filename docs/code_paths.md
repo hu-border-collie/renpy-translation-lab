@@ -284,7 +284,7 @@
 - GUI 耐久运行：`gui_qt/workbench/sync_translation_page.py`（`SyncTranslationPage`）→
   `_on_start_translation()` / `_on_resume_durable_sync()` / `_on_cancel_durable_sync()` →
   `gui_qt/workflows/sync_translation_workflow.py` 的 `SyncTranslationWorkflow` 步骤（`sync-start --profile`、
-  `sync-status`、`sync-resume`、`sync-cancel`、`sync-derive`、`check`、`apply`）→
+  `sync-status`、`sync-pause`、`sync-resume`、`sync-cancel`、`sync-derive`、`check`、`apply`）→
   `CliRunner` → `gemini_translate_batch.py --output json --non-interactive` →
   `run_durable_sync_command()` → `sync_run_service.SyncRunService` →
   `durable_sync_executor.DurableSyncExecutor` → `sync_run_store.SyncRunStore`（SQLite/WAL）。
@@ -295,7 +295,12 @@
   选择与 SDK client factory；默认和显式 service 路径都在创建时完成。模型、地址、
   credential_ref 来自 frozen ModelRoutingPlan；env/keyring 值依原合同在请求时读取。
   `sync-start` / `sync-derive` 的默认 attempt timeout 从绑定值进入冻结的 executor policy；
-  显式 policy 优先，`sync-resume` 沿用 store 中的 policy。
+  显式 policy 优先，`sync-resume` 从 store 读取初始策略和已提交的覆盖值。
+- 直启 MV（#747）由 `SyncRunService.pause/resume` 接收控制请求，供 #761 的应用服务边界复用。
+  `SyncRunStore` 在 T1、T2 检查暂停，在租约事务内提交暂停完成或策略版本。
+  #748 可读取同一快照的 `dispatch_control`、`budget_usage`、`policy_history`。
+  #763 的付费请求边界仍是 T2 派发登记及 T3/T4 回执，暂停不授予未知结果重试权限。
+  测试见 `tests.execution.test_sync_pause` 与 `tests.execution.test_mv_source_index_session`。
   `gemini_translate_batch.run_sync_request()` 仍供非 durable CLI 调用者使用，保留原轮换行为，
   只作装配/薄转发。durable 禁止共享执行层与 LiteLLM adapter 的同 attempt 隐藏重试。
   响应/usage helper 同样从共享模块导入，不再由共享层回读 CLI。
