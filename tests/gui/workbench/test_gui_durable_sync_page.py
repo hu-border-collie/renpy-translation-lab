@@ -523,6 +523,141 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         ask_mixed.assert_not_called()
         info_mixed.assert_called_once()
 
+    def test_preflight_service_payload_drives_gui_facts_and_finish_state(self) -> None:
+        from execution import preflight_service
+        from foundation import cli_contract
+        from gui_qt.command_dispatch import CommandOutputBuffer
+        from providers import model_profiles_editor as editor
+        from providers import model_routing_reader as reader
+
+        section = editor.set_defaults(
+            editor.add_profile(
+                editor.add_provider(
+                    editor.empty_section(),
+                    label="Gemini",
+                    adapter="gemini",
+                    provider="gemini",
+                    credential_kind="api_keys_json",
+                    credential_name="api_keys",
+                    credential_env_name="GEMINI_API_KEY",
+                ),
+                label="Gemini Main",
+                provider_id="gemini",
+                model="gemini-3.5-flash",
+            ),
+            primary_profile_id="gemini-main",
+            execution_strategy="sync",
+        )
+        routing_plan = reader.read_routing_plan({"model_routing": section})
+        ctx = SimpleNamespace(
+            plan_build=SimpleNamespace(
+                plan=SimpleNamespace(
+                    chunks=[SimpleNamespace(chunk_id="chunk-1")],
+                    source_identity=SimpleNamespace(
+                        to_dict=lambda: {
+                            "engine": "renpy",
+                            "adapter_version": "1",
+                            "project_identity_digest": "d",
+                            "source_snapshot_fingerprint": "f",
+                            "file_digests": {"a.rpy": "s"},
+                        }
+                    ),
+                    plan_fingerprint="fp-gui",
+                ),
+                requests=[
+                    SimpleNamespace(
+                        expected_ids=["u1", "u2"],
+                        system_instruction="sys",
+                        user_prompt="hello",
+                        generation_config={"max_output_tokens": 512},
+                    )
+                ],
+            ),
+            routing_plan=routing_plan,
+            adapter_snapshot=SimpleNamespace(
+                project=SimpleNamespace(source_documents=[SimpleNamespace(file_rel_path="a.rpy")]),
+                report=SimpleNamespace(
+                    coverage_status="ready",
+                    classification_counts={"translatable": 2},
+                    invariant_errors=(),
+                    source_changed_during_scan=False,
+                    coverage_digest="cov-gui",
+                ),
+                inventory=None,
+            ),
+            pending_jobs=[{"file_rel_path": "a.rpy", "tasks": [{"id": "u1", "text": "hello", "line": 1}]}],
+        )
+        snap = preflight_service.build_sync_context_snapshot(
+            ctx,
+            engine="renpy",
+            strategy="sync",
+            config={},
+            model_routing_section=section,
+            base_dir="C:/game/work",
+            tl_dir="C:/game/work/game/tl/schinese",
+            target_language="schinese",
+            chunk_max_items=60,
+            chunk_max_chars=18000,
+            max_output_tokens=1024,
+        )
+        ready_payload = preflight_service.evaluate_translate_preflight(
+            preflight_service.PreflightRequest(strategy="sync"),
+            snap,
+            credential_loader=lambda _p: "synthetic-key",
+        ).to_payload()
+        blocked_payload = preflight_service.evaluate_translate_preflight(
+            preflight_service.PreflightRequest(strategy="sync"),
+            snap,
+            credential_loader=lambda _p: "",
+        ).to_payload()
+
+        facts_ready = self.window._format_translation_preflight_facts(ready_payload)
+        self.assertIn("gemini-3.5-flash", facts_ready)
+        self.assertIn("成本：", facts_ready)
+        self.assertIn("文本覆盖：", facts_ready)
+        self.assertIn("质量摘要：", facts_ready)
+
+        env_ready = cli_contract.success_envelope(
+            "translate-preflight", status=ready_payload["status"], result=ready_payload
+        )
+        self.window._pending_translation_start = {
+            "mode": WorkMode.SYNC_TRANSLATION,
+            "strategy": "sync",
+            "profile_id": "",
+            "readiness_identity": self.window._readiness_task_identity(),
+        }
+        with (
+            mock.patch("gui_qt.app.message_box_question", return_value="no") as ask_ready,
+            mock.patch("gui_qt.app.message_box_information") as info_ready,
+        ):
+            self.window._finish_translate_preflight_command(
+                0, CommandOutputBuffer(stdout_lines=[json.dumps(env_ready, ensure_ascii=False)])
+            )
+        ask_ready.assert_called_once()
+        info_ready.assert_not_called()
+        self.assertEqual(self.window._readiness_preflight_status, "ready")
+
+        env_blocked = cli_contract.success_envelope(
+            "translate-preflight", status=blocked_payload["status"], result=blocked_payload
+        )
+        self.window._pending_translation_start = {
+            "mode": WorkMode.SYNC_TRANSLATION,
+            "strategy": "sync",
+            "profile_id": "",
+            "readiness_identity": self.window._readiness_task_identity(),
+        }
+        with (
+            mock.patch("gui_qt.app.message_box_question") as ask_blocked,
+            mock.patch("gui_qt.app.message_box_information") as info_blocked,
+        ):
+            self.window._finish_translate_preflight_command(
+                0, CommandOutputBuffer(stdout_lines=[json.dumps(env_blocked, ensure_ascii=False)])
+            )
+        ask_blocked.assert_not_called()
+        info_blocked.assert_called_once()
+        self.assertEqual(self.window._readiness_preflight_status, "blocked")
+
+
     def test_derive_budget_exhausted_prompts_segmented_confirmation(self) -> None:
         self.window.sync_translation_page.set_run_snapshot(
             snapshot(status="completed_with_errors", next_action="derive")

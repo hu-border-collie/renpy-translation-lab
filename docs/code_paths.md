@@ -62,6 +62,7 @@
 - `execution/sync_run_service.py`：CLI `sync-start` 等命令使用的耐久 Sync start/resume/status/cancel/derive 服务。
 - `execution/sync_derive_reuse.py`：`sync-derive --preview`、五层兼容性分析、冻结检索层恢复与多跳复用追溯核心（CLI、GUI、预算与服务共用）；回归见 `tests.execution.test_sync_derive_reuse`。
 - `execution/sync_run_budget.py`：耐久 Sync（Ren'Py / MV / SugarCube 直启、`sync-derive`、队列、预检与 GUI）共用的运行预算解析、历史延迟估算、复用统计与阻断/分段判定。
+- `execution/preflight_service.py`：#761 首个切片抽出的共享只读翻译预检应用服务（零 CLI / `translator_runtime` 依赖），提供 `PreflightRequest` / `PreflightContextSnapshot` / `PreflightResult` / `PreflightError`、`summarize_preflight_coverage()`、`summarize_preflight_quality()`、`evaluate_durable_sync_budget()` 与 `run_translate_preflight()`；CLI `translate-preflight` 与队列 `queue_prepare.run_isolated_renpy_preflight()` 共用同一判定路径。回归见 `tests.execution.test_preflight_service`。
 - `gui_qt/workflows/sync_translation_workflow.py` → `gemini_translate_batch.py sync-*`：当前 GUI Sync
   入口；步骤状态机只消费 schema-v1 envelope，运行/恢复/取消均经 #347 服务。
 - `execution/sync_run_contracts.py`：状态、退出码、错误码和合法转换。
@@ -176,7 +177,7 @@
 - `gui_qt/settings/api_keys_page.py`：Phase D 迁出的「密钥」`SettingsPage`；对话框与 keyring 写入仍由宿主执行，无 translator_config 字段。
 - `gui_qt/settings/extensions_page.py`：Phase D 迁出的「扩展」`SettingsPage`；关系分析器安装仍走宿主 `OptionalFeatureInstallController`，无 translator_config 字段。
 - `gui_qt/settings/workspace_page.py`：Phase D 迁出的「项目列表」`SettingsPage`；嵌入 `GamesRegistryPanel`，刷新/导入 worker 仍在面板内，切换项目由宿主回调执行，并转发任务中心跳转回调。
-- `execution/queue_policy.py`：#722 纯 Python 统一队列预算门禁、四类分项记账（正文 / 术语 / 分析 / Embedding）、暂停码、安全退避重试与 `outcome_unknown` 分类规则。
+- `execution/queue_policy.py`：#722 纯 Python 统一队列预算门禁、四类分项记账（正文 / 术语 / 分析 / Embedding）、暂停码、安全退避重试与 `outcome_unknown` 分类规则，以及 #761 预检切片新增的队列专属权限策略（`evaluate_queue_prepare_preflight()`、`evaluate_queue_translate_preflight()`）。
 - `execution/queue_view_model.py`：#721 纯 Python（无 Qt 依赖）队列视图模型，统一 CLI `queue-status --output json` 与 GUI 任务中心的状态标签、六项分离指标、未知费用格式化（绝不显示为零）、暂停原因与分项账本汇总及可用操作计算。
 - `gui_qt/dialogs/queue_create_dialog.py`：#721 创建后台队列任务对话框，支持四种模式、模型/Profile 覆盖、预处理选项、预算上限与 `check_only` 显式 `bound_run_id` 校验（无写回入口）。
 - `gui_qt/widgets/queue_task_center.py`：#721 后台队列任务中心面板（零冷启动 SQLite I/O、按可见性轮询、独立于当前游戏切换、无写回入口）。

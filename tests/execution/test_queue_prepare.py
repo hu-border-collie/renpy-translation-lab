@@ -189,11 +189,11 @@ class QueuePrepareTests(unittest.TestCase):
             proj = _seed_work_with_tl(root / "Game_Profile", tl_content='translate schinese strings:\n    old "Yes"\n    new ""\n')
             rc = self._resolve_rc(root, proj, self._make_base_cfg(root, sdk_dir=None), keys=[])
             cost = {"status": "known", "estimated_cost_max": 0.3}
+            fake_result = mock.Mock()
+            fake_result.to_payload.return_value = {"counts": {"pending_items": 1}, "cost": cost}
             with (
                 mock.patch.dict(os.environ, {"REN_QUEUE_PROFILE": "selected"}),
-                mock.patch("gemini_translate_batch.run_translate_preflight", return_value={
-                    "counts": {"pending_items": 1}, "cost": cost,
-                }) as preflight,
+                mock.patch("execution.preflight_service.run_translate_preflight", return_value=fake_result) as preflight,
             ):
                 result = run_project_prepare(rc, options=PrepareOptions(local_only=True))
             self.assertEqual(preflight.call_args.args[0].profile, "selected")

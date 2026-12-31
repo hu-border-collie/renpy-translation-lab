@@ -11,6 +11,7 @@
 | 跟踪 | 已有基础与剩余工作 |
 | --- | --- |
 | [#581 同步恢复](https://github.com/hu-border-collie/renpy-translation-lab/issues/581) | 终审、项目分析和显式向量预建支持按派发确认。自动更新和建包查询仍有边界，见[同步任务恢复验收](#581-同步任务恢复验收)。 |
+| [#761 共享应用服务（分阶段迁移）](https://github.com/hu-border-collie/renpy-translation-lab/issues/761) | **进行中（首个切片待合入，未关闭）。** 已抽出 `execution/preflight_service.py`（只读预检共享服务，无 CLI/runtime 依赖），队列专属权限/预算门禁收敛至 `execution/queue_policy.py`，CLI `translate-preflight` 转为薄适配；静态导入基线收缩 `queue_execution.py`（6→5）与 `queue_prepare.py`（3→2）。**剩余迁移列表**：耐久 Sync 启动（`sync-start`）、恢复（`sync-resume`）、绑定检查（`check_results`）、队列准备上下文步骤（关键词/项目分析/原文索引/RAG）与隔离执行作用域（`_isolated_project_execution_scope`）。 |
 | [#567 MV 与 Komorebi 交付](https://github.com/hu-border-collie/renpy-translation-lab/issues/567) | A1–A3、A4 离线增量及限定显示字段／预处理已由 #568、#571、#573–#576 合并；产品路线及新增 Batch 合同见[MV Batch / 耐久 Sync](../rpgmaker_mv_sync.md)。A4 三场景试点原生验收在冻结窗口内通过，附两项原版限制，回顾界面与独立人工审校未验收，见[A4 原生验收报告](issue-567-a4-native-acceptance-2026-12-20.md)。完整章节、全游戏交付与通用 MV 版本兼容性仍未验收。 |
 | [#565 Komorebi 调查](https://github.com/hu-border-collie/renpy-translation-lab/issues/565) | 离线调查与独立 101＋7 试点已交付；原生补证由 #567 承接并完成三场景试点（附两项原版限制，回顾界面与独立人工审校未验收），见[A4 原生验收报告](issue-567-a4-native-acceptance-2026-12-20.md)。core 版本声明冲突继续保留，以实际材料摘要固定窗口。 |
 | [#272 引擎研究与选型](https://github.com/hu-border-collie/renpy-translation-lab/issues/272) | 具体 MV 实施已归 #567；研究收口与线上选型回填仍待处理。其他引擎没有全量重查，不按旧评级自动立项。 |

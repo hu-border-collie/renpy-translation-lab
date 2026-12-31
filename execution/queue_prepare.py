@@ -29,14 +29,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
 from engine_adapters.contracts import ProjectDiscoveryRequest
 from engine_adapters.coverage import evaluate_coverage_completion
 from engine_adapters.renpy import RenPyAdapter, build_translation_snapshot
+from execution import preflight_service
 from execution import project_run_config as prc
-from foundation import atomic_io
+from execution import queue_policy
+from foundation import atomic_io, config_store
 from foundation.runtime_config_values import (
     coerce_normalized_rel_path_set,
     normalize_rel_path,
@@ -720,6 +721,111 @@ def _build_blocked_result(
     }
 
 
+def _read_isolated_config_object(
+    run_config: prc.ProjectRunConfig,
+    runtime_module: Any,
+) -> dict[str, Any]:
+    cfg_path_raw = str(getattr(runtime_module, "TRANSLATOR_CONFIG", "") or "").strip()
+    if cfg_path_raw:
+        cfg_path = Path(cfg_path_raw)
+        if cfg_path.is_file():
+            try:
+                return config_store.read_json_object(cfg_path, "translator_config")
+            except ValueError:
+                pass
+    return prc.materialize_isolated_translator_config(run_config)
+
+
+def run_isolated_renpy_preflight(
+    run_config: prc.ProjectRunConfig,
+    *,
+    runtime_module: Any,
+    strategy: str = "sync",
+    profile: str = "",
+    queue_run: bool = False,
+) -> preflight_service.PreflightResult:
+    """Run the shared preflight service for an isolated Ren'Py project without importing CLI."""
+    request = preflight_service.PreflightRequest(
+        strategy=str(strategy or "sync").strip() or "sync",
+        profile=str(profile or "").strip(),
+        queue_run=bool(queue_run),
+        attempt_timeout_seconds=getattr(runtime_module, "SYNC_TIMEOUT_SECONDS", None),
+    )
+    resolved_strategy = preflight_service.resolve_preflight_strategy(
+        requested_strategy=request.strategy,
+        model_routing_section=getattr(runtime_module, "MODEL_ROUTING_CONFIG", None),
+        engine="renpy",
+        sugarcube_batch=False,
+    )
+    if resolved_strategy != "sync":
+        raise preflight_service.PreflightError(
+            preflight_service.PreflightErrorCode.INVALID_STRATEGY,
+            (
+                f"Isolated queue preflight only supports strategy 'sync', "
+                f"got {resolved_strategy!r}."
+            ),
+            suggested_action="use_sync_strategy",
+            details={"strategy": resolved_strategy},
+        )
+
+    def _context_loader(_req: preflight_service.PreflightRequest) -> preflight_service.PreflightContextSnapshot:
+        context = runtime_module.prepare_sync_translation_execution_context(
+            prepare=False,
+            require_provider=False,
+            persist_corrected_game_root=False,
+            preflight=True,
+        )
+        config = _read_isolated_config_object(run_config, runtime_module)
+        context_sources = {
+            "rag": bool(getattr(runtime_module, "SYNC_RAG_ENABLED", False)),
+            "source_index": bool(getattr(runtime_module, "SYNC_SOURCE_INDEX_ENABLED", False)),
+            "story_memory": bool(getattr(runtime_module, "SYNC_STORY_MEMORY_ENABLED", False)),
+            "project_analysis_brief": bool(
+                getattr(runtime_module, "SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF", False)
+            ),
+            "local_context": {
+                "before": int(getattr(runtime_module, "SYNC_CONTEXT_BEFORE", 0) or 0),
+                "after": int(getattr(runtime_module, "SYNC_CONTEXT_AFTER", 0) or 0),
+            },
+            "macro_setting_file": str(
+                getattr(runtime_module, "SYNC_MACRO_SETTING_FILE", "") or ""
+            ),
+        }
+        return preflight_service.build_sync_context_snapshot(
+            context,
+            engine="renpy",
+            strategy=resolved_strategy,
+            config=config,
+            model_routing_section=getattr(runtime_module, "MODEL_ROUTING_CONFIG", None),
+            base_dir=str(getattr(runtime_module, "BASE_DIR", "") or ""),
+            tl_dir=str(getattr(runtime_module, "TL_DIR", "") or ""),
+            target_language=str(
+                getattr(runtime_module, "GENERATION_TARGET_LANGUAGE", "") or ""
+            ),
+            chunk_max_items=int(getattr(runtime_module, "MAX_ITEMS", 0) or 0),
+            chunk_max_chars=int(getattr(runtime_module, "MAX_CHARS", 0) or 0),
+            max_output_tokens=int(
+                getattr(runtime_module, "MAX_OUTPUT_TOKENS", 0) or 0
+            ),
+            context_sources=context_sources,
+            prep_enabled=bool(getattr(runtime_module, "PREP_ENABLED", False)),
+            sync_runs_dir=str(run_config.isolation_paths["sync_runs_dir"]),
+            isolated_project=run_config.summary_metadata(),
+            retrieval_enabled=bool(
+                callable(getattr(runtime_module, "sync_plan_retrieval_enabled", None))
+                and runtime_module.sync_plan_retrieval_enabled()
+            ),
+            resolve_analysis_text=getattr(
+                runtime_module, "current_sync_analysis_text", None
+            ),
+        )
+
+    return preflight_service.run_translate_preflight(
+        request,
+        context_loader=_context_loader,
+    )
+
+
 def _execute_prepare_in_scope(
     run_config: prc.ProjectRunConfig,
     *,
@@ -1386,16 +1492,27 @@ def _execute_prepare_in_scope(
                 receipt_path=receipt_file,
             )
 
-    # 8. Translate preflight (offline readiness judgment).
+    # 8. Translate preflight (offline readiness judgment via shared service).
     try:
         if preflight_fn is not None:
-            preflight_payload = dict(preflight_fn() or {})
+            raw_preflight = preflight_fn()
         else:
-            import gemini_translate_batch as batch
-
-            preflight_payload = dict(
-                batch.run_translate_preflight(SimpleNamespace(strategy=options.strategy, profile=os.getenv("REN_QUEUE_PROFILE", ""))) or {}
+            raw_preflight = run_isolated_renpy_preflight(
+                run_config,
+                runtime_module=legacy,
+                strategy=options.strategy,
+                profile=os.getenv("REN_QUEUE_PROFILE", ""),
+                queue_run=False,
             )
+        preflight_payload = (
+            dict(raw_preflight.to_payload())
+            if isinstance(raw_preflight, preflight_service.PreflightResult)
+            else (
+                dict(raw_preflight.to_payload())
+                if hasattr(raw_preflight, "to_payload") and callable(raw_preflight.to_payload)
+                else dict(raw_preflight or {})
+            )
+        )
     except Exception as exc:
         msg = f"translate-preflight failed: {exc}"
         steps.append(
@@ -1420,44 +1537,20 @@ def _execute_prepare_in_scope(
 
     if isinstance(preflight_payload.get("cost"), Mapping):
         preflight_payload["cost_estimate"] = preflight_payload["cost"]
+    decision = queue_policy.evaluate_queue_prepare_preflight(
+        preflight_payload,
+        local_only=options.local_only,
+        require_credentials=options.require_credentials,
+        fallback_error_code=PREPARE_PREFLIGHT_FAILED,
+    )
+    warnings.extend(decision.warnings)
     counts = dict(preflight_payload.get("counts") or {})
-    coverage = dict(preflight_payload.get("coverage") or {})
-    risks = list(preflight_payload.get("risks") or ())
-    pending_items = int(counts.get("pending_items") or 0)
-    coverage_completion = str(coverage.get("completion") or "unknown")
-    error_code = ""
-    error_message = ""
-
-    if pending_items == 0:
-        if coverage_completion == "confirmed":
-            readiness = ReadinessStatus.NO_TRANSLATION_NEEDED
-            readiness_reason = "NO_PENDING_WORK"
-        else:
-            readiness = ReadinessStatus.BLOCKED
-            error_code = "COVERAGE_UNCONFIRMED"
-            error_message = "Zero pending items but coverage is not confirmed."
-            readiness_reason = error_message
-    else:
-        blocking_risks: list[dict[str, Any]] = []
-        for risk in risks:
-            if not isinstance(risk, Mapping):
-                continue
-            if str(risk.get("severity") or "").lower() != "error":
-                continue
-            rcode = str(risk.get("code") or "")
-            rmsg = str(risk.get("message") or "")
-            if rcode == "CREDENTIAL_UNAVAILABLE" and options.local_only and not options.require_credentials:
-                warnings.append(f"Deferred credential check in local-only mode: {rmsg}")
-                continue
-            blocking_risks.append({"code": rcode, "message": rmsg})
-        if blocking_risks:
-            readiness = ReadinessStatus.BLOCKED
-            error_code = blocking_risks[0]["code"] or PREPARE_PREFLIGHT_FAILED
-            error_message = blocking_risks[0]["message"] or "Preflight reported blocking error."
-            readiness_reason = error_message
-        else:
-            readiness = ReadinessStatus.READY
-            readiness_reason = "PENDING_ITEMS_READY"
+    pending_items = decision.pending_items
+    coverage_completion = decision.coverage_completion
+    readiness = ReadinessStatus(decision.status)
+    readiness_reason = decision.readiness_reason
+    error_code = decision.error_code
+    error_message = decision.error_message
 
     steps.append(
         _step_record(

@@ -28,6 +28,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from execution import project_run_config as prc
+from execution import queue_policy
 from execution import queue_prepare
 from execution import sync_run_contracts
 from execution.queue_contracts import QueueError, QueueErrorCode
@@ -452,6 +453,7 @@ def _execute_translate_in_scope(
     status_fn: Callable[[str], Mapping[str, Any]] | None,
     start_fn: Callable[[str, str], Mapping[str, Any]] | None,
     resume_fn: Callable[[str], Mapping[str, Any]] | None,
+    runtime_module: Any = None,
 ) -> dict[str, Any]:
     sync_runs_dir = Path(str(run_config.isolation_paths["sync_runs_dir"]))
     orig_dir_str = str(run_config.project.get("original_game_dir") or "")
@@ -606,15 +608,20 @@ def _execute_translate_in_scope(
 
         try:
             if preflight_fn is not None:
-                preflight = dict(preflight_fn() or {})
+                raw_preflight = preflight_fn()
             else:
-                import gemini_translate_batch as batch
-
-                preflight = dict(
-                    batch.run_translate_preflight(
-                        SimpleNamespace(strategy="sync", profile=str(profile or ""), queue_run=True)
-                    ) or {}
+                raw_preflight = queue_prepare.run_isolated_renpy_preflight(
+                    run_config,
+                    runtime_module=runtime_module,
+                    strategy="sync",
+                    profile=str(profile or ""),
+                    queue_run=True,
                 )
+            preflight = (
+                dict(raw_preflight.to_payload())
+                if hasattr(raw_preflight, "to_payload") and callable(raw_preflight.to_payload)
+                else dict(raw_preflight or {})
+            )
         except Exception as exc:
             return {
                 "schema_version": QUEUE_EXECUTION_SCHEMA_VERSION,
@@ -629,77 +636,34 @@ def _execute_translate_in_scope(
                 "valid_translations": extract_valid_translations_summary(),
             }
 
-        counts = dict(preflight.get("counts") or {})
-        coverage = dict(preflight.get("coverage") or {})
-        risks = list(preflight.get("risks") or ())
-        pending_items = int(counts.get("pending_items") or 0)
-        coverage_completion = str(coverage.get("completion") or "unknown")
-
-        if pending_items == 0:
-            if not queue_prepare.list_tl_rpy_files(
+        has_scoped_templates = bool(
+            queue_prepare.list_tl_rpy_files(
                 tl_dir,
                 include_files=run_config.tl_scope.get("include_files") or (),
                 include_prefixes=run_config.tl_scope.get("include_prefixes") or (),
-            ):
-                return {
-                    "schema_version": QUEUE_EXECUTION_SCHEMA_VERSION,
-                    "status": "blocked",
-                    "readiness": "blocked",
-                    "run_id": "",
-                    "client_token": token,
-                    "action": "blocked_missing_template",
-                    "error_code": "QUEUE_TEMPLATE_MISSING",
-                    "error_message": "当前翻译范围内没有目标模板，请先核对语言、文件筛选和预处理设置。",
-                    "model_calls_dispatched": False,
-                    "writeback_executed": False,
-                    "valid_translations": extract_valid_translations_summary(),
-                }
-            if coverage_completion == "confirmed":
-                return {
-                    "schema_version": QUEUE_EXECUTION_SCHEMA_VERSION,
-                    "status": "no_translation_needed",
-                    "readiness": "no_translation_needed",
-                    "readiness_reason": "NO_PENDING_WORK",
-                    "run_id": "",
-                    "client_token": token,
-                    "action": "skipped_no_pending_work",
-                    "error_code": "",
-                    "error_message": "",
-                    "model_calls_dispatched": False,
-                    "writeback_executed": False,
-                    "valid_translations": extract_valid_translations_summary(),
-                }
-            return {
+            )
+        )
+        decision = queue_policy.evaluate_queue_translate_preflight(
+            preflight,
+            has_scoped_templates=has_scoped_templates,
+        )
+        if not decision.allow_dispatch:
+            blocked_payload: dict[str, Any] = {
                 "schema_version": QUEUE_EXECUTION_SCHEMA_VERSION,
-                "status": "blocked",
-                "readiness": "blocked",
-                "readiness_reason": "Zero pending items but coverage is not confirmed.",
+                "status": decision.status,
+                "readiness": decision.status,
                 "run_id": "",
                 "client_token": token,
-                "action": "blocked_coverage_unconfirmed",
-                "error_code": "COVERAGE_UNCONFIRMED",
-                "error_message": "Zero pending items but coverage is not confirmed.",
+                "action": decision.action,
+                "error_code": decision.error_code,
+                "error_message": decision.error_message,
                 "model_calls_dispatched": False,
                 "writeback_executed": False,
                 "valid_translations": extract_valid_translations_summary(),
             }
-
-        for risk in risks:
-            if isinstance(risk, Mapping) and str(risk.get("severity") or "").lower() == "error":
-                return {
-                    "schema_version": QUEUE_EXECUTION_SCHEMA_VERSION,
-                    "status": "blocked",
-                    "readiness": "blocked",
-                    "readiness_reason": str(risk.get("message") or ""),
-                    "run_id": "",
-                    "client_token": token,
-                    "action": "blocked_preflight_error",
-                    "error_code": str(risk.get("code") or "PREFLIGHT_BLOCKED"),
-                    "error_message": str(risk.get("message") or "Preflight reported blocking error."),
-                    "model_calls_dispatched": False,
-                    "writeback_executed": False,
-                    "valid_translations": extract_valid_translations_summary(),
-                }
+            if decision.readiness_reason:
+                blocked_payload["readiness_reason"] = decision.readiness_reason
+            return blocked_payload
 
         try:
             if start_fn is not None:
@@ -757,7 +721,7 @@ def _execute_translate_in_scope(
             model_calls_dispatched=True,
             run_id_fallback=_read_run_id_file(run_id_file),
         )
-        estimate = preflight.get("cost") or preflight.get("cost_estimate")
+        estimate = decision.cost_estimate
         if isinstance(estimate, Mapping):
             result["cost_estimate"] = dict(estimate)
 
@@ -836,6 +800,7 @@ def run_project_translate(
             status_fn=status_fn,
             start_fn=start_fn,
             resume_fn=resume_fn,
+            runtime_module=legacy,
         )
 
     import gemini_translate_batch as batch
@@ -854,6 +819,7 @@ def run_project_translate(
             status_fn=status_fn,
             start_fn=start_fn,
             resume_fn=resume_fn,
+            runtime_module=legacy,
         )
 
 
