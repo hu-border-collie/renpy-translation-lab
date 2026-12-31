@@ -286,6 +286,10 @@ class SyncRunService:
                             )
                 finally:
                     store.release_lease(owner_token=owner)
+                if store.get_run()['status'] == RunStatus.CANCELLED.value:
+                    # The competing cancel caller saw BUSY. This owner is
+                    # responsible for publishing the terminal artifacts.
+                    return {**self._postprocess(store), 'changed': True}
                 changed = True
         snapshot = self._snapshot(store)
         snapshot['changed'] = changed
@@ -886,7 +890,7 @@ def _transport_outcome_unknown(exc, category):
     if isinstance(metadata, Mapping) and metadata.get('reason') == 'transport_error':
         return True
     # LiteLLM wraps transport failures in a sanitized backend error. Inspect
-    # explicit causes without exposing their messages or treating a plain 503
+    # the visible exception chain without treating a plain 503
     # (or a TLS certificate check failure) as a lost response.
     cause = exc
     seen = set()
@@ -900,7 +904,10 @@ def _transport_outcome_unknown(exc, category):
             or 'UNEXPECTED_EOF_WHILE_READING' in str(cause).upper()
         ):
             return True
-        cause = cause.__cause__
+        if cause.__cause__ is not None or cause.__suppress_context__:
+            cause = cause.__cause__
+        else:
+            cause = cause.__context__
     return False
 
 

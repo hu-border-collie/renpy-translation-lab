@@ -249,19 +249,12 @@ class DurableSyncExecutor:
                     cap_cooldown_seconds=self.policy.backoff_cap_seconds,
                 )
             self._verify_before_dispatch()
-            if control['generation']:
-                # A new process has a fresh gate. Restore shared provider cooldown
-                # from durable receipts before considering unrelated pending work.
-                now = parse_utc(utcnow_iso())
-                for attempt in self.store.list_attempts():
-                    if attempt['error_category'] not in (ErrorCategory.RATE_LIMIT.value,
-                                                         ErrorCategory.QUOTA_EXHAUSTED.value):
-                        continue
-                    details = json.loads(attempt['error_safe_details_json'] or '{}')
-                    # Older receipts only recorded the individual retry deadline.
-                    until = details.get('shared_cooldown_until') or attempt['next_eligible_at']
-                    if until and (remaining := (parse_utc(until) - now).total_seconds()) > 0:
-                        self.concurrency_gate.on_rate_limit(remaining)
+            # Polling and crash recovery also restart the gate without a pause.
+            now = parse_utc(utcnow_iso())
+            for until in self.store.rate_limit_deadlines():
+                remaining = (parse_utc(until) - now).total_seconds()
+                if remaining > 0:
+                    self.concurrency_gate.on_rate_limit(remaining)
             recovered = deque(self._recover_active_attempts())
             futures: dict[Future, Mapping[str, Any]] = {}
             cancel_attempted_ids: set[str] = set()
@@ -320,7 +313,7 @@ class DurableSyncExecutor:
                         if recovered or self.store.list_eligible_requests(limit=1):
                             if wait_seconds > 0:
                                 if not wait_for_backoff:
-                                    return self.store.build_snapshot()
+                                    break
                                 self.sleep(
                                     min(
                                         wait_seconds,
@@ -347,7 +340,7 @@ class DurableSyncExecutor:
                     future_deadline = self._next_backoff_deadline()
                     if future_deadline is not None:
                         if not wait_for_backoff:
-                            return self.store.build_snapshot()
+                            break
                         delay = max(
                             0.0,
                             (

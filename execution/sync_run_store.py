@@ -831,6 +831,22 @@ class SyncRunStore:
                 ).fetchall()
             return [dict(row) for row in rows]
 
+    def rate_limit_deadlines(self) -> list[str]:
+        """Read shared cooldowns without loading response bodies on every restart."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                'SELECT error_safe_details_json, next_eligible_at FROM attempts '
+                'WHERE run_id = ? AND error_category IN (?, ?)',
+                (self.run_id, ErrorCategory.RATE_LIMIT.value, ErrorCategory.QUOTA_EXHAUSTED.value),
+            )
+            deadlines = []
+            for details, individual in rows:
+                # Legacy receipts only recorded the individual retry deadline.
+                until = json.loads(details or '{}').get('shared_cooldown_until') or individual
+                if until:
+                    deadlines.append(until)
+            return deadlines
+
     def list_attempts(self, *, request_id: str | None = None) -> list[dict]:
         with self._conn() as conn:
             if request_id is None:
@@ -1184,13 +1200,13 @@ class SyncRunStore:
                     safe_details={'run_id': self.run_id},
                 )
             control = self._control_tx(conn)
-            if (control['state'] == 'pause_requested'
+            status = self._load_run_tx(conn)['status']
+            if ((status == RunStatus.CANCEL_REQUESTED.value or control['state'] == 'pause_requested')
                     and not conn.execute(
                         "SELECT 1 FROM attempts WHERE status IN ('dispatched', 'cancel_requested')"
                     ).fetchone()):
                 # A cancel can commit after the scheduler's last status read.
                 # Resolve it before dropping ownership, in the same transaction.
-                status = self._load_run_tx(conn)['status']
                 if status == RunStatus.CANCEL_REQUESTED.value:
                     self._cancel_closeout_tx(conn)
                 elif status in ('planned', 'running'):

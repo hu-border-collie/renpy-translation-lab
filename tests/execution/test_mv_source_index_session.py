@@ -414,6 +414,12 @@ class MvSourceIndexSessionTests(unittest.TestCase):
         self.assertEqual(resumed['run_status'], 'completed')
 
     def test_litellm_ssl_eof_pause_never_replays_and_strict_cli_accepts_pause(self):
+        self._assert_ssl_eof_not_replayed(implicit=False)
+
+    def test_litellm_implicit_ssl_eof_behind_503_is_not_replayed(self):
+        self._assert_ssl_eof_not_replayed(implicit=True)
+
+    def _assert_ssl_eof_not_replayed(self, *, implicit):
         import ssl
         from providers.litellm_sync_backend import LiteLLMSyncBackend
 
@@ -436,7 +442,16 @@ class MvSourceIndexSessionTests(unittest.TestCase):
                 identity = json.loads(run_file.read_text(encoding="utf8"))["run_id"]
                 pauses.append(cli("sync-pause", identity))
                 if len(calls) == 1:
-                    raise ssl.SSLEOFError(8, "UNEXPECTED_EOF_WHILE_READING")
+                    try:
+                        raise ssl.SSLEOFError(8, "UNEXPECTED_EOF_WHILE_READING")
+                    except ssl.SSLEOFError:
+                        if not implicit:
+                            raise
+
+                        class ServiceUnavailable(Exception):
+                            status_code = 503
+
+                        raise ServiceUnavailable("upstream unavailable")
             response = self._translation_response(context, {"contents": content})
             return {"choices": [{"finish_reason": "stop", "message": {
                 "content": json.dumps(response["parsed"])}}], "usage": {"total_tokens": 10}}

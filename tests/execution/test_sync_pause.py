@@ -228,6 +228,89 @@ service.resume(sys.argv[2])
         with self.store._conn() as conn:
             self.assertIsNone(conn.execute("SELECT * FROM leases").fetchone())
 
+    def _cancel_on_release(self):
+        release = SyncRunStore.release_lease
+
+        def cancel_first(store, *, owner_token):
+            self.assertEqual(self.service.cancel(self.run)["run_status"], "cancel_requested")
+            return release(store, owner_token=owner_token)
+
+        return patch.object(SyncRunStore, "release_lease", cancel_first)
+
+    def test_cancel_at_active_poll_exit_closes_pending_and_keeps_winner(self):
+        self.create()
+        self.backend = ScriptedBackend({"req-1": [
+            ProviderFailure(ErrorCategory.RATE_LIMIT, "429", retry_after_seconds=30),
+        ]})
+        with self._cancel_on_release():
+            result = self.service.resume(self.run, wait_for_backoff=False)
+        self.assertEqual(result["dispatch_control"]["state"], "active")
+        self.assertEqual(result["run_status"], "cancelled")
+        self.assertEqual(result["progress"]["items"]["accepted"], 1)
+        self.assertEqual(result["progress"]["requests"]["cancelled"], 5)
+        self.assertFalse(self.service.cancel(self.run)["changed"])
+        self.assertEqual(len(self.backend.calls), 2)
+        with self.store._conn() as conn:
+            self.assertIsNone(conn.execute("SELECT * FROM leases").fetchone())
+
+    def test_pause_takeover_exports_cancelled_run(self):
+        self.create()
+        self.store.acquire_lease(owner_token="abandoned")
+        attempt = self.store.prepare_attempt(request_id="req-0", owner_token="abandoned")
+        self.store.dispatch_attempt(attempt_id=attempt, owner_token="abandoned")
+        with self.store._tx() as conn:
+            conn.execute("UPDATE leases SET expires_at='2000-01-01'")
+        with self._cancel_on_release():
+            result = self.service.pause(self.run)
+        self.assertEqual(result["run_status"], "cancelled")
+        self.assertEqual(result["progress"]["attempts"]["unknown"], 1)
+        self.assertIn("run_manifest_json", result["artifacts"])
+        self.assertFalse(self.backend.calls)
+
+    def test_release_does_not_finish_cancel_with_outstanding_dispatch(self):
+        self.create()
+        self.store.acquire_lease(owner_token="worker")
+        attempt = self.store.prepare_attempt(request_id="req-0", owner_token="worker")
+        self.store.dispatch_attempt(attempt_id=attempt, owner_token="worker")
+        self.store.cancel_intent()
+        self.store.release_lease(owner_token="worker")
+        self.assertEqual(self.store.get_run()["status"], "cancel_requested")
+        self.assertEqual(self.store.get_attempt(attempt)["status"], "dispatched")
+
+    def test_active_poll_restores_shared_cooldown_before_other_dispatch(self):
+        from execution.durable_sync_executor import DurableSyncExecutor
+
+        self.create()
+        self.backend = ScriptedBackend({"req-0": [ProviderFailure(ErrorCategory.RATE_LIMIT, "429")]})
+
+        def poll():
+            return DurableSyncExecutor(
+                self.store, self.backend, derived_request_builder=simple_child_builder, clock=lambda: 0,
+            ).run(wait_for_backoff=False)
+
+        with (patch("execution.sync_retry_policy.random.SystemRandom.uniform", return_value=0),
+              patch("execution.durable_sync_executor.utcnow_iso", return_value="2000-01-01T00:00:00.000000Z")):
+            self.assertEqual(poll()["dispatch_control"]["generation"], 0)
+            self.assertEqual(len(self.backend.calls), 1)
+            poll()
+            self.assertEqual(len(self.backend.calls), 1)
+        with patch("execution.durable_sync_executor.utcnow_iso", return_value="2000-01-01T00:00:00.500000Z"):
+            self.assertEqual(poll()["run_status"], "completed")
+        self.assertEqual(len(self.backend.calls), 7)
+
+    def test_legacy_rate_limit_uses_individual_deadline_when_shared_field_absent(self):
+        self.create()
+        self.backend = ScriptedBackend({"req-0": [
+            ProviderFailure(ErrorCategory.RATE_LIMIT, "429", retry_after_seconds=30),
+        ]})
+        self.service.resume(self.run, wait_for_backoff=False)
+        with self.store._tx() as conn:
+            conn.execute("UPDATE attempts SET error_safe_details_json = '{}'")
+        deadline = self.store.get_request("req-0")["next_eligible_at"]
+        self.assertEqual(self.store.rate_limit_deadlines(), [deadline])
+        self.service.resume(self.run, wait_for_backoff=False)
+        self.assertEqual(len(self.backend.calls), 1)
+
     def test_shared_429_cooldown_survives_zero_jitter_and_restart(self):
         from execution.durable_sync_executor import DurableSyncExecutor
 
