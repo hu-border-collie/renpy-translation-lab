@@ -172,7 +172,7 @@ SYNC_BACKEND = 'gemini'
 SYNC_MODEL = ''
 SYNC_TIMEOUT_SECONDS = DEFAULT_SYNC_TIMEOUT_SECONDS
 DURABLE_SYNC_COMMANDS = frozenset(
-    {'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-derive'}
+    {'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-pause', 'sync-derive'}
 )
 QUEUE_COMMANDS = frozenset(
     {
@@ -24619,6 +24619,22 @@ def build_arg_parser():
     add_durable_sync_output_arguments(sync_resume_parser)
     sync_resume_parser.add_argument('run', metavar='RUN', help='Durable Sync run ID.')
 
+    sync_resume_parser.add_argument('--max-in-flight', type=int,
+                                    help='Paused direct MV only: concurrency 1..32.')
+    sync_resume_parser.add_argument('--max-total-attempts', type=int,
+                                    help='Paused direct MV only: total including attempts already used.')
+    sync_resume_parser.add_argument('--max-elapsed-seconds', type=int,
+                                    help='Paused direct MV only: wall time from first dispatch, including pauses.')
+    sync_resume_parser.add_argument('--pause-generation', type=int,
+                                    help='Require the paused dispatch_control.generation seen in sync-status.')
+    sync_pause_parser = subparsers.add_parser(
+        'sync-pause', help='Pause direct MV dispatch and drain in-flight receipts.',
+        description='Stop dispatch and retries. Poll sync-status until paused, then sync-resume. '
+                    'Repeat after lease expiry for crash recovery. Does not cancel or pause a queue.',
+    )
+    add_durable_sync_output_arguments(sync_pause_parser)
+    sync_pause_parser.add_argument('run', metavar='RUN', help='Direct MV Durable Sync run ID.')
+
     sync_status_parser = subparsers.add_parser(
         'sync-status',
         help='Inspect one explicit durable Sync run or the latest valid durable run.',
@@ -26739,6 +26755,12 @@ def _print_durable_sync_snapshot(snapshot):
     requests = dict(progress.get('requests') or {})
     print(f"Durable Sync run: {snapshot.get('run_id') or '(unknown)'}")
     print(f"Status: {snapshot.get('run_status') or 'unknown'}")
+    budget_usage = snapshot.get('budget_usage')
+    if budget_usage:
+        print('Budget: attempts used={attempts_used} remaining={attempts_remaining}, '
+              'wall used={elapsed_seconds}s remaining={remaining_seconds}s'.format(**budget_usage))
+    if snapshot.get('run_status') == 'paused':
+        print('Paused (wall clock continues). Generation:', snapshot['dispatch_control']['generation'])
     query_preparation = snapshot.get('query_preparation')
     if query_preparation:
         print(
@@ -26823,7 +26845,7 @@ def _print_durable_sync_snapshot(snapshot):
 
 
 def run_durable_sync_command(args):
-    """Dispatch #347's five durable commands through the pure service API."""
+    """Dispatch durable commands through the pure service API."""
     from execution.sync_run_contracts import RunStatus
     from execution.sync_run_service import SyncRunService
     from execution.sync_run_store import SyncRunStore
@@ -26925,6 +26947,7 @@ def run_durable_sync_command(args):
                 context.plan_build,
                 client_token=getattr(args, 'client_token', '') or None,
                 on_run_created=announce_started_run,
+                **({'queue_run': True} if getattr(args, 'queue_run', False) else {}),
             )
             if query_summary:
                 snapshot['query_preparation'] = query_summary
@@ -26934,8 +26957,18 @@ def run_durable_sync_command(args):
             run_budget = getattr(context, 'run_budget', None)
             if isinstance(run_budget, dict) and run_budget:
                 snapshot['run_budget'] = dict(run_budget)
+    elif command == 'sync-pause':
+        snapshot = _durable_sync_store_only_service().pause(str(args.run))
     elif command == 'sync-resume':
         run_id = str(args.run)
+        limits = {
+            key: value for key, value in (
+                ('max_in_flight', getattr(args, 'max_in_flight', None)),
+                ('max_elapsed_seconds', getattr(args, 'max_elapsed_seconds', None)),
+                ('max_total_attempts_per_run', getattr(args, 'max_total_attempts', None)),
+            ) if value is not None
+        }
+        generation = getattr(args, 'pause_generation', None)
         store = SyncRunStore(root_dir, run_id)
         status = RunStatus(str(store.get_run()['status']))
         if status in {RunStatus.CANCELLED, RunStatus.COMPLETED,
@@ -26954,7 +26987,10 @@ def run_durable_sync_command(args):
                 from execution.queue_execution import bind_queue_budget
                 bind_queue_budget(service, store.get_plan()['plan'], args.queue_limit)
         _emit_durable_run_id(run_id)
-        snapshot = service.resume(run_id)
+        if limits or generation is not None:
+            snapshot = service.resume(run_id, paused_limits=limits, expected_generation=generation)
+        else:
+            snapshot = service.resume(run_id)
     elif command == 'sync-cancel':
         class _NoDispatchBackend:
             def send(self, *_args, **_kwargs):

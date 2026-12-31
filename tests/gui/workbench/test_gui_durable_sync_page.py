@@ -1107,6 +1107,49 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         self.assertFalse(self.window._durable_status_poll_active)
         self.assertFalse(self.window._durable_status_poll_timer.isActive())
 
+    def test_live_pause_uses_side_runner_and_paused_resume_confirms_generation(self):
+        from PySide6.QtWidgets import QDialog, QSpinBox
+
+        page = self.window.sync_translation_page
+        data = snapshot()
+        data["dispatch_control"] = {"supported": True, "generation": 0}
+        page.set_task_running(True)
+        page.set_run_snapshot(data)
+        self.assertTrue(page.pause_btn.isEnabled())
+        with mock.patch("gui_qt.app.CliRunner") as runner:
+            page.pause_btn.click()
+            self.assertEqual(runner.return_value.run.call_args.args[1], [
+                "sync-pause", RUN_ID, "--output", "json", "--non-interactive",
+            ])
+        self.assertFalse(self.runner.calls)
+        page.set_task_running(False)
+        data.update(run_status="paused", dispatch_control={"supported": True, "generation": 23},
+                    policy={"max_in_flight": 1, "max_elapsed_seconds": 100, "max_total_attempts_per_run": 10},
+                    budget_usage={"attempts_used": 4, "attempts_remaining": 6,
+                                  "elapsed_seconds": 10, "remaining_seconds": 90})
+
+        def confirm(dialog):
+            dialog.findChildren(QSpinBox)[0].setValue(2)
+            return QDialog.DialogCode.Accepted
+
+        self.window._on_resume_durable_sync()
+        with mock.patch.object(QDialog, "exec", confirm):
+            self._finish_step(envelope("sync-status", status="paused", result=data))
+        QApplication.processEvents()
+        self.assertEqual(self.runner.calls[-1][1], [
+            "sync-resume", RUN_ID, "--pause-generation", "23", "--max-in-flight", "2",
+            "--output", "json", "--non-interactive",
+        ])
+
+    def test_dismissing_pause_settings_never_starts_resume_or_check(self):
+        data = snapshot(status="paused")
+        self.window._on_resume_durable_sync()
+        with mock.patch.object(self.window, "_paused_resume_args", return_value=None):
+            self._finish_step(envelope("sync-status", status="paused", result=data))
+        QApplication.processEvents()
+        self.assertEqual(len(self.runner.calls), 1)
+        self.assertFalse(self.window._task_running)
+
     def test_resume_button_queries_latest_durable_run(self) -> None:
         self.window._on_resume_durable_sync()
 

@@ -2191,6 +2191,8 @@ DURABLE_SYNC_RUN_COPY = {
     "status_unknown": "未知",
     "model_fact": "模型：{provider} / {model}",
     "status_labels": {
+        "paused": "已暂停",
+        "pause_requested": "等待在途回执",
         "planned": "已创建，等待执行",
         "running": "执行中",
         "cancel_requested": "正在取消",
@@ -2201,6 +2203,7 @@ DURABLE_SYNC_RUN_COPY = {
     },
     "next_action_label": "下一步",
     "next_action_labels": {
+        "wait_pause": "等待暂停完成",
         "resume": "继续运行",
         "check": "生成检查预览",
         "derive": "复用结果新建任务",
@@ -2293,6 +2296,13 @@ DURABLE_SYNC_RUN_COPY = {
     "terminal_message": "执行器已停止调度；正在离线生成检查预览，不会修改项目脚本。",
     "cancelled_heading": "同步任务已取消",
     "cancelled_message": "运行已取消；已完成的结果仍保留在运行记录中。",
+    "pause": "安全暂停",
+    "pause_hint": "停止新派发和重试，等待在途回执。暂停期间仍计入总时限。",
+    "pause_failed": "暂停请求未确认，请查看运行状态或重试。",
+    "paused": "已暂停，可调整预算后继续",
+    "pause_requested": "已请求暂停，等待在途回执。若进程已退出，租约到期后可再次请求暂停。",
+    "resume_limits": "调整并继续当前任务",
+    "budget_usage": "尝试已用 {attempts_used} 次，剩余 {attempts_remaining} 次。墙钟已用 {elapsed_seconds} 秒，剩余 {remaining_seconds} 秒。",
     "cancel_wait_heading": "正在等待取消完成",
     "cancel_wait_message": "已请求取消；执行器会在安全点停止，请稍后查询最新状态。",
     "run_pending_message": "运行尚未结束；可稍后查询最新状态或继续运行。",
@@ -2699,6 +2709,7 @@ SYNC_TRANSLATION_STEP_COPY = {
         "正在继续同步翻译",
         "正在从已持久化的进度恢复；已提交的请求不会重复发送。",
     ),
+    "sync-pause": ("正在请求暂停", "停止新派发并等待在途回执。"),
     "sync-cancel": (
         "正在取消同步任务",
         "正在请求停止后续调度；已经成功的结果仍会保留在运行记录中。",

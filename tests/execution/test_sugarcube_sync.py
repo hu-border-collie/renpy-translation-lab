@@ -1,6 +1,6 @@
 """Original SugarCube fixtures through the durable Sync model callback."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
@@ -325,11 +325,17 @@ class SugarCubeSyncTests(unittest.TestCase):
         self.assertIs(stale.exception.code, ErrorCode.SYNC_RUN_FRESHNESS_MISMATCH)
         resumed_model.assert_not_called()
         self.source.write_bytes(self.original)
-        after_backoff = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        # Both the store's retry check and the executor's shared gate use this UTC clock.
+        deadline = datetime.fromisoformat(store.rate_limit_deadlines()[0])
         with (
-            mock.patch("execution.sync_run_store._now_iso", return_value=after_backoff),
+            mock.patch("execution.sync_run_contracts.datetime", wraps=datetime) as clock,
             mock.patch("execution.sugarcube_sync.build_sugarcube_request_preview") as replan,
         ):
+            clock.now.return_value = deadline - timedelta(seconds=1)
+            waiting = service.resume(run_id, wait_for_backoff=False)
+            self.assertEqual(waiting["run_status"], RunStatus.RUNNING.value)
+            resumed_model.assert_not_called()
+            clock.now.return_value = deadline + timedelta(minutes=5)
             finished = service.resume(run_id, wait_for_backoff=False)
             replan.assert_not_called()
         self.assertEqual(finished["run_status"], RunStatus.COMPLETED.value)

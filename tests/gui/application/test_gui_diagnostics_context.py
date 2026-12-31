@@ -319,6 +319,13 @@ class GuiDiagnosticsContextTests(unittest.TestCase):
             for command in ("quality-ack", "quality-unack"):
                 self.assertIn(f"{command} <CHECK_MANIFEST.json> --finding <ID> --output json", commands)
 
+    def test_only_mv_offers_direct_pause_and_policy_commands(self):
+        for engine in ("renpy", "rpgmaker_mv", "sugarcube"):
+            context = idle_diagnostics_context(batch_script_path="batch.py", engine=engine)
+            commands = "\n".join(item.command for item in context.commands)
+            self.assertEqual("sync-pause <RUN>" in commands, engine == "rpgmaker_mv")
+            self.assertEqual("--pause-generation" in commands, engine == "rpgmaker_mv")
+
     def test_command_reference_includes_durable_sync_lifecycle(self):
         commands = build_cli_commands(
             python_exe='python',

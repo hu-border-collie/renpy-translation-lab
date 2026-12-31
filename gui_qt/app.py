@@ -2763,6 +2763,7 @@ class MainWindow(QMainWindow):
                         resume=self._on_resume_durable_sync,
                         stop=self._on_kill,
                         cancel=self._on_cancel_durable_sync,
+                        pause=self._on_pause_durable_sync,
                         derive=self._on_derive_durable_sync,
                         writeback=self._on_apply_sync_translation,
                         action=self._on_task_page_gate_action,
@@ -14031,7 +14032,7 @@ class MainWindow(QMainWindow):
         ):
             return
         page = getattr(self, "sync_translation_page", None)
-        if page is None:
+        if page is None or page.is_older_snapshot(snapshot):
             return
         page.set_run_snapshot(
             snapshot,
@@ -15495,6 +15496,74 @@ class MainWindow(QMainWindow):
             log_heading=SYNC_ACTION_DIALOG_COPY["resume_log_heading"],
             status_tab=_BATCH_STAGE_EXECUTE,
         )
+
+    def _on_pause_durable_sync(self) -> None:
+        """Use a separate process so the translation worker can drain its receipts."""
+        page = self.sync_translation_page
+        run_id = page.run_id()
+        runner = getattr(self, "_pause_runner", None)
+        if not run_id or (runner and runner.is_active()):
+            return
+        runner = self._pause_runner = CliRunner(self)
+        project = self.state.get_game_root()
+        lines = []
+        runner.stdout_line_ready.connect(lines.append)
+
+        def finish(_code):
+            if project != self.state.get_game_root() or run_id != page.run_id():
+                return
+            try:
+                envelope = cli_contract.parse_result_envelope("\n".join(lines))
+                result = envelope.get("result") or {}
+                if not envelope["ok"] or result.get("run_id") != run_id:
+                    raise ValueError
+            except ValueError:
+                self.statusBar().showMessage(DURABLE_SYNC_RUN_COPY["pause_failed"], 8000)
+                return
+            if not page.current_run_is_terminal() and not page.is_older_snapshot(result):
+                page.set_run_snapshot(result, project_key=str(project or ""))
+                page.set_workflow_facts(durable_sync_facts(result))
+
+        runner.finished.connect(finish)
+        runner.error.connect(lambda _msg: self.statusBar().showMessage(
+            DURABLE_SYNC_RUN_COPY["pause_failed"], 8000))
+        runner.run(self.state.get_batch_script_path(), [
+            "sync-pause", run_id, "--output", "json", "--non-interactive",
+        ])
+
+    def _paused_resume_args(self, snapshot):
+        from PySide6.QtWidgets import QDialogButtonBox
+        from execution.sync_concurrency import MAX_SAFE_CONCURRENCY_LIMIT
+        from execution.sync_run_budget import RUN_BUDGET_MAX_VALUE
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(DURABLE_SYNC_RUN_COPY["resume_limits"])
+        form = QFormLayout(dialog)
+        form.addRow(QLabel(snapshot["run_id"]))
+        form.addRow(QLabel(DURABLE_SYNC_RUN_COPY["budget_usage"].format(**snapshot["budget_usage"])))
+        form.addRow(QLabel("暂停期间仍计时。继续后可能产生费用，以下均为总上限。"))
+        fields = {}
+        for key, label, flag, maximum in (
+            ("max_in_flight", "并发", "--max-in-flight", MAX_SAFE_CONCURRENCY_LIMIT),
+            ("max_total_attempts_per_run", "尝试次数", "--max-total-attempts", RUN_BUDGET_MAX_VALUE),
+            ("max_elapsed_seconds", "时限（秒）", "--max-elapsed-seconds", RUN_BUDGET_MAX_VALUE),
+        ):
+            spin = QSpinBox(dialog)
+            spin.setRange(1, maximum)
+            spin.setValue(int(snapshot["policy"][key]))
+            form.addRow(label, spin)
+            fields[flag] = (spin, spin.value())
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        args = ["--pause-generation", str(snapshot["dispatch_control"]["generation"])]
+        for flag, (spin, original) in fields.items():
+            if spin.value() != original:
+                args.extend([flag, str(spin.value())])
+        return args
 
     def _on_cancel_durable_sync(self) -> None:
         """Explicitly cancel a non-terminal durable run (never implicit on stop)."""
@@ -17566,6 +17635,16 @@ class MainWindow(QMainWindow):
                     project_key=str(self.state.get_game_root() or ""),
                     run_dir=str(getattr(workflow, "run_dir", "") or ""),
                 )
+                if (step_key == "sync-status" and update.should_continue
+                        and snapshot.get("run_status") == "paused"):
+                    options = self._paused_resume_args(snapshot)
+                    if options is None:
+                        update = WorkflowUpdate(
+                            status="waiting", heading=DURABLE_SYNC_RUN_COPY["paused"],
+                            message=DURABLE_SYNC_RUN_COPY["pause_hint"], facts=update.facts,
+                        )
+                    else:
+                        workflow.resume_args = options
                 run_is_terminal = str(snapshot.get("run_status") or "") in {
                     "completed",
                     "completed_with_errors",

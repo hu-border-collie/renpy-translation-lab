@@ -220,6 +220,29 @@ Ren'Py、RPG Maker MV、SugarCube 直启、`sync-derive`、队列与 GUI 共用�
 - **并发与历史延迟估算**：只读扫描最近有效运行中已成功请求的真实耗时，结合 `max_in_flight` 估算最小/中位/保守耗时范围；同一模型和提供方的成功样本少于 5 次时，项目历史耗时仅作提示，不据此阻断。
 - **阻断与显式分段**：在付费检索/embedding 和正文派发之前预检。尝试上限确定低于最少请求数，或历史样本充足时估算耗时确定超出整轮时限，会以 `SYNC_RUN_BUDGET_EXHAUSTED` 阻断并给出可操作建议值（此时不产生任何付费调用，也不创建运行目录）。如需按当前上限分批推进，须显式传入 `--allow-segmented-run`；执行器不会自动扩大上限，耗尽后会以 `run_policy.max_attempts` / `run_budget_exhausted.time` / `run_budget_exhausted.cost` 停机并保留已验收结果，随后可使用 `sync-derive <RUN>` 复用结果续译。修改 `sync.max_total_attempts_per_run` / `sync.max_elapsed_seconds` 或 `rpgmaker_mv.*` 不会破坏已有 MV 运行的 freshness 校验或结果复用。
 
+#### 直启 MV 的安全暂停与继续
+
+在另一个终端对同一项目的明确运行 ID 执行以下命令。所有调度进程须使用支持暂停的版本。
+
+```powershell
+python gemini_translate_batch.py sync-pause <RUN> --json
+python gemini_translate_batch.py sync-status <RUN> --json
+```
+
+- `pause_requested` 表示停止登记新派发和重试。已登记派发的请求仍按正常规则验收成功、失败或未知回执。单请求退避和 429 共享冷却分别保存，继续时两者都要满足。使用 `--json --strict-exit-codes` 时，成功返回 `pause_requested` 或 `paused` 的退出码均为 0。等到 `paused`，执行租约已经释放，可以关闭原终端。
+- 若执行进程先退出，等租约过期后再次执行 `sync-pause`。只准备、尚未登记派发的尝试保留原编号。已派发但缺少回执的尝试记为 `outcome_unknown`，可能已计费，继续时不会自动重发。重复请求暂停不会取消任务。
+- `sync-cancel` 会取消运行，不能原地继续。结束本机进程可能丢失在途回执。队列暂停由队列控制器负责。直启暂停不适用于队列、其他引擎或无法辨别来源的旧版带令牌运行。
+
+读取 `result.dispatch_control.generation` 后，按需调整总量并继续。示例中的 `<GENERATION>` 替换为刚读到的值。也可以只执行 `sync-resume <RUN>` 沿用当前策略。
+
+```powershell
+python gemini_translate_batch.py sync-resume <RUN> --pause-generation <GENERATION> --max-in-flight 2 --max-elapsed-seconds 7200 --max-total-attempts 200 --json
+```
+
+并发允许 1 至 32。时限从首次派发起算，**暂停期间仍计时**。尝试次数包含先前准备、派发与重试的次数。显式设置的新总次数须覆盖已用及待派发、待重试的请求。预算不足或版本过期时不派发，重新查询后再决定。竞争执行者会收到 `SYNC_RUN_BUSY`。不调整单次超时、费用上限、模型、已冻结请求或项目配置。
+
+`result.policy` 显示当前策略，`budget_usage` 显示已用与剩余量，`policy_history` 按继续版本列出时间和相对初始策略的累计覆盖值。原策略留在运行记录中。已验收译文不会重发，冻结参考不会重新检索。完成后仍须 `check` 并审阅，再按写回门禁执行 `apply`。
+
 #### 冻结上下文增量派生与五层兼容性校验（#746）
 
 `sync-resume` 继续保持严格校验：源材料、模型、推理强度、配置或计划指纹任一变化均以 `SYNC_RUN_FRESHNESS_MISMATCH` 拒绝续跑。源运行到达终态后，如需在调整模型、推理强度或运行策略后复用已有译文与冻结检索层，使用 `sync-derive`：
@@ -443,7 +466,7 @@ python gemini_translate.py --apply logs/sync_runs/<run>/manifest.json
 | 调用方式 | 进程内逐批即时请求 | 远程异步 job |
 | 默认写回 | 只生成 preview，显式 `--apply` | `download -> check -> apply` |
 | 安全合同 | sync manifest + 源快照 + 制品哈希 + adapter 计划 | manifest/results identity + 最近一次 `writeback_gate=allow` + 写回前复核 |
-| 状态恢复 | 旧入口复用 preview；耐久入口提供 `sync-resume/status/cancel/derive` | `status` / `download` / submit recovery / retry package |
+| 状态恢复 | 旧入口复用 preview；耐久入口提供 通用的 `sync-resume/status/cancel/derive`，直启 MV 另有 `sync-pause` | `status` / `download` / submit recovery / retry package |
 | 机器输出 | 耐久 `sync-*` 支持版本化 JSON；旧入口为文本 | 核心命令支持版本化 JSON envelope |
 | 费用语义 | 供应商同步计费，无 Batch 折扣 | Gemini Batch 定价；提交前可 `estimate-cost` |
 

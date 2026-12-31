@@ -135,6 +135,8 @@ python gemini_translate_batch.py check <RUN> --output json --strict-exit-codes
 python gemini_translate_batch.py apply <RUN> --output json --strict-exit-codes
 ```
 
+直启 MV 可在另一终端执行 `sync-pause <RUN>`，轮询 `sync-status <RUN>` 直到 `paused` 后再继续。暂停期间仍计时，见[调整总预算和并发](sync_workflow.md#直启-mv-的安全暂停与继续)。
+
 Ren’Py 的 `sync-resume` 使用已保存的请求和参考内容，仅在本地检查材料和配置。
 启用 RAG 或原文索引时，续跑也不会再次调用检索 embedding。
 

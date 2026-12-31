@@ -195,6 +195,29 @@ class ServiceTests(unittest.TestCase):
                 self.service.derive(run, plan_build())
             self.assertEqual(generate.call_count, 1)
 
+    def test_transport_classifier_distinguishes_wrapped_read_loss_from_server_response(self):
+        import ssl
+        from execution.sync_run_service import _transport_outcome_unknown
+
+        outer = RuntimeError("sanitized service error")
+        outer.__cause__ = RuntimeError("adapter")
+        outer.__cause__.__cause__ = ssl.SSLEOFError(8, "EOF")
+        self.assertTrue(_transport_outcome_unknown(outer, "service_unavailable"))
+        self.assertFalse(_transport_outcome_unknown(RuntimeError("HTTP 503"), "service_unavailable"))
+        self.assertFalse(_transport_outcome_unknown(ssl.SSLCertVerificationError(), "provider_error"))
+
+    def test_transport_context_respects_suppression_explicit_cause_and_cycles(self):
+        import ssl
+        from execution.sync_run_service import _transport_outcome_unknown
+
+        error = RuntimeError("HTTP 503")
+        error.__context__ = ssl.SSLEOFError(8, "EOF")
+        error.__suppress_context__ = True
+        self.assertFalse(_transport_outcome_unknown(error, "service_unavailable"))
+        error.__cause__ = ssl.SSLCertVerificationError()
+        error.__cause__.__context__ = error
+        self.assertFalse(_transport_outcome_unknown(error, "service_unavailable"))
+
     def test_status_reparses_legacy_json_without_writes(self):
         self._receipt_backend({'response_text': 'bad'})
         run = self.service.start(plan_build())['run_id']

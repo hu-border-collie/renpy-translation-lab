@@ -413,6 +413,111 @@ class MvSourceIndexSessionTests(unittest.TestCase):
         self.embed_adapter.receive.assert_not_called()
         self.assertEqual(resumed['run_status'], 'completed')
 
+    def test_litellm_ssl_eof_pause_never_replays_and_strict_cli_accepts_pause(self):
+        self._assert_ssl_eof_not_replayed(implicit=False)
+
+    def test_litellm_implicit_ssl_eof_behind_503_is_not_replayed(self):
+        self._assert_ssl_eof_not_replayed(implicit=True)
+
+    def _assert_ssl_eof_not_replayed(self, *, implicit):
+        import ssl
+        from providers.litellm_sync_backend import LiteLLMSyncBackend
+
+        with redirect_stdout(io.StringIO()):
+            context = runtime.prepare_sync_translation_execution_context(require_provider=False)
+        run_file = self.root / "pause-id.json"
+        calls, pauses = [], []
+
+        def cli(*args):
+            output = io.StringIO()
+            with redirect_stdout(output), redirect_stderr(io.StringIO()):
+                code = batch.main([*args, "--json", "--strict-exit-codes", "--non-interactive"])
+            envelope = json.loads(output.getvalue())
+            return code, envelope
+
+        def completion(**kwargs):
+            content = kwargs["messages"][-1]["content"]
+            calls.append(content)
+            if len(calls) <= 2:
+                identity = json.loads(run_file.read_text(encoding="utf8"))["run_id"]
+                pauses.append(cli("sync-pause", identity))
+                if len(calls) == 1:
+                    try:
+                        raise ssl.SSLEOFError(8, "UNEXPECTED_EOF_WHILE_READING")
+                    except ssl.SSLEOFError:
+                        if not implicit:
+                            raise
+
+                        class ServiceUnavailable(Exception):
+                            status_code = 503
+
+                        raise ServiceUnavailable("upstream unavailable")
+            response = self._translation_response(context, {"contents": content})
+            return {"choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps(response["parsed"])}}], "usage": {"total_tokens": 10}}
+
+        with (mock.patch.object(LiteLLMSyncBackend, "_resolve_completion", return_value=completion),
+              mock.patch.object(LiteLLMSyncBackend, "_resolve_credentials", return_value=())):
+            start = cli("sync-start", "--run-id-file", str(run_file))
+            run = start[1]["result"]["run_id"]
+            status = cli("sync-status", run)
+            duplicate = cli("sync-pause", run)
+            resumed = cli("sync-resume", run)
+            finished = cli("sync-resume", run)
+        with self.subTest("billing"):
+            self.assertEqual(len(calls), 8)
+            self.assertEqual(calls.count(calls[0]), 1)
+            self.assertEqual(start[1]["result"]["progress"]["requests"]["outcome_unknown"], 1)
+            self.assertCountEqual(calls, [row.user_prompt for row in context.plan_build.requests])
+            self.assertEqual(finished[1]["status"], "completed_with_errors")
+            self.assertEqual(finished[0], cli_contract.EXIT_NEEDS_ACTION)
+        self.assertEqual(len(pauses), 2)
+        for expected, results in (("paused", [start, status, duplicate, resumed]), ("pause_requested", pauses)):
+            for code, envelope in results:
+                with self.subTest(command=envelope["command"], status=envelope["status"]):
+                    self.assertTrue(envelope["ok"])
+                    self.assertEqual(envelope["status"], expected)
+                    self.assertEqual(code, cli_contract.EXIT_OK)
+
+    def test_cli_paused_resume_uses_only_unsent_frozen_requests(self):
+        with redirect_stdout(io.StringIO()):
+            context = runtime.prepare_sync_translation_execution_context(require_provider=False)
+        service = build_production_sync_run_service(self.root / "logs/sync_runs", context)
+        identity = []
+        calls = []
+
+        def respond(request, *args, **kwargs):
+            calls.append(request["contents"])
+            if len(calls) == 1:
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    result = batch.main(["sync-pause", identity[0], "--output", "json", "--non-interactive"])
+                self.assertEqual(result, 0)
+                self.assertEqual(json.loads(output.getvalue())["status"], "pause_requested")
+            return self._translation_response(context, request, *args, **kwargs)
+
+        with mock.patch("execution.sync_request.run_sync_request", side_effect=respond):
+            paused = service.start(context.plan_build, on_run_created=identity.append)
+            self.assertEqual(paused["run_status"], "paused")
+            self.assertEqual(paused["progress"]["requests"]["succeeded"], 1)
+            self.assertGreater(len(context.plan_build.requests), 1)
+            self.embed_adapter.receive.reset_mock()
+            self.embed_texts.reset_mock()
+            with mock.patch.object(mv, "_load_and_validate_store", side_effect=AssertionError("reload")):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    result = batch.main([
+                        "sync-resume", identity[0], "--max-in-flight", "2", "--output", "json",
+                        "--pause-generation", str(paused["dispatch_control"]["generation"]),
+                    ])
+                self.assertEqual(result, 0, output.getvalue())
+                resumed = json.loads(output.getvalue())["result"]
+            self.assertEqual(resumed["run_status"], "completed")
+            self.assertEqual(resumed["policy"]["max_in_flight"], 2)
+            self.assertCountEqual(calls, [row.user_prompt for row in context.plan_build.requests])
+            self.embed_adapter.receive.assert_not_called()
+            self.embed_texts.assert_not_called()
+
     def test_mv_sync_resume_restores_frozen_retrieval_without_embedding(self):
         # Create a real MV durable run via service.start with one failing translation, then resume via CLI.
         with redirect_stdout(io.StringIO()):

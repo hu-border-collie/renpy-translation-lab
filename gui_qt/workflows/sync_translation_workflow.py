@@ -124,7 +124,11 @@ def durable_sync_progress_snapshot(
         status = "partial"
     elif run_status == "failed":
         status = "failed"
+    elif run_status == "pause_requested":
+        status = "waiting"
     elif run_status == "cancelled":
+        status = "partial"
+    elif run_status == "paused":
         status = "paused_resumable"
     elif stopping or cancel_requested:
         status = "stopping"
@@ -269,6 +273,9 @@ def durable_sync_facts(
         run_status_of(snapshot) or DURABLE_SYNC_RUN_COPY["status_unknown"],
     )
     facts.append(f"{DURABLE_SYNC_RUN_COPY['status_label']}：{status_label}")
+    budget = _as_mapping(snapshot.get("budget_usage"))
+    if budget and (snapshot.get("dispatch_control") or {}).get("supported"):
+        facts.append(DURABLE_SYNC_RUN_COPY["budget_usage"].format(**budget))
     queries = _as_mapping(snapshot.get("query_preparation"))
     if queries:
         facts.append(DURABLE_SYNC_RUN_COPY["query_preparation_fact"].format(
@@ -335,7 +342,8 @@ def durable_sync_facts(
         if policy_info.get("max_in_flight") is not None:
             policy_bits.append(f"并发 {policy_info['max_in_flight']}")
         if policy_bits:
-            facts.append("冻结预算：" + "，".join(policy_bits))
+            label = "生效预算：" if snapshot.get("policy_history") else "冻结预算："
+            facts.append(label + "，".join(policy_bits))
     budget_stop_reason = str(snapshot.get("budget_stop_reason") or "").strip()
     if budget_stop_reason:
         labels = DURABLE_SYNC_RUN_COPY.get("budget_stop_reason_labels") or {}
@@ -432,6 +440,7 @@ class SyncTranslationWorkflow:
         self.rag_confirmation_token = ""
         self._rag_retry_token = ""
         self._pending_steps = list(pending_steps)
+        self.resume_args: list[str] = []
 
     # -- constructors -------------------------------------------------
 
@@ -542,7 +551,7 @@ class SyncTranslationWorkflow:
                 "--latest",
             ]
         elif key == "sync-resume":
-            args = ["sync-resume", self.run_id]
+            args = ["sync-resume", self.run_id, *self.resume_args]
         elif key == "sync-cancel":
             args = ["sync-cancel", self.run_id]
         elif key == "sync-derive":
@@ -771,6 +780,11 @@ class SyncTranslationWorkflow:
                 message=DURABLE_SYNC_RUN_COPY["run_failed_message"],
                 facts=facts,
             )
+        if status in {"pause_requested", "paused"}:
+            return WorkflowUpdate(
+                status="waiting", heading=DURABLE_SYNC_RUN_COPY["status_labels"][status],
+                message=DURABLE_SYNC_RUN_COPY[status], facts=facts,
+            )
         if status == "cancel_requested":
             return WorkflowUpdate(
                 status="waiting",
@@ -840,6 +854,11 @@ class SyncTranslationWorkflow:
                 message=DURABLE_SYNC_RUN_COPY["derive_message"],
                 facts=facts,
             )
+        if next_action == "wait_pause":
+            return WorkflowUpdate(
+                status="waiting", heading=DURABLE_SYNC_RUN_COPY["status_labels"]["pause_requested"],
+                message=DURABLE_SYNC_RUN_COPY["pause_requested"], facts=facts,
+            )
         if next_action == "wait_cancel":
             return WorkflowUpdate(
                 status="waiting",
@@ -864,6 +883,11 @@ class SyncTranslationWorkflow:
                 heading=DURABLE_SYNC_RUN_COPY["cancelled_heading"],
                 message=DURABLE_SYNC_RUN_COPY["cancel_done_message"],
                 facts=facts,
+            )
+        if status in {"pause_requested", "paused"}:
+            return WorkflowUpdate(
+                status="waiting", heading=DURABLE_SYNC_RUN_COPY["status_labels"][status],
+                message=DURABLE_SYNC_RUN_COPY[status], facts=facts,
             )
         if status == "cancel_requested":
             return WorkflowUpdate(

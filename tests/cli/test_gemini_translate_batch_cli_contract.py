@@ -33,7 +33,7 @@ class BatchCliContractTests(unittest.TestCase):
             return [command, 'manifest.json', 'submission.json']
         if command.startswith('work-') and command != 'work-export':
             return [command, 'manifest.json']
-        if command in {'sync-resume', 'sync-cancel', 'sync-derive'}:
+        if command in {'sync-resume', 'sync-pause', 'sync-cancel', 'sync-derive'}:
             return [command, 'sync-run-v1-00000000-0000-0000-0000-000000000000']
         if command == 'sync-status':
             return [command, '--latest']

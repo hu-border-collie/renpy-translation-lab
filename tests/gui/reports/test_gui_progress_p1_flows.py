@@ -226,8 +226,12 @@ class P1DurableSyncAdapterTests(unittest.TestCase):
             project_key=project_key,
         )
         assert cancelled is not None
-        self.assertEqual(cancelled.status, "paused_resumable")
-        self.assertEqual(progress_visual_state(cancelled), "paused")
+        self.assertEqual(cancelled.status, "partial")
+        self.assertEqual(progress_visual_state(cancelled), "partial")
+        paused = durable_sync_progress_snapshot(
+            dict(DURABLE_SYNC_PARTIAL_SNAPSHOT, run_status="paused"), project_key=project_key,
+        )
+        self.assertEqual(paused.status, "paused_resumable")
 
         completed = durable_sync_progress_snapshot(
             DURABLE_SYNC_COMPLETED_SNAPSHOT,
@@ -252,7 +256,7 @@ class P1DurableSyncAdapterTests(unittest.TestCase):
             stopping=True,
         )
         assert terminal_while_stopping is not None
-        self.assertEqual(terminal_while_stopping.status, "paused_resumable")
+        self.assertEqual(terminal_while_stopping.status, "partial")
 
 
 class P1BootstrapAdapterTests(unittest.TestCase):
