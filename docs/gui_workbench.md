@@ -766,7 +766,7 @@ GUI 界面用中文显示检查结果；与 CLI 的对应关系为：
 高级设置的「质量检查策略（JSON）」编辑 `batch.quality_gate`。请填写 JSON 对象，留空或填 `{}` 使用默认规则。`language_allowed_latin_tokens` 只豁免英文残留、英文后缀和说话人标签；`typography_exempt_latin_tokens` 只豁免中英文间距。旧 `allowed_latin_tokens` 继续覆盖这两种作用域。保存后重新 `check`；规则映射、合并语义及 Alice 配置例见 [Batch 工作流与安全检查](batch_workflows.md)。
 
 - **可写回（无质量报警）**：结果区 InfoBar 显示“检查通过，可以写回”（`success`），允许进入写回确认，并调用 `apply`。
-- **可写回，有质量报警**：仍允许写回；结果区 InfoBar 以 `warning` 提示报警数量并提供「查看质量报警」直达入口，用户可按规则、文件和严重程度筛选，并在报警对话框中选择「确认所选 / 确认全部」把已复核的 warning 标记为已确认；「导出 HTML 报告」会生成可离线搜索、筛选和打印的单文件质量体检快照。已确认状态写入 manifest，不在 `quality_findings.jsonl` 中修改；HTML 导出也不会修改 manifest 或译文。blocker 不能被确认绕过；译文变化或重新 check 后，旧确认自动失效。
+- **可写回，有质量报警**：仍允许写回；结果区 InfoBar 以 `warning` 提示报警数量并提供「查看质量报警」直达入口，用户可按规则、文件和严重程度筛选，并在报警对话框中选择「确认所选 / 确认全部」把已复核的 warning 标记为已确认；「导出 HTML 报告」会生成可离线搜索、筛选和打印的单文件质量体检快照。Batch 确认写入 manifest。Ren’Py 和 MV 耐久 Sync 将确认单独保存在运行目录的 `quality_acknowledgements.json`，可在「诊断与运行日志」复制[确认与撤销命令](sync_workflow.md#确认耐久-sync-的质量报警)。确认不会改写质量报告或解除 blocker。重新检查保留仍匹配的确认。HTML 导出不修改 manifest 或译文。
 - **需处理**：禁用写回，结果区 InfoBar 以 `danger` 说明原因并提示「重新检查」。同时可展开 **问题处理**（默认折叠；需处理时自动展开或角标）。其中可：查看问题清单、生成/查看补译包、**继续补译**、**同步修补**、**重新检查**、查看写回失败报告、补救命令（高级回退）。
   - **继续补译**：预览确认后依次提交、查询、下载并检查补译包。CLI 返回 `writeback_gate.decision=allow` 和 `next_action=merge-retry` 时，GUI 才合并结果并重新检查父任务。恢复已通过检查的补译包时，GUI 会先重新检查。云端排队中可再次点击继续，或在工作台使用「继续翻译」查询状态。
   - **诊断与运行日志**的命令参考提供「检查补译结果」和「合并补译结果」。检查命令使用 `--output json`，合并命令使用 `--require-checked-retry` 复核补译包的检查记录。

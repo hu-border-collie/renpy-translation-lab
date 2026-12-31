@@ -166,6 +166,8 @@ def _locate_chunks_marker(path: Path) -> int | None:
 
 def _extract_sparse_head_fields(head: str) -> dict[str, Any]:
     result: dict[str, Any] = {}
+    if _extract_json_value_after_key(head, "durable_sync") is True:
+        result["durable_sync"] = True
     for key in _HEAD_SCALAR_KEYS:
         value = _extract_quoted_field(head, key)
         if value is not None:

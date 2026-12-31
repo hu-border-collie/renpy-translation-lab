@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from quality_review import durable_quality_ack
 from gui_qt.workflows.manifest_lite import (
     manifest_should_use_lite_reader,
     read_manifest_index_fields,
@@ -315,7 +316,8 @@ class ProjectState:
         mtime_ns = stat.st_mtime_ns
         cached = self._manifest_file_cache.get(cache_key)
         if cached is not None and cached[0] == mtime_ns:
-            return cached[1]
+            # The checked bytes stay fixed while another process reviews warnings.
+            return durable_quality_ack.restore(cached[1], path)
 
         file_size = stat.st_size
         if use_lite:
@@ -326,7 +328,7 @@ class ProjectState:
             manifest = self._read_json_object(path, "batch manifest")
         manifest["_manifest_path"] = str(path)
         self._manifest_file_cache[cache_key] = (mtime_ns, manifest)
-        return manifest
+        return durable_quality_ack.restore(manifest, path)
 
     def load_resume_manifest(
         self,

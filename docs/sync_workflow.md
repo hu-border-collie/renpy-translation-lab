@@ -106,6 +106,23 @@ LiteLLM 后端不额外要求 Gemini Key；Gemini 后端仍在进入预建前检
 
 ## 预览后写回
 
+### 确认耐久 Sync 的质量报警
+
+Ren’Py 和 RPG Maker MV 执行 `check <RUN>` 后，使用检查返回的 `check_manifest.json` 路径复核报警。
+以下命令中的 `<CHECK_MANIFEST.json>` 代表该文件，`<ID>` 代表报告中的 `finding_id`。
+
+```powershell
+python gemini_translate_batch.py quality-ack <CHECK_MANIFEST.json> --output json
+python gemini_translate_batch.py quality-ack <CHECK_MANIFEST.json> --finding <ID> --output json
+python gemini_translate_batch.py quality-unack <CHECK_MANIFEST.json> --all --output json
+```
+
+确认和撤销都支持重复传入 `--finding` 或使用 `--all`。决定单独保存在运行目录的
+`quality_acknowledgements.json`，保留此文件才能在新进程中恢复确认。检查清单和预览保留生成时的原始字节，
+查询当前确认数请读取 `quality-ack` 返回的 `result.quality_gate.acknowledged_count`。
+重新检查仅沿用 ID、来源、译文及报警内容仍一致的 warning。确认不会解除 blocker，也不会重新授权已经失效的预览。
+旧版本确认后若清单已发生变化，请重新执行 `check <RUN>`，复核新预览后再写回。
+
 ### 耐久 Sync（可恢复 CLI）
 
 需要断点恢复、显式取消或机器输出时，使用 Batch 脚本中的耐久入口：

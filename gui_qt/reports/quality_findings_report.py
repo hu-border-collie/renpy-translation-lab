@@ -236,7 +236,9 @@ def read_manifest_json(manifest_path: str) -> dict[str, object]:
         raise ValueError(f"任务记录不是有效 JSON：{path}") from exc
     if not isinstance(payload, dict):
         raise ValueError(f"任务记录必须是 JSON 对象：{path}")
-    return payload
+    from quality_review import durable_quality_ack
+
+    return durable_quality_ack.restore(payload, path)
 
 
 def write_manifest_json(manifest_path: str, manifest: dict[str, object]) -> None:
@@ -282,6 +284,7 @@ def persist_quality_acknowledgement(
     """
 
     from foundation import cli_contract
+    from execution.sync_run_contracts import SyncRunError
     import gemini_translate_batch as batch
 
     try:
@@ -294,7 +297,7 @@ def persist_quality_acknowledgement(
             ),
             unack=unack,
         )
-    except cli_contract.MachineContractError as exc:
+    except (cli_contract.MachineContractError, SyncRunError) as exc:
         raise ValueError(str(exc)) from exc
     except SystemExit as exc:
         raise ValueError(str(exc)) from exc

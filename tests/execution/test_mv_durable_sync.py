@@ -1,7 +1,7 @@
 """Original fixed-response MV product workflow and fail-closed regressions."""
 from __future__ import annotations
 
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -18,7 +18,7 @@ from execution.sync_run_contracts import build_run_id
 from engine_adapters.coverage import build_review_template, default_coverage_review_path
 from foundation import atomic_io
 from foundation import cli_contract
-from quality_review import structure_protection, translation_plan
+from quality_review import structure_protection, translation_plan, translation_quality
 from tests.support.mv_project import make_mv_project, write_mv_scope
 
 
@@ -67,6 +67,126 @@ class MvDurableSyncTests(unittest.TestCase):
         store = self.completed()
         batch.check_durable_sync_results(store)
         return store
+
+    def quality_command(self, store, *options, unack=False):
+        parser = batch.build_arg_parser()
+        command = 'quality-unack' if unack else 'quality-ack'
+        args = parser.parse_args([
+            command, str(store.run_dir / 'check_manifest.json'), *options, '--output', 'json',
+        ])
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+            code = batch.run_machine_command(parser, args)
+        self.assertEqual(code, 0, output.getvalue())
+        return json.loads(output.getvalue())['result']
+
+    def test_quality_ack_keeps_checked_bytes_and_survives_apply_and_recheck(self):
+        for row in self.positions[:2]:
+            row['translation'] += '测试ABC'
+        store = self.checked()
+        path = store.run_dir / 'check_manifest.json'
+        original = path.read_bytes()
+        checked = batch.load_manifest(str(path))
+        prior = checked['last_check_summary']
+        ids = [row['finding_id'] for row in batch.read_quality_findings(checked)]
+        self.assertEqual(len(ids), 2)
+        one = self.quality_command(store, '--finding', ids[0])
+        self.assertEqual(one['acknowledged_finding_ids'], ids[:1])
+        self.assertEqual(self.quality_command(store, '--all')['quality_gate']['acknowledged_count'], 2)
+        self.assertEqual(self.quality_command(store, '--finding', ids[0], unack=True)
+                         ['acknowledged_finding_ids'], ids[1:])
+        self.assertEqual(path.read_bytes(), original)
+        reopened = SyncRunStore(self.runs, store.run_id)
+        self.assertEqual(self.quality_command(reopened)['acknowledged_finding_ids'], ids[1:])
+        applied = batch.apply_durable_sync_results(reopened)
+        self.assertEqual(applied['state'], 'applied')
+        self.assertEqual(applied['summary']['quality_gate']['acknowledged_count'], 1)
+        after = batch.check_durable_sync_results(reopened)
+        self.assertEqual(after['last_check_summary']['check_status'], 'already_applied')
+        self.assertEqual(after['last_check_summary']['quality_gate']['acknowledged_count'], 1)
+        self.assertEqual(after['last_check_summary']['writeback_gate']['decision'], 'deny')
+        self.assertEqual(batch.load_manifest(str(path))['last_check_summary']['check_fingerprint'],
+                         prior['check_fingerprint'])
+
+    def test_recheck_keeps_matching_decisions_and_prunes_changed_text_or_id(self):
+        self.positions[0]['translation'] += '测试ABC'
+        store = self.checked()
+        self.quality_command(store, '--all')
+        checked = batch.check_durable_sync_results(store)
+        self.assertEqual(checked['last_check_summary']['quality_gate']['decision'], 'acknowledged')
+        original = batch.read_quality_findings(checked)[0]
+        for field in ('translation', 'finding_id'):
+            with self.subTest(field=field):
+                self.quality_command(store, '--all')
+                changed = {**original, field: original[field] + 'X'}
+                with mock.patch.object(translation_quality, 'check_quality', return_value=[changed]):
+                    result = batch.check_durable_sync_results(store)
+                self.assertEqual(result['quality_acknowledged_finding_ids'], [])
+                self.assertEqual(batch.check_durable_sync_results(store)['quality_acknowledged_finding_ids'], [])
+
+    def test_recheck_migrates_legacy_inline_warning_without_refreshing_stale_preview(self):
+        self.positions[0]['translation'] += '测试ABC'
+        store = self.checked()
+        path = store.run_dir / 'check_manifest.json'
+        original = batch.load_manifest(str(path))
+        inline = translation_quality.apply_manifest_quality_acknowledgement(
+            original, batch.read_quality_findings(original), all_findings=True,
+        )
+        batch.save_manifest(inline['manifest'], update_latest=False)
+        with self.assertRaisesRegex(SystemExit, 'check_manifest changed'):
+            batch.apply_durable_sync_results(store)
+        checked = batch.check_durable_sync_results(store)
+        self.assertEqual(checked['last_check_summary']['quality_gate']['acknowledged_count'], 1)
+        self.assertEqual(batch.apply_durable_sync_results(store)['state'], 'applied')
+
+    def test_quality_ack_cannot_rebind_tampered_manifest_or_clear_blocker(self):
+        self.positions[0]['translation'] += '测试ABC'
+        store = self.checked()
+        path = store.run_dir / 'check_manifest.json'
+        path.write_bytes(path.read_bytes() + b' ')
+        self.quality_command(store, '--all')
+        with self.assertRaisesRegex(SystemExit, 'check_manifest changed'):
+            batch.apply_durable_sync_results(store)
+        batch.check_durable_sync_results(store)
+        report = store.run_dir / 'quality_findings.jsonl'
+        report.write_bytes(report.read_bytes() + b'\n')
+        with self.assertRaisesRegex(SystemExit, 'quality findings changed'):
+            batch.apply_durable_sync_results(store)
+        policy = translation_quality.normalize_policy({'rules': {'cjk_latin_spacing': 'blocker'}})
+        with mock.patch.object(batch, 'BATCH_QUALITY_POLICY', policy):
+            denied = batch.check_durable_sync_results(store)
+            self.assertEqual(denied['last_check_summary']['writeback_gate']['decision'], 'deny')
+            gate = self.quality_command(store, '--all')['quality_gate']
+            self.assertEqual((gate['blocker_count'], gate['acknowledged_count']), (1, 0))
+            self.assertIsNone(store.get_artifact(kind='preview_manifest'))
+            with self.assertRaises(cli_contract.MachineContractError):
+                batch.apply_durable_sync_results(store)
+
+    def test_tampered_quality_findings_returns_stale_check_contract_error(self):
+        self.positions[0]['translation'] += '测试ABC'
+        store = self.checked()
+        self.quality_command(store, '--all')
+        report = store.run_dir / 'quality_findings.jsonl'
+        report.write_bytes(report.read_bytes() + b'\n')
+        parser = batch.build_arg_parser()
+        args = parser.parse_args([
+            'quality-ack', str(store.run_dir / 'check_manifest.json'), '--all', '--output', 'json',
+        ])
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+            code = batch.run_machine_command(parser, args)
+        self.assertNotEqual(code, 0)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload['error']['code'], 'STALE_CHECK')
+        self.assertEqual(payload['error']['suggested_action'], 'run_check_again')
+
+    def test_recheck_rewrites_corrupt_quality_ack_sidecar(self):
+        self.positions[0]['translation'] += '测试ABC'
+        store = self.checked()
+        receipt = store.run_dir / 'quality_acknowledgements.json'
+        receipt.write_text('{broken', encoding='utf-8')
+        batch.check_durable_sync_results(store)
+        repaired = json.loads(receipt.read_text(encoding='utf-8'))
+        self.assertEqual(repaired['run_id'], store.run_id)
+        self.assertEqual(repaired['warnings'], {})
 
     def test_original_fixture_through_production_plan_check_apply(self):
         self.assertEqual(runtime.BASE_DIR, str(self.target))
@@ -196,7 +316,9 @@ class MvDurableSyncTests(unittest.TestCase):
         self.assertEqual(batch.collect_doctor_report()['pending_task_count'], 0)
 
     def test_all_material_changes_block_apply_including_untouched_data_and_review(self):
+        self.positions[0]['translation'] += '测试ABC'
         store = self.checked()
+        self.quality_command(store, '--all')
         candidates = [self.source / 'data/CommonEvents.json', self.target / 'data/Actors.json',
                       self.source / 'js/rpg_core.js', self.target / 'js/plugins.js',
                       self.config_file, self.root / 'approved-window.json',

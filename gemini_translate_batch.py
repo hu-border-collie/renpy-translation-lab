@@ -108,6 +108,7 @@ from quality_review import review_index
 from execution import translation_ab_experiment
 from context_engine import story_memory
 from execution import sync_translation_preview
+from quality_review import durable_quality_ack
 from quality_review import translation_core
 from quality_review import translation_plan
 from quality_review import translation_quality
@@ -2503,7 +2504,14 @@ def load_manifest(target=None):
     manifest['_translation_plan_compatibility'] = (
         translation_plan_compatibility_diagnostic(manifest)
     )
-    return manifest
+    try:
+        return durable_quality_ack.restore(manifest, manifest_path)
+    except durable_quality_ack.DurableQualityFindingsMismatchError as exc:
+        raise cli_contract.MachineContractError(
+            str(exc),
+            code_name='STALE_CHECK',
+            suggested_action='run_check_again',
+        ) from exc
 
 
 def manifest_mode(manifest):
@@ -13710,8 +13718,30 @@ def quality_acknowledge_command(
 
     command_name = 'quality-unack' if unack else 'quality-ack'
     manifest = load_manifest(target)
+    if manifest.get('durable_sync') and Path(manifest['_manifest_path']).name == 'check_manifest.json':
+        from execution.sync_run_store import SyncRunStore
+
+        path = Path(manifest['_manifest_path']).resolve()
+        store = SyncRunStore(path.parent.parent, path.parent.name)
+        with _durable_sync_writeback_lock(store):
+            return _update_quality_decisions(
+                load_manifest(str(path)), command_name, finding_ids, all_findings, unack,
+            )
+    return _update_quality_decisions(manifest, command_name, finding_ids, all_findings, unack)
+
+
+def _update_quality_decisions(manifest, command_name, finding_ids, all_findings, unack):
     require_manifest_mode(manifest, MANIFEST_MODE_TRANSLATION, command_name)
     require_manifest_project_match(manifest, command_name)
+    if manifest.get('durable_sync'):
+        report = Path(manifest['_manifest_path']).with_name('quality_findings.jsonl')
+        expected = (manifest.get('last_check_summary') or {}).get('quality_findings_sha256')
+        if (Path(resolve_quality_findings_path(manifest)).resolve() != report.resolve()
+                or not report.is_file() or (expected and file_sha256(report) != expected)):
+            raise cli_contract.MachineContractError(
+                'Durable Sync quality findings changed. Run check again.',
+                code_name='STALE_CHECK', suggested_action='run_check_again',
+            )
     findings = read_quality_findings(manifest)
     old_ids = {
         str((finding_id or '')).strip()
@@ -13740,7 +13770,10 @@ def quality_acknowledge_command(
         if str((finding_id or '')).strip()
     }
     if new_ids != old_ids:
-        save_manifest(manifest, update_latest=manifest.get('execution') != 'sync')
+        if manifest.get('durable_sync'):
+            durable_quality_ack.save(manifest['_manifest_path'], findings, new_ids)
+        else:
+            save_manifest(manifest, update_latest=manifest.get('execution') != 'sync')
     return {
         'manifest': manifest,
         'findings': findings,
@@ -14421,8 +14454,13 @@ def check_durable_sync_results(store):
                         print(f'Sync RAG history pending. Repeat apply {store.run_id} to recover it.')
                     else:
                         print(f'Durable Sync translations are already applied: {store.run_id}')
+                    checked_path = loaded['durable_check_binding']['check_manifest']['path']
+                    checked = load_manifest(checked_path)
+                    summary['quality_gate'] = checked['last_check_summary'].get('quality_gate', {})
                     return {
-                        '_manifest_path': loaded['durable_check_binding']['check_manifest']['path'],
+                        '_manifest_path': checked_path,
+                        'quality_acknowledged_finding_ids': checked.get('quality_acknowledged_finding_ids', []),
+                        'last_quality_findings_path': checked.get('last_quality_findings_path'),
                         'last_check_summary': summary,
                     }
         # A new check attempt supersedes the prior writeback authorization even if
@@ -14430,6 +14468,7 @@ def check_durable_sync_results(store):
         store.delete_artifact(kind='preview_manifest')
         if recovery is not None:
             store.delete_artifact(kind=_DURABLE_HISTORY_RECOVERY_ARTIFACT)
+        durable_quality_ack.migrate_inline_decisions(store.run_dir)
         manifest = _build_durable_sync_check_manifest(store)
         checked = check_results(manifest['_manifest_path'])
         _create_checked_durable_sync_preview(store, checked)
@@ -14710,6 +14749,9 @@ def check_translation_results(manifest):
         )
     summary['quality_reason_counts'] = quality_reason_counts
     summary['quality_findings_path'] = quality_report_path
+    if manifest.get('durable_sync'):
+        summary['quality_findings_sha256'] = file_sha256(quality_report_path)
+        manifest['quality_acknowledged_finding_ids'] = []
     attach_check_contract(manifest, summary, quality_findings=quality_findings)
     check_report_path = write_check_failure_report(manifest, failure_entries)
     manifest['last_check_at'] = datetime.now().isoformat(timespec='seconds')
@@ -14722,6 +14764,11 @@ def check_translation_results(manifest):
     manifest['quality_policy'] = translation_quality.normalize_policy(BATCH_QUALITY_POLICY)
     manifest.pop('last_apply_failure_report_path', None)
     save_manifest(manifest, update_latest=manifest.get('execution') not in {'sync', 'external_work'})
+    if manifest.get('durable_sync'):
+        manifest = durable_quality_ack.restore(
+            manifest, manifest['_manifest_path'], rechecked_findings=quality_findings,
+        )
+        summary = manifest['last_check_summary']
     print(f"Manifest: {manifest['_manifest_path']}")
     print_check_summary(summary)
     print(f"Check failure report: {check_report_path}")
@@ -24558,8 +24605,8 @@ def build_arg_parser():
         ack_parser = subparsers.add_parser(
             ack_command,
             help=(
-                f'{action_text} warning finding IDs in the manifest without '
-                f'touching quality_findings.jsonl.'
+                f'{action_text} warning finding IDs without changing the findings report. '
+                'Durable Sync keeps decisions beside check_manifest.json.'
             ),
         )
         add_machine_output_argument(ack_parser)
@@ -30375,6 +30422,8 @@ def collect_manifest_protected_paths(manifest_path, *, _seen=None):
     manifest = dict(manifest)
     manifest['_manifest_path'] = manifest_path
     manifest['_package_dir'] = package_dir
+    if manifest.get('durable_sync'):
+        protected.append(os.path.join(package_dir, durable_quality_ack.FILENAME))
 
     def add_path(value):
         if not isinstance(value, str) or not value.strip():
