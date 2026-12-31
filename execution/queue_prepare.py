@@ -37,7 +37,7 @@ from engine_adapters.renpy import RenPyAdapter, build_translation_snapshot
 from execution import preflight_service
 from execution import project_run_config as prc
 from execution import queue_policy
-from foundation import atomic_io, config_store
+from foundation import atomic_io, cli_contract, config_store
 from foundation.runtime_config_values import (
     coerce_normalized_rel_path_set,
     normalize_rel_path,
@@ -743,17 +743,18 @@ def run_isolated_renpy_preflight(
     strategy: str = "sync",
     profile: str = "",
     queue_run: bool = False,
+    attempt_timeout_seconds: float | None = None,
 ) -> preflight_service.PreflightResult:
     """Run the shared preflight service for an isolated Ren'Py project without importing CLI."""
     request = preflight_service.PreflightRequest(
         strategy=str(strategy or "sync").strip() or "sync",
         profile=str(profile or "").strip(),
         queue_run=bool(queue_run),
-        attempt_timeout_seconds=getattr(runtime_module, "SYNC_TIMEOUT_SECONDS", None),
+        attempt_timeout_seconds=attempt_timeout_seconds,
     )
     resolved_strategy = preflight_service.resolve_preflight_strategy(
         requested_strategy=request.strategy,
-        model_routing_section=getattr(runtime_module, "MODEL_ROUTING_CONFIG", None),
+        model_routing_section=None,
         engine="renpy",
         sugarcube_batch=False,
     )
@@ -765,6 +766,7 @@ def run_isolated_renpy_preflight(
                 f"got {resolved_strategy!r}."
             ),
             suggested_action="use_sync_strategy",
+            semantic_exit_code=cli_contract.EXIT_USAGE,
             details={"strategy": resolved_strategy},
         )
 

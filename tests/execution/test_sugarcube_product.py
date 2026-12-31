@@ -1219,6 +1219,49 @@ class SugarCubeProductTests(unittest.TestCase):
         self.model.assert_not_called()
         self.assertFalse((self.root / 'logs/sync_runs').exists())
 
+    def test_preflight_text_and_offline_batch_run_budget_parity(self):
+        self.approve()
+        self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=1)
+        self.config['sync'] = {'chunk_size': 1}
+        self.save_config()
+
+        _, sync_json = self.cli('translate-preflight', '--strategy', 'sync')
+        self.assertEqual(sync_json['status'], 'blocked', sync_json)
+        self.assertTrue(sync_json['result']['run_budget']['blocked'])
+
+        sync_out, sync_err = StringIO(), StringIO()
+        with redirect_stdout(sync_out), redirect_stderr(sync_err):
+            sync_code = batch.main(['translate-preflight', '--strategy', 'sync', '--non-interactive'])
+        self.assertEqual(sync_code, 0, sync_out.getvalue() + sync_err.getvalue())
+        sync_text = sync_out.getvalue()
+        self.assertIn('Run budget:', sync_text)
+        self.assertIn('预算来源：', sync_text)
+        self.assertIn('Glossary:', sync_text)
+        self.assertIn('[error] SUGARCUBE_RUN_ATTEMPT_LIMIT:', sync_text)
+
+        _, batch_json = self.cli('translate-preflight', '--strategy', 'gemini_batch')
+        self.assertEqual(batch_json['status'], 'ready', batch_json)
+        batch_result = batch_json['result']
+        self.assertIn('offline_batch', batch_result)
+        self.assertIn('run_budget', batch_result)
+        self.assertIsNone(batch_result['run_budget'])
+        self.assertNotIn(
+            'SUGARCUBE_RUN_ATTEMPT_LIMIT',
+            [risk['code'] for risk in batch_result['risks']],
+        )
+
+        batch_out, batch_err = StringIO(), StringIO()
+        with redirect_stdout(batch_out), redirect_stderr(batch_err):
+            batch_code = batch.main(['translate-preflight', '--strategy', 'gemini_batch', '--non-interactive'])
+        self.assertEqual(batch_code, 0, batch_out.getvalue() + batch_err.getvalue())
+        batch_text = batch_out.getvalue()
+        self.assertNotIn('Run budget:', batch_text)
+        self.assertIn('Glossary:', batch_text)
+        self.assertTrue(
+            any(part['file'] in batch_text for part in batch_result['offline_batch']['parts'])
+        )
+        self.model.assert_not_called()
+
     def test_retries_consume_budget_and_derive_reuses_completed_results(self):
         self.approve()
         self.config['sugarcube'].update(request_grouping='scene', max_total_attempts_per_run=2)

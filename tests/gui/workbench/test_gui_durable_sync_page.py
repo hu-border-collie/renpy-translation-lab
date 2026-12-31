@@ -657,6 +657,93 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         info_blocked.assert_called_once()
         self.assertEqual(self.window._readiness_preflight_status, "blocked")
 
+    def test_sugarcube_preflight_service_payloads_render_in_gui_facts(self) -> None:
+        from execution import preflight_service
+
+        base_kwargs = dict(
+            schema_version=1,
+            status="ready",
+            plan_contract="shared_translation_plan",
+            profile={"id": "sc", "label": "SC", "model": "gemini-3.5-flash", "adapter": "gemini", "provider": "gemini"},
+            project={"engine": "sugarcube", "root": "C:/sc", "tl_dir": "C:/sc", "target_language": "schinese", "file_count": 1},
+            counts={"files_with_pending": 1, "pending_items": 2, "chunks": 2},
+            chunk_policy={"max_items": 1, "max_chars": 18000},
+            source_snapshot={"engine": "sugarcube", "adapter_version": "1", "project_identity_digest": "d", "source_snapshot_fingerprint": "f", "file_count": 1},
+            context_sources={"rag": False, "source_index": False, "story_memory": False, "project_analysis_brief": False, "local_context": {}, "macro_setting_file": ""},
+            cost={"status": "unknown", "reason": "test"},
+            coverage={"status": "ready", "confirmed": True, "completion": "confirmed", "unknown_count": 0, "parse_error_count": 0},
+            quality_summary={"status": "not_available", "reason": "test"},
+            credential_available=None,
+            risks=(),
+            environment={"python": "3.11", "platform": "nt"},
+            glossary={
+                "matched": 0,
+                "included": 0,
+                "estimated_units": 0,
+                "budget_per_request": 512,
+                "truncated_by_budget": 0,
+                "truncated_by_input": 0,
+                "cross_passage_rows_evicted": 0,
+                "same_passage_rows_evicted": 0,
+                "omitted_terms": [],
+            },
+            macro_setting={
+                "status": "unconfigured",
+                "included_requests": 0,
+                "required_units_per_request": 0,
+                "budget_per_request": 512,
+                "estimated_units": 0,
+            },
+            priority_context={
+                "estimated_units": 0,
+                "cross_passage_rows_evicted": 0,
+                "same_passage_rows_evicted": 0,
+            },
+        )
+        offline_payload = preflight_service.PreflightResult(
+            strategy="gemini_batch",
+            run_budget=None,
+            offline_batch={
+                "request_count": 2,
+                "part_count": 1,
+                "jsonl_bytes": 256,
+                "parts": [
+                    {
+                        "file": "part-0001.jsonl",
+                        "request_count": 2,
+                        "jsonl_bytes": 256,
+                        "estimated_enqueued_tokens": 120,
+                    }
+                ],
+            },
+            **base_kwargs,
+        ).to_payload()
+        self.assertIn("run_budget", offline_payload)
+        self.assertIsNone(offline_payload["run_budget"])
+        offline_facts = self.window._format_translation_preflight_facts(offline_payload)
+        self.assertIn("离线包共 2 个请求", offline_facts)
+        self.assertIn("part-0001.jsonl", offline_facts)
+        self.assertNotIn("预算来源：", offline_facts)
+
+        sync_payload = preflight_service.PreflightResult(
+            strategy="sync",
+            run_budget={
+                "initial_requests": 2,
+                "max_total_attempts_per_run": 1,
+                "retry_headroom": 0,
+                "max_elapsed_seconds": 3600,
+                "max_in_flight": 1,
+                "attempt_timeout_seconds": 120,
+                "defaults": {"max_total_attempts_per_run": 100, "max_elapsed_seconds": 3600, "max_in_flight": 1, "attempt_timeout_seconds": 120},
+                "override_sources": {"max_total_attempts_per_run": "config:sugarcube.max_total_attempts_per_run", "max_elapsed_seconds": "default", "max_in_flight": "default", "attempt_timeout_seconds": "default"},
+                "frozen": {"max_total_attempts_per_run": 1, "max_elapsed_seconds": 3600, "max_in_flight": 1, "attempt_timeout_seconds": 120},
+            },
+            **base_kwargs,
+        ).to_payload()
+        sync_facts = self.window._format_translation_preflight_facts(sync_payload)
+        self.assertIn("预算来源：", sync_facts)
+        self.assertIn("配置 sugarcube.max_total_attempts_per_run", sync_facts)
+
 
     def test_derive_budget_exhausted_prompts_segmented_confirmation(self) -> None:
         self.window.sync_translation_page.set_run_snapshot(

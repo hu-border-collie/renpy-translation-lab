@@ -27464,7 +27464,7 @@ def _print_translate_preflight_text(payload):
     )
     _print_mv_reuse(payload)
     run_budget_payload = payload.get('run_budget')
-    if run_budget_payload and 'offline_batch' not in payload and 'glossary' not in payload:
+    if run_budget_payload and 'offline_batch' not in payload:
         from execution.sync_run_budget import format_run_budget_lines
 
         for line in format_run_budget_lines(run_budget_payload):

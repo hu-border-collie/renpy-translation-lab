@@ -318,6 +318,269 @@ class PreflightServiceContractTests(unittest.TestCase):
         self.assertEqual(payload["coverage"]["completion"], "confirmed")
         self.assertEqual(payload["quality_summary"]["status"], "not_available")
 
+    def test_sugarcube_offline_batch_preserves_null_run_budget_and_suppresses_sync_budget_risk(self) -> None:
+        from types import SimpleNamespace as NS
+
+        section = _routing_section(strategy="gemini_batch")
+        ctx = _fake_context(section, pending_count=2)
+        sc_settings = NS(
+            source_html=Path("C:/sc/source.html"),
+            output_html=Path("C:/sc/nonexistent_zh.html"),
+            glossary_input_budget=512,
+            macro_setting_input_budget=512,
+        )
+        sc_snapshot = NS(
+            project=ctx.adapter_snapshot.project,
+            report=ctx.adapter_snapshot.report,
+            inventory=None,
+            settings=sc_settings,
+            relocation_error="",
+            review_error="",
+        )
+        ctx.adapter_snapshot = sc_snapshot
+        ctx.plan_build.plan.glossary_preflight = {}
+        ctx.plan_build.plan.macro_setting_preflight = {}
+        ctx.plan_build.requests[0].metadata = {}
+        ctx.run_budget = {"initial_requests": 1, "blocked": True}
+        ctx.budget_risk = {
+            "code": "SUGARCUBE_RUN_ATTEMPT_LIMIT",
+            "severity": "error",
+            "message": "should not leak into offline batch",
+        }
+        ctx.macro_file_status = "unconfigured"
+        ctx.macro_warning = ""
+        ctx.offline_batch = NS(
+            parts=(),
+            summary=lambda: {
+                "request_count": 1,
+                "part_count": 1,
+                "jsonl_bytes": 128,
+                "parts": [
+                    {
+                        "file": "part-0001.jsonl",
+                        "request_count": 1,
+                        "jsonl_bytes": 128,
+                        "estimated_enqueued_tokens": 64,
+                    }
+                ],
+            },
+        )
+        snap = preflight_service.build_sync_context_snapshot(
+            ctx,
+            engine="sugarcube",
+            strategy="gemini_batch",
+            config={},
+            model_routing_section=section,
+            base_dir="C:/sc",
+            tl_dir="C:/sc",
+            target_language="schinese",
+            chunk_max_items=1,
+            chunk_max_chars=18000,
+            max_output_tokens=1024,
+        )
+        with (
+            mock.patch(
+                "execution.sugarcube_batch_offline.estimate_batch_cost",
+                return_value={"status": "unknown", "reason": "test"},
+            ),
+            mock.patch(
+                "execution.sugarcube_sync.glossary_preflight",
+                return_value={
+                    "matched": 0,
+                    "included": 0,
+                    "estimated_units": 0,
+                    "budget_per_request": 512,
+                    "truncated_by_budget": 0,
+                    "truncated_by_input": 0,
+                    "cross_passage_rows_evicted": 0,
+                    "same_passage_rows_evicted": 0,
+                    "omitted_terms": [],
+                },
+            ),
+            mock.patch(
+                "execution.sugarcube_sync.macro_setting_preflight",
+                return_value={
+                    "status": "unconfigured",
+                    "included_requests": 0,
+                    "required_units_per_request": 0,
+                    "budget_per_request": 512,
+                    "over_budget_units": 0,
+                    "estimated_units": 0,
+                    "over_budget_requests": 0,
+                    "over_input_requests": 0,
+                    "cross_passage_rows_evicted": 0,
+                    "same_passage_rows_evicted": 0,
+                },
+            ),
+        ):
+            sc_result = preflight_service.evaluate_translate_preflight(
+                preflight_service.PreflightRequest(strategy="gemini_batch", sugarcube_batch=True),
+                snap,
+            )
+        self.assertIsNone(sc_result.run_budget)
+        sc_payload = sc_result.to_payload()
+        self.assertIn("run_budget", sc_payload)
+        self.assertIsNone(sc_payload["run_budget"])
+        self.assertNotIn(
+            "SUGARCUBE_RUN_ATTEMPT_LIMIT",
+            [r["code"] for r in sc_payload["risks"]],
+        )
+
+        # Non-SugarCube gemini_batch continues to omit run_budget
+        rp_ctx = _fake_context(section, pending_count=2)
+        rp_snap = preflight_service.build_sync_context_snapshot(
+            rp_ctx,
+            engine="renpy",
+            strategy="gemini_batch",
+            config={},
+            model_routing_section=section,
+            base_dir="C:/proj/work",
+            tl_dir="C:/proj/work/game/tl/schinese",
+            target_language="schinese",
+            chunk_max_items=60,
+            chunk_max_chars=18000,
+            max_output_tokens=1024,
+        )
+        rp_result = preflight_service.evaluate_translate_preflight(
+            preflight_service.PreflightRequest(strategy="gemini_batch"),
+            rp_snap,
+            credential_loader=lambda _p: "key",
+        )
+        self.assertNotIn("run_budget", rp_result.to_payload())
+
+    def test_invalid_strategy_exit_code_consistent_and_blank_normalizes_to_sync(self) -> None:
+        with self.assertRaises(preflight_service.PreflightError) as req_exc:
+            preflight_service.PreflightRequest(strategy="invalid_mode")
+        self.assertEqual(req_exc.exception.code, preflight_service.PreflightErrorCode.INVALID_STRATEGY)
+        self.assertEqual(req_exc.exception.semantic_exit_code, cli_contract.EXIT_USAGE)
+
+        with self.assertRaises(preflight_service.PreflightError) as res_exc:
+            preflight_service.resolve_preflight_strategy(requested_strategy="invalid_mode")
+        self.assertEqual(res_exc.exception.code, preflight_service.PreflightErrorCode.INVALID_STRATEGY)
+        self.assertEqual(res_exc.exception.semantic_exit_code, cli_contract.EXIT_USAGE)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = _seed_renpy_project(
+                root / "Game_Strat",
+                tl_content='translate schinese s1:\n    # "Hello world."\n    ""\n',
+            )
+            cfg_path, keys_path = _make_cfg_and_keys(root, keys=["synthetic-key"])
+            rc = prc.resolve_project_run_config(
+                project_root=proj,
+                isolation_root=root / "iso",
+                base_config_path=cfg_path,
+                api_keys_file=keys_path,
+            )
+            with self.assertRaises(preflight_service.PreflightError) as qp_exc:
+                queue_prepare.run_isolated_renpy_preflight(
+                    rc,
+                    runtime_module=SimpleNamespace(),
+                    strategy="gemini_batch",
+                )
+            self.assertEqual(qp_exc.exception.code, preflight_service.PreflightErrorCode.INVALID_STRATEGY)
+            self.assertEqual(qp_exc.exception.semantic_exit_code, cli_contract.EXIT_USAGE)
+
+            ctx = _fake_context(_routing_section(), pending_count=1)
+            fake_rt = SimpleNamespace(
+                TRANSLATOR_CONFIG=str(cfg_path),
+                MODEL_ROUTING_CONFIG=_routing_section(),
+                BASE_DIR=str(proj / "work"),
+                TL_DIR=str(proj / "work" / "game" / "tl" / "schinese"),
+                GENERATION_TARGET_LANGUAGE="schinese",
+                MAX_ITEMS=60,
+                MAX_CHARS=18000,
+                SYNC_RAG_ENABLED=False,
+                SYNC_SOURCE_INDEX_ENABLED=False,
+                SYNC_STORY_MEMORY_ENABLED=False,
+                SYNC_PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF=False,
+                SYNC_CONTEXT_BEFORE=0,
+                SYNC_CONTEXT_AFTER=0,
+                SYNC_MACRO_SETTING_FILE="",
+                PREP_ENABLED=False,
+                prepare_sync_translation_execution_context=lambda **_kw: ctx,
+                sync_plan_retrieval_enabled=lambda: False,
+                current_sync_analysis_text=lambda *_a, **_kw: "",
+            )
+            with mock.patch("providers.model_capability_probe.default_credential_loader", return_value="key"):
+                blank_res = queue_prepare.run_isolated_renpy_preflight(
+                    rc,
+                    runtime_module=fake_rt,
+                    strategy="",
+                )
+            self.assertEqual(blank_res.strategy, "sync")
+
+    def test_isolated_renpy_preflight_derives_timeout_after_reload_across_projects(self) -> None:
+        import translator_runtime as runtime
+
+        saved_runtime = runtime.snapshot_runtime_config()
+        with ExitStack() as stack:
+            stack.callback(runtime.apply_runtime_config, saved_runtime)
+            stack.enter_context(mock.patch.object(runtime, "TRANSLATOR_CONFIG", runtime.TRANSLATOR_CONFIG))
+            stack.enter_context(mock.patch.object(runtime, "CONFIG_FILE", runtime.CONFIG_FILE))
+            stack.enter_context(mock.patch.object(runtime, "SYNC_TIMEOUT_SECONDS", 120))
+            stack.enter_context(mock.patch("providers.model_capability_probe.default_credential_loader", return_value="synthetic-key"))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                specs = (
+                    ("ProjA", {"sync": {"timeout_seconds": 300}}, 300, "config:sync.timeout_seconds"),
+                    ("ProjB", {}, 120, "default"),
+                    ("ProjC", {"sync": {"timeout_seconds": 45}}, 45, "config:sync.timeout_seconds"),
+                )
+                last_rc = None
+                for name, extra_cfg, expected_timeout, expected_source in specs:
+                    proj = _seed_renpy_project(
+                        root / name,
+                        tl_content='translate schinese s1:\n    # "Hello world."\n    ""\n',
+                    )
+                    cfg_dir = root / f"{name}_cfg"
+                    cfg_dir.mkdir(parents=True, exist_ok=True)
+                    cfg_path, keys_path = _make_cfg_and_keys(
+                        cfg_dir,
+                        extra_config=extra_cfg,
+                        keys=["synthetic-key"],
+                    )
+                    rc = prc.resolve_project_run_config(
+                        project_root=proj,
+                        isolation_root=root / f"{name}_iso",
+                        base_config_path=cfg_path,
+                        api_keys_file=keys_path,
+                    )
+                    iso_cfg_path = root / f"{name}_iso_cfg.json"
+                    iso_cfg_path.write_text(
+                        json.dumps(prc.materialize_isolated_translator_config(rc)),
+                        encoding="utf-8",
+                    )
+                    runtime.TRANSLATOR_CONFIG = str(iso_cfg_path)
+                    runtime.CONFIG_FILE = str(keys_path)
+                    res = queue_prepare.run_isolated_renpy_preflight(
+                        rc,
+                        runtime_module=runtime,
+                        strategy="sync",
+                    )
+                    self.assertEqual(runtime.SYNC_TIMEOUT_SECONDS, expected_timeout, name)
+                    self.assertEqual(
+                        res.run_budget["attempt_timeout_seconds"],
+                        expected_timeout,
+                        name,
+                    )
+                    self.assertEqual(
+                        res.run_budget["override_sources"]["attempt_timeout_seconds"],
+                        expected_source,
+                        name,
+                    )
+                    last_rc = rc
+
+                # Explicit attempt_timeout_seconds override is preserved.
+                override_res = queue_prepare.run_isolated_renpy_preflight(
+                    last_rc,
+                    runtime_module=runtime,
+                    strategy="sync",
+                    attempt_timeout_seconds=180,
+                )
+                self.assertEqual(override_res.run_budget["attempt_timeout_seconds"], 180)
+
 
 class PreflightServiceParityAndQueueTests(unittest.TestCase):
     def test_service_cli_and_queue_produce_same_policy_decisions(self) -> None:

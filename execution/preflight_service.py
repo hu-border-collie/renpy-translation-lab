@@ -359,6 +359,8 @@ class PreflightResult:
             payload["context_preparation"] = dict(self.context_preparation)
         if self.run_budget is not None:
             payload["run_budget"] = dict(self.run_budget)
+        elif self.project.get("engine") == "sugarcube" or self.offline_batch is not None:
+            payload["run_budget"] = None
         if self.glossary is not None:
             payload["glossary"] = dict(self.glossary)
         if self.macro_setting is not None:
@@ -1285,7 +1287,7 @@ def evaluate_translate_preflight(
                     snapshot.sugarcube_macro_warning,
                 )
             )
-        if isinstance(snapshot.sugarcube_budget_risk, Mapping):
+        if not sugarcube_batch and isinstance(snapshot.sugarcube_budget_risk, Mapping):
             risks.append(
                 _preflight_risk(
                     snapshot.sugarcube_budget_risk.get("code", ""),
