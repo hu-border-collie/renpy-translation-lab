@@ -496,6 +496,8 @@ P2 起 Sync/Batch 兼容入口消费合法 `model_routing`；步骤与边界见 
 
 ## 测试入口速查
 
+- 跨包导入：`tests.tooling.test_architecture_boundaries`，例外见 `tests/tooling/import_baseline.py`。
+  [依赖方向与本地验证](architecture.md#跨包导入守卫)。
 - Settings / 导航 / 配置：`tests.gui.settings.test_gui_settings_layout`、`tests.gui.application.test_gui_shell_navigation`、
   `tests.gui.application.test_gui_app_config`、`tests.gui.settings.test_gui_settings_context_primary`、
   `tests.gui.settings.test_gui_settings_schema`、`tests.gui.application.test_gui_project_state`、

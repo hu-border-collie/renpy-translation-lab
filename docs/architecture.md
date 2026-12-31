@@ -24,6 +24,30 @@ CLI 保持行为事实来源，GUI 调用同一核心或同一 CLI。核心与 C
 | `engine_adapters/` | 引擎发现、候选、coverage、occurrence、重定位与声明式写回 |
 | `relation_analyzer/` | 可选关系与语义分析 |
 
+### 跨包导入守卫
+
+在 Git 工作树根目录运行 `python -B -m unittest tests.tooling.test_architecture_boundaries`。
+现有 CI 的 `python -B tests/run_cli_tests.py -q` 会递归发现[守卫测试](../tests/tooling/test_architecture_boundaries.py)，
+违规时阻断合入。检查器通过 `git ls-files` 确定模块范围，解析工作树内容，不加载生产模块。
+新文件要先加入 Git 索引。首期检查以下来源，其他方向暂不设限。
+
+| 来源 | 禁止新增的直接导入 | 可保留的调用示例 |
+| --- | --- | --- |
+| `foundation` | 仓库内其他顶层包和模块 | 包内工具、标准库 |
+| `providers`、`engine_adapters`、`quality_review` | `execution` 和下列顶层入口 | 适配器引用 `quality_review.translation_core` 的共享类型 |
+| `execution`、`gui_qt` | 下列顶层入口 | GUI 通过 QProcess 调 CLI、执行层调用适配器 |
+
+顶层入口包括 `gemini_translate_batch`、`gemini_translate`、`translator_runtime` 和 `extract_relations`。
+静态导入包含函数内、条件分支和 `TYPE_CHECKING` 下的导入，别名不改变目标。相对路径按所在包解析。
+`import a, b` 分别计数，同一条 `from` 按不同目标模块各计一次。能定位到受控子模块时计入子模块，
+其余符号计入声明来源。检查不追踪动态加载、运行时重导出或间接调用，仍保留
+[Sync 运行时隔离测试](../tests/execution/test_sync_request.py)。
+
+[存量例外](../tests/tooling/import_baseline.py)按源文件和完整目标模块记录次数。行号只用于定位。
+新增依赖优先通过传参或共享服务消除。移除或减少旧导入时，在同一 PR 删除例外或调低次数。
+确需调整边界时，在 PR 逐项说明原因、替代方案与退出条件，显式评审基线差异。禁止跨文件挪用，
+CI 不会自动更新基线。
+
 ### GUI 与测试目录
 
 PR #564 按职责组织 GUI；启动入口仍为 `python -m gui_qt`。
