@@ -131,6 +131,10 @@ Sync 与 Gemini Batch 消费相同计划合同，传输与调度生命周期分�
   重试由外层执行器记录为新 attempt。新 run 冻结 executor policy，resume 使用已有 policy，
   非 durable 兼容路径保留自己的轮换边界。
 - `execution/sync_run_budget.py` 为 Ren'Py、MV、SugarCube、派生续译与后台队列提供统一的运行预算自动评估、历史延迟耗时估算与 `--allow-segmented-run` 预检保护。
+- `execution/preflight_service.py`（#761 首个可独立合并切片）抽出 CLI 与队列共用的只读翻译预检应用服务（类型化 `PreflightRequest` / `PreflightContextSnapshot` / `PreflightResult` 与结构化 `PreflightError`），不导入 CLI 或 `translator_runtime`：
+  - CLI（`gemini_translate_batch.py`）只保留参数解析、上下文快照装配、文本/JSON 信封投影与退出码转换；
+  - 队列（`execution/queue_prepare.py`、`execution/queue_execution.py`）直接调用共享服务并经 `execution/queue_policy.py` 执行队列专属权限与预算门禁（如 `local_only` 延迟凭据检查、缺失模板 `QUEUE_TEMPLATE_MISSING`、派发前预算阻断）；
+  - 静态导入基线已收缩：`execution/queue_execution.py` → `gemini_translate_batch`（6→5）、`execution/queue_prepare.py` → `gemini_translate_batch`（3→2）。#761 其余阶段（启动、恢复、绑定检查、准备上下文步骤与执行隔离）仍待后续切片迁移。
 - `execution/sugarcube_sync.py` 承接 SugarCube 2.37.3 的请求规划、预算裁剪、耐久 Sync 冻结计划与离线/远端 Batch 接线（配合 `execution/sugarcube_batch_*.py` 与 `execution/sugarcube_product.py`）。
 
 操作与证据见[同步工作流](sync_workflow.md)及[Provider Smoke Matrix](provider_smoke_matrix.md)。

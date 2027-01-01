@@ -523,6 +523,228 @@ class DurableSyncAppWiringTests(unittest.TestCase):
         ask_mixed.assert_not_called()
         info_mixed.assert_called_once()
 
+    def test_preflight_service_payload_drives_gui_facts_and_finish_state(self) -> None:
+        from execution import preflight_service
+        from foundation import cli_contract
+        from gui_qt.command_dispatch import CommandOutputBuffer
+        from providers import model_profiles_editor as editor
+        from providers import model_routing_reader as reader
+
+        section = editor.set_defaults(
+            editor.add_profile(
+                editor.add_provider(
+                    editor.empty_section(),
+                    label="Gemini",
+                    adapter="gemini",
+                    provider="gemini",
+                    credential_kind="api_keys_json",
+                    credential_name="api_keys",
+                    credential_env_name="GEMINI_API_KEY",
+                ),
+                label="Gemini Main",
+                provider_id="gemini",
+                model="gemini-3.5-flash",
+            ),
+            primary_profile_id="gemini-main",
+            execution_strategy="sync",
+        )
+        routing_plan = reader.read_routing_plan({"model_routing": section})
+        ctx = SimpleNamespace(
+            plan_build=SimpleNamespace(
+                plan=SimpleNamespace(
+                    chunks=[SimpleNamespace(chunk_id="chunk-1")],
+                    source_identity=SimpleNamespace(
+                        to_dict=lambda: {
+                            "engine": "renpy",
+                            "adapter_version": "1",
+                            "project_identity_digest": "d",
+                            "source_snapshot_fingerprint": "f",
+                            "file_digests": {"a.rpy": "s"},
+                        }
+                    ),
+                    plan_fingerprint="fp-gui",
+                ),
+                requests=[
+                    SimpleNamespace(
+                        expected_ids=["u1", "u2"],
+                        system_instruction="sys",
+                        user_prompt="hello",
+                        generation_config={"max_output_tokens": 512},
+                    )
+                ],
+            ),
+            routing_plan=routing_plan,
+            adapter_snapshot=SimpleNamespace(
+                project=SimpleNamespace(source_documents=[SimpleNamespace(file_rel_path="a.rpy")]),
+                report=SimpleNamespace(
+                    coverage_status="ready",
+                    classification_counts={"translatable": 2},
+                    invariant_errors=(),
+                    source_changed_during_scan=False,
+                    coverage_digest="cov-gui",
+                ),
+                inventory=None,
+            ),
+            pending_jobs=[{"file_rel_path": "a.rpy", "tasks": [{"id": "u1", "text": "hello", "line": 1}]}],
+        )
+        snap = preflight_service.build_sync_context_snapshot(
+            ctx,
+            engine="renpy",
+            strategy="sync",
+            config={},
+            model_routing_section=section,
+            base_dir="C:/game/work",
+            tl_dir="C:/game/work/game/tl/schinese",
+            target_language="schinese",
+            chunk_max_items=60,
+            chunk_max_chars=18000,
+            max_output_tokens=1024,
+        )
+        ready_payload = preflight_service.evaluate_translate_preflight(
+            preflight_service.PreflightRequest(strategy="sync"),
+            snap,
+            credential_loader=lambda _p: "synthetic-key",
+        ).to_payload()
+        blocked_payload = preflight_service.evaluate_translate_preflight(
+            preflight_service.PreflightRequest(strategy="sync"),
+            snap,
+            credential_loader=lambda _p: "",
+        ).to_payload()
+
+        facts_ready = self.window._format_translation_preflight_facts(ready_payload)
+        self.assertIn("gemini-3.5-flash", facts_ready)
+        self.assertIn("成本：", facts_ready)
+        self.assertIn("文本覆盖：", facts_ready)
+        self.assertIn("质量摘要：", facts_ready)
+
+        env_ready = cli_contract.success_envelope(
+            "translate-preflight", status=ready_payload["status"], result=ready_payload
+        )
+        self.window._pending_translation_start = {
+            "mode": WorkMode.SYNC_TRANSLATION,
+            "strategy": "sync",
+            "profile_id": "",
+            "readiness_identity": self.window._readiness_task_identity(),
+        }
+        with (
+            mock.patch("gui_qt.app.message_box_question", return_value="no") as ask_ready,
+            mock.patch("gui_qt.app.message_box_information") as info_ready,
+        ):
+            self.window._finish_translate_preflight_command(
+                0, CommandOutputBuffer(stdout_lines=[json.dumps(env_ready, ensure_ascii=False)])
+            )
+        ask_ready.assert_called_once()
+        info_ready.assert_not_called()
+        self.assertEqual(self.window._readiness_preflight_status, "ready")
+
+        env_blocked = cli_contract.success_envelope(
+            "translate-preflight", status=blocked_payload["status"], result=blocked_payload
+        )
+        self.window._pending_translation_start = {
+            "mode": WorkMode.SYNC_TRANSLATION,
+            "strategy": "sync",
+            "profile_id": "",
+            "readiness_identity": self.window._readiness_task_identity(),
+        }
+        with (
+            mock.patch("gui_qt.app.message_box_question") as ask_blocked,
+            mock.patch("gui_qt.app.message_box_information") as info_blocked,
+        ):
+            self.window._finish_translate_preflight_command(
+                0, CommandOutputBuffer(stdout_lines=[json.dumps(env_blocked, ensure_ascii=False)])
+            )
+        ask_blocked.assert_not_called()
+        info_blocked.assert_called_once()
+        self.assertEqual(self.window._readiness_preflight_status, "blocked")
+
+    def test_sugarcube_preflight_service_payloads_render_in_gui_facts(self) -> None:
+        from execution import preflight_service
+
+        base_kwargs = dict(
+            schema_version=1,
+            status="ready",
+            plan_contract="shared_translation_plan",
+            profile={"id": "sc", "label": "SC", "model": "gemini-3.5-flash", "adapter": "gemini", "provider": "gemini"},
+            project={"engine": "sugarcube", "root": "C:/sc", "tl_dir": "C:/sc", "target_language": "schinese", "file_count": 1},
+            counts={"files_with_pending": 1, "pending_items": 2, "chunks": 2},
+            chunk_policy={"max_items": 1, "max_chars": 18000},
+            source_snapshot={"engine": "sugarcube", "adapter_version": "1", "project_identity_digest": "d", "source_snapshot_fingerprint": "f", "file_count": 1},
+            context_sources={"rag": False, "source_index": False, "story_memory": False, "project_analysis_brief": False, "local_context": {}, "macro_setting_file": ""},
+            cost={"status": "unknown", "reason": "test"},
+            coverage={"status": "ready", "confirmed": True, "completion": "confirmed", "unknown_count": 0, "parse_error_count": 0},
+            quality_summary={"status": "not_available", "reason": "test"},
+            credential_available=None,
+            risks=(),
+            environment={"python": "3.11", "platform": "nt"},
+            glossary={
+                "matched": 0,
+                "included": 0,
+                "estimated_units": 0,
+                "budget_per_request": 512,
+                "truncated_by_budget": 0,
+                "truncated_by_input": 0,
+                "cross_passage_rows_evicted": 0,
+                "same_passage_rows_evicted": 0,
+                "omitted_terms": [],
+            },
+            macro_setting={
+                "status": "unconfigured",
+                "included_requests": 0,
+                "required_units_per_request": 0,
+                "budget_per_request": 512,
+                "estimated_units": 0,
+            },
+            priority_context={
+                "estimated_units": 0,
+                "cross_passage_rows_evicted": 0,
+                "same_passage_rows_evicted": 0,
+            },
+        )
+        offline_payload = preflight_service.PreflightResult(
+            strategy="gemini_batch",
+            run_budget=None,
+            offline_batch={
+                "request_count": 2,
+                "part_count": 1,
+                "jsonl_bytes": 256,
+                "parts": [
+                    {
+                        "file": "part-0001.jsonl",
+                        "request_count": 2,
+                        "jsonl_bytes": 256,
+                        "estimated_enqueued_tokens": 120,
+                    }
+                ],
+            },
+            **base_kwargs,
+        ).to_payload()
+        self.assertIn("run_budget", offline_payload)
+        self.assertIsNone(offline_payload["run_budget"])
+        offline_facts = self.window._format_translation_preflight_facts(offline_payload)
+        self.assertIn("离线包共 2 个请求", offline_facts)
+        self.assertIn("part-0001.jsonl", offline_facts)
+        self.assertNotIn("预算来源：", offline_facts)
+
+        sync_payload = preflight_service.PreflightResult(
+            strategy="sync",
+            run_budget={
+                "initial_requests": 2,
+                "max_total_attempts_per_run": 1,
+                "retry_headroom": 0,
+                "max_elapsed_seconds": 3600,
+                "max_in_flight": 1,
+                "attempt_timeout_seconds": 120,
+                "defaults": {"max_total_attempts_per_run": 100, "max_elapsed_seconds": 3600, "max_in_flight": 1, "attempt_timeout_seconds": 120},
+                "override_sources": {"max_total_attempts_per_run": "config:sugarcube.max_total_attempts_per_run", "max_elapsed_seconds": "default", "max_in_flight": "default", "attempt_timeout_seconds": "default"},
+                "frozen": {"max_total_attempts_per_run": 1, "max_elapsed_seconds": 3600, "max_in_flight": 1, "attempt_timeout_seconds": 120},
+            },
+            **base_kwargs,
+        ).to_payload()
+        sync_facts = self.window._format_translation_preflight_facts(sync_payload)
+        self.assertIn("预算来源：", sync_facts)
+        self.assertIn("配置 sugarcube.max_total_attempts_per_run", sync_facts)
+
+
     def test_derive_budget_exhausted_prompts_segmented_confirmation(self) -> None:
         self.window.sync_translation_page.set_run_snapshot(
             snapshot(status="completed_with_errors", next_action="derive")

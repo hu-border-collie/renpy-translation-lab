@@ -25845,75 +25845,29 @@ def _evaluate_durable_sync_budget(
     match_by_id_only=False,
     reuse_summary_override=None,
 ):
-    """Evaluate durable Sync run budget using the shared policy/latency/reuse core."""
-    from execution import sync_run_budget as srb
-    from execution.sync_run_store import SyncRunStore
+    """Delegate durable Sync run budget evaluation to ``execution.preflight_service``."""
+    from execution import preflight_service
 
-    max_cost = None
-    if queue_limit is not None and str(queue_limit).strip() != '':
-        max_cost = float(queue_limit)
-
-    resolved_policy = srb.resolve_sync_run_policy(
-        config,
+    return preflight_service.evaluate_durable_sync_budget(
+        config=config,
         engine=engine,
-        max_total_attempts_override=(max_total_attempts_override or None),
-        max_elapsed_seconds_override=(max_elapsed_seconds_override or None),
-        max_in_flight_override=(max_in_flight_override or None),
+        requests=requests,
+        profile_model=profile_model,
+        profile_provider=profile_provider,
+        sync_runs_dir=sync_runs_dir,
+        max_total_attempts_override=max_total_attempts_override,
+        max_elapsed_seconds_override=max_elapsed_seconds_override,
+        max_in_flight_override=max_in_flight_override,
         attempt_timeout_seconds_override=attempt_timeout_seconds_override,
-        max_estimated_cost=max_cost,
-        max_actual_cost=max_cost,
-    )
-
-    req_list = list(requests or ())
-    total_plan_requests = len(req_list)
-    total_plan_items = sum(
-        len(list(req.expected_ids if hasattr(req, 'expected_ids') else (req.get('expected_ids') or ())))
-        for req in req_list
-    )
-
-    reuse_summary = reuse_summary_override
-    run_kind = 'derive' if (str(derive_from_run_id or '').strip() or reuse_summary is not None) else 'initial'
-    source_id = str(derive_from_run_id or '').strip()
-    if reuse_summary is None and source_id and sync_runs_dir:
-        run_kind = 'derive'
-        from execution.sync_run_service import validate_derive_source
-
-        source_store = SyncRunStore(sync_runs_dir, source_id)
-        validate_derive_source(source_store)
-        if reuse_validator is not None:
-            reuse_summary = srb.summarize_derive_reuse(
-                source_store,
-                req_list,
-                reuse_validator=reuse_validator,
-                reuse_request_matcher=reuse_request_matcher,
-                retry_unknown=bool(retry_unknown),
-                match_by_id_only=bool(match_by_id_only),
-            )
-
-    dispatch_requests = (
-        reuse_summary.dispatch_requests if reuse_summary is not None else total_plan_requests
-    )
-    if queue_run:
-        resolved_policy = srb.apply_queue_auto_sizing(
-            resolved_policy,
-            dispatch_requests=dispatch_requests,
-        )
-
-    latency = srb.collect_historical_attempt_latencies(
-        sync_runs_dir,
-        model=profile_model,
-        provider=profile_provider,
-    )
-    return srb.evaluate_sync_run_budget(
-        resolved_policy=resolved_policy,
-        total_plan_requests=total_plan_requests,
-        total_plan_items=total_plan_items,
-        engine=engine,
-        run_kind=run_kind,
-        execution_mode='queue' if queue_run else 'direct',
-        reuse_summary=reuse_summary,
-        latency=latency,
-        allow_segmented_run=bool(allow_segmented_run),
+        allow_segmented_run=allow_segmented_run,
+        queue_run=queue_run,
+        queue_limit=queue_limit,
+        derive_from_run_id=derive_from_run_id,
+        reuse_validator=reuse_validator,
+        reuse_request_matcher=reuse_request_matcher,
+        retry_unknown=retry_unknown,
+        match_by_id_only=match_by_id_only,
+        reuse_summary_override=reuse_summary_override,
     )
 
 
@@ -27462,459 +27416,153 @@ def _preflight_risk(code, severity, message):
 
 def run_translate_preflight(args):
     """Run the preflight under the profile selected on the command line."""
-
-    from providers.model_routing_reader import (
-        active_primary_profile_override,
-        primary_profile_override,
-    )
-
-    profile_id = str(getattr(args, 'profile', '') or '').strip()
-    if not profile_id or active_primary_profile_override() == profile_id:
-        return _run_translate_preflight(args)
-    with primary_profile_override(profile_id):
-        return _run_translate_preflight(args)
-
-
-def _empty_quality_summary(status, reason='', *, manifest_path='', source=None):
-    """Return the #488 quality-summary shape for a non-available state."""
-
-    if source is None:
-        source = 'latest_manifest' if manifest_path else 'none'
-    return {
-        'status': status,
-        'source': source,
-        'manifest_path': manifest_path,
-        'report_path': '',
-        'finding_count': 0,
-        'severity_counts': {'info': 0, 'low': 0, 'medium': 0, 'high': 0},
-        'reason_counts': {},
-        'generated_at': '',
-        'matched_by': [],
-        'reason': reason,
-    }
-
-
-def _quality_summary_from_findings(
-    findings, *, source, manifest_path, report_path, generated_at, matched_by
-):
-    """Build the #488 available quality summary from normalized findings."""
-
-    severity_counts = {'info': 0, 'low': 0, 'medium': 0, 'high': 0}
-    reason_counts = {}
-    for finding in findings:
-        severity = str(finding.get('severity') or 'info').strip().lower()
-        severity_counts[severity] = severity_counts.get(severity, 0) + 1
-        reason_code = str(finding.get('reason_code') or '').strip()
-        if reason_code:
-            reason_counts[reason_code] = reason_counts.get(reason_code, 0) + 1
-    return {
-        'status': 'available',
-        'source': source,
-        'manifest_path': str(manifest_path or ''),
-        'report_path': str(report_path or ''),
-        'finding_count': len(findings),
-        'severity_counts': severity_counts,
-        'reason_counts': reason_counts,
-        'generated_at': str(generated_at or ''),
-        'matched_by': list(matched_by),
-        'reason': '',
-    }
-
-
-def _same_project_path(left, right):
-    """Compare project paths with the repository's canonical path rules."""
-
-    left_text = str(left or '').strip()
-    right_text = str(right or '').strip()
-    if not left_text or not right_text:
-        return False
-    try:
-        return _normalized_abs_path(left_text) == _normalized_abs_path(right_text)
-    except (OSError, ValueError):
-        return False
+    return _run_translate_preflight(args)
 
 
 def summarize_preflight_coverage(adapter_snapshot):
-    """Return the #488 S1 coverage summary for the current preflight scan.
+    """Return the #488 S1 coverage summary via the shared preflight service."""
+    from execution import preflight_service
 
-    Reuses the same read-only adapter snapshot as the zero-pending gate; a
-    missing report or inventory degrades to ``unknown`` instead of inventing a
-    completion claim.
-    """
-
-    report = getattr(adapter_snapshot, 'report', None)
-    if report is None:
-        return {
-            'status': 'unknown',
-            'confirmed': False,
-            'completion': 'unknown',
-            'coverage_digest': '',
-            'candidate_count': 0,
-            'classification_counts': {},
-            'reason_counts': {},
-            'unknown_count': 0,
-            'parse_error_count': 0,
-            'unsupported_count': 0,
-            'reasons': ['coverage.evidence_missing'],
-            'gate': None,
-            'review_status': 'unknown',
-            'scope': 'current_scan',
-        }
-    assessment = evaluate_coverage_completion(report)
-    counts = dict(assessment.classification_counts or {})
-    summary = {
-        'status': str(assessment.coverage_status or 'unknown'),
-        'confirmed': False,
-        'completion': assessment.completion,
-        'coverage_digest': assessment.coverage_digest,
-        'candidate_count': int(getattr(report, 'candidate_count', 0) or 0),
-        'classification_counts': counts,
-        'reason_counts': dict(getattr(report, 'reason_counts', {}) or {}),
-        'unknown_count': int(counts.get('unknown') or 0),
-        'parse_error_count': int(counts.get('parse_error') or 0),
-        'unsupported_count': int(counts.get('unsupported') or 0),
-        'reasons': list(assessment.reasons),
-        'gate': None,
-        'review_status': 'unknown',
-        'scope': 'current_scan',
-    }
-    inventory = getattr(adapter_snapshot, 'inventory', None)
-    if inventory is None:
-        return summary
-    review_record, review_path, review_error = load_coverage_review_for_project()
-    gate = evaluate_coverage_gate(
-        report,
-        inventory,
-        review_record=review_record,
-        review_path=review_path,
-        review_error=review_error,
-    )
-    gate_payload = gate.to_dict()
-    summary['confirmed'] = bool(gate.confirmed)
-    summary['gate'] = gate_payload
-    summary['review_status'] = str(gate_payload.get('review_status') or 'unknown')
-    return summary
-
-
-def _summarize_latest_manifest_quality(*, plan_fingerprint, base_dir, tl_dir):
-    """Summarize the latest translated Batch manifest's quality report."""
-
-    cursor = _read_latest_manifest_cursor_unlocked()
-    if not cursor or not os.path.isfile(cursor):
-        return _empty_quality_summary('not_available', 'latest_manifest_missing')
-    try:
-        manifest = load_manifest(cursor)
-    except (Exception, SystemExit):
-        return _empty_quality_summary(
-            'unknown', 'manifest_unreadable', manifest_path=cursor
-        )
-    if str(manifest.get('mode') or '') != MANIFEST_MODE_TRANSLATION:
-        return _empty_quality_summary('stale', 'mode_mismatch', manifest_path=cursor)
-    if not (
-        _same_project_path(manifest.get('base_dir'), base_dir)
-        and _same_project_path(manifest.get('tl_dir'), tl_dir)
-    ):
-        return _empty_quality_summary('stale', 'project_mismatch', manifest_path=cursor)
-    plan = manifest.get('translation_plan')
-    plan = dict(plan) if isinstance(plan, dict) else {}
-    manifest_fingerprint = str(plan.get('plan_fingerprint') or '')
-    expected_fingerprint = str(plan_fingerprint or '')
-    if (
-        not expected_fingerprint
-        or not manifest_fingerprint
-        or manifest_fingerprint != expected_fingerprint
-    ):
-        return _empty_quality_summary('stale', 'plan_mismatch', manifest_path=cursor)
-    report_path = str(manifest.get('last_quality_findings_path') or '')
-    if not report_path or not os.path.isfile(report_path):
-        return _empty_quality_summary('stale', 'report_missing', manifest_path=cursor)
-    check_summary = manifest.get('last_check_summary')
-    expected_digest = ''
-    if isinstance(check_summary, dict):
-        expected_digest = str(check_summary.get('quality_findings_sha256') or '')
-    if expected_digest:
-        try:
-            if _sha256_file(report_path) != expected_digest:
-                return _empty_quality_summary(
-                    'stale', 'report_digest_mismatch', manifest_path=cursor
-                )
-        except OSError:
-            return _empty_quality_summary(
-                'unknown', 'report_unreadable', manifest_path=cursor
-            )
-    try:
-        findings = quality_report_export.load_quality_findings(report_path)
-    except Exception:
-        return _empty_quality_summary(
-            'unknown', 'report_unreadable', manifest_path=cursor
-        )
-    return _quality_summary_from_findings(
-        findings,
-        source='latest_manifest',
-        manifest_path=cursor,
-        report_path=report_path,
-        generated_at=str(
-            manifest.get('last_check_at') or manifest.get('created_at') or ''
-        ),
-        matched_by=['project', 'plan_fingerprint'],
-    )
-
-
-def _summarize_durable_sync_quality(*, plan_fingerprint, base_dir, tl_dir):
-    """Summarize the checked preview bound to the latest durable Sync run.
-
-    Durable Sync stores quality findings inside the run directory and binds the
-    checked preview manifest as a ``preview_manifest`` run artifact.  The
-    summary is only ``available`` when that artifact, the preview's
-    project/plan binding and the findings digest all match.  A run without a
-    completed check is honestly ``not_available``; a latest pointer or file
-    timestamp alone is never treated as a match.
-    """
-
-    from execution.sync_run_contracts import ErrorCode, SyncRunError
-    from execution.sync_run_service import find_latest_run
-    from execution.sync_run_store import SyncRunStore
-
-    root = _durable_sync_root_dir()
-    try:
-        run_id = find_latest_run(root)
-    except SyncRunError as exc:
-        if exc.code is ErrorCode.SYNC_RUN_NOT_FOUND:
-            return _empty_quality_summary(
-                'not_available', 'durable_sync_run_missing'
-            )
-        return _empty_quality_summary(
-            'unknown', 'durable_sync_store_unreadable'
-        )
-    except Exception:
-        # Preflight is a read-only diagnostic: a broken run store must
-        # degrade to unknown instead of aborting the CLI/GUI confirmation.
-        return _empty_quality_summary('unknown', 'durable_sync_store_unreadable')
-
-    try:
-        store = SyncRunStore(root, run_id)
-        row = store.get_artifact(kind='preview_manifest')
-    except (Exception, SystemExit):
-        return _empty_quality_summary('unknown', 'durable_sync_store_unreadable')
-    if row is None:
-        return _empty_quality_summary(
-            'not_available', 'durable_sync_check_not_run'
-        )
-    try:
-        preview_path = store.resolve_artifact_path(
-            str(row.get('relative_path') or '')
-        )
-    except Exception:
-        # ``resolve_artifact_path`` rejects absolute paths, traversal and
-        # symlink escapes; report unknown rather than leaking the failure.
-        return _empty_quality_summary(
-            'unknown',
-            'preview_manifest_unreadable',
-            source='durable_sync_preview',
-        )
-    try:
-        preview_matches = (
-            preview_path.is_file()
-            and file_sha256(preview_path) == str(row.get('sha256') or '')
-        )
-    except OSError:
-        return _empty_quality_summary(
-            'unknown',
-            'preview_manifest_unreadable',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    if not preview_matches:
-        return _empty_quality_summary(
-            'stale',
-            'preview_manifest_mismatch',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    try:
-        manifest = sync_translation_preview.load_sync_preview(str(preview_path))
-    except Exception:
-        return _empty_quality_summary(
-            'unknown',
-            'preview_manifest_unreadable',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    if not (
-        _same_project_path(manifest.get('project_root'), base_dir)
-        and _same_project_path(manifest.get('tl_dir'), tl_dir)
-    ):
-        return _empty_quality_summary(
-            'stale',
-            'project_mismatch',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    plan = manifest.get('translation_plan')
-    plan = dict(plan) if isinstance(plan, dict) else {}
-    manifest_fingerprint = str(
-        manifest.get('plan_fingerprint') or plan.get('plan_fingerprint') or ''
-    )
-    expected_fingerprint = str(plan_fingerprint or '')
-    if (
-        not expected_fingerprint
-        or not manifest_fingerprint
-        or manifest_fingerprint != expected_fingerprint
-    ):
-        return _empty_quality_summary(
-            'stale',
-            'plan_mismatch',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    package_dir = Path(str(manifest.get('_manifest_path') or preview_path)).parent
-    raw_report_path = str(manifest.get('last_quality_findings_path') or '')
-    if not raw_report_path:
-        return _empty_quality_summary(
-            'stale',
-            'report_missing',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    try:
-        report_path = sync_translation_preview.resolve_preview_artifact_path(
-            package_dir, raw_report_path
-        )
-    except (OSError, ValueError):
-        return _empty_quality_summary(
-            'unknown',
-            'preview_manifest_unreadable',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    if not report_path.is_file():
-        return _empty_quality_summary(
-            'stale',
-            'report_missing',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    expected_digest = str(manifest.get('quality_findings_sha256') or '')
-    if not expected_digest:
-        return _empty_quality_summary(
-            'stale',
-            'report_digest_missing',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    try:
-        digest_matches = file_sha256(report_path) == expected_digest
-    except OSError:
-        return _empty_quality_summary(
-            'unknown',
-            'report_unreadable',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    if not digest_matches:
-        return _empty_quality_summary(
-            'stale',
-            'report_digest_mismatch',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    try:
-        findings = quality_report_export.load_quality_findings(str(report_path))
-    except Exception:
-        return _empty_quality_summary(
-            'unknown',
-            'report_unreadable',
-            manifest_path=str(preview_path),
-            source='durable_sync_preview',
-        )
-    return _quality_summary_from_findings(
-        findings,
-        source='durable_sync_preview',
-        manifest_path=str(preview_path),
-        report_path=str(report_path),
-        generated_at=str(manifest.get('created_at') or ''),
-        matched_by=['project', 'plan_fingerprint'],
+    return preflight_service.summarize_preflight_coverage(
+        adapter_snapshot,
+        base_dir=str(getattr(legacy, 'BASE_DIR', '') or ''),
+        review_loader=load_coverage_review_for_project,
+        gate_evaluator=evaluate_coverage_gate,
     )
 
 
 def summarize_preflight_quality(
     *, plan_fingerprint, base_dir, tl_dir, strategy='gemini_batch'
 ):
-    """Summarize an existing, identity-matched quality report (#488 S1/S1.5).
+    """Summarize an existing, identity-matched quality report via the shared preflight service."""
+    from execution import preflight_service
 
-    Batch reads the latest translated manifest; durable Sync reads the checked
-    preview artifact bound to the latest run.  Both sources only report
-    ``available`` when the report belongs to the same project and the same
-    translation plan fingerprint; a latest pointer or file timestamp alone is
-    never treated as a match.
-    """
-
-    strategy_value = str(strategy or '')
-    if strategy_value == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
-        return _summarize_latest_manifest_quality(
-            plan_fingerprint=plan_fingerprint, base_dir=base_dir, tl_dir=tl_dir
-        )
-    if strategy_value == model_profile.ExecutionStrategy.SYNC.value:
-        return _summarize_durable_sync_quality(
-            plan_fingerprint=plan_fingerprint, base_dir=base_dir, tl_dir=tl_dir
-        )
-    return _empty_quality_summary(
-        'not_available', 'quality_source_not_supported_for_strategy'
+    return preflight_service.summarize_preflight_quality(
+        plan_fingerprint=plan_fingerprint,
+        base_dir=base_dir,
+        tl_dir=tl_dir,
+        strategy=strategy,
+        sync_runs_dir=_durable_sync_root_dir(),
+        latest_manifest_file=LATEST_MANIFEST_FILE,
+        manifest_loader=load_manifest,
     )
 
 
-def _run_translate_preflight(args, *, sugarcube_batch=False):
-    """Scan the project and describe the shared plan without provider calls."""
+def _print_translate_preflight_text(payload):
+    """Render human-readable preflight output for non-JSON CLI invocations."""
+    profile = payload.get('profile') or {}
+    counts = payload.get('counts') or {}
+    print(
+        f"Preflight {payload.get('status', '')}: strategy={payload.get('strategy', '')} "
+        f"profile={profile.get('id', '')} model={profile.get('model', '')}"
+    )
+    print(
+        '  files_with_pending='
+        f"{counts.get('files_with_pending', 0)} "
+        f"pending_items={counts.get('pending_items', 0)} "
+        f"chunks={counts.get('chunks', 0)}"
+    )
+    _print_mv_reuse(payload)
+    run_budget_payload = payload.get('run_budget')
+    if run_budget_payload and 'offline_batch' not in payload:
+        from execution.sync_run_budget import format_run_budget_lines
 
-    import os
+        for line in format_run_budget_lines(run_budget_payload):
+            print(f'  {line}')
+    if 'offline_batch' in payload:
+        for part in (payload['offline_batch'] or {}).get('parts') or ():
+            print(
+                f"  {part['file']}: {part['request_count']} requests, {part['jsonl_bytes']} bytes, "
+                f"{part['estimated_enqueued_tokens']} estimated enqueued tokens"
+            )
+    if 'glossary' in payload and 'macro_setting' in payload:
+        glossary = payload['glossary']
+        macro = payload['macro_setting']
+        print(
+            f"  Glossary: {glossary['matched']} matched, {glossary['included']} included, "
+            f"{glossary['estimated_units']} estimated units total "
+            f"({glossary['budget_per_request']} per request), "
+            f"{glossary['truncated_by_budget']} over glossary budget, "
+            f"{glossary['truncated_by_input']} over input window, "
+            f"{glossary['cross_passage_rows_evicted']} cross-passage rows displaced"
+        )
+        if glossary['omitted_terms']:
+            print('  Omitted glossary terms: ' + ', '.join(glossary['omitted_terms']))
+        priority = payload['priority_context']
+        print(
+            f"  Macro setting: {macro['status']}, {macro['included_requests']} requests included, "
+            f"{macro['required_units_per_request']} estimated units needed per request "
+            f"({macro['budget_per_request']} allowed), {macro['estimated_units']} used in total, "
+            f"{macro['over_budget_requests']} over macro budget, "
+            f"{macro['over_input_requests']} over input window"
+        )
+        print(
+            f"  Priority context total: {priority['estimated_units']} estimated units, "
+            f"{priority['cross_passage_rows_evicted']} cross-passage and "
+            f"{priority['same_passage_rows_evicted']} same-passage rows displaced"
+        )
+    for line in preflight_display.format_preflight_summary_lines(payload):
+        print(f'  {line}')
+    for risk in payload.get('risks') or ():
+        print(f"  [{risk['severity']}] {risk['code']}: {risk['message']}")
 
-    from providers.model_capability_probe import default_credential_loader
+
+def _build_cli_preflight_context_snapshot(request):
+    """Collect CLI runtime state and plans into a PreflightContextSnapshot."""
+    from execution import preflight_service
     from foundation.project_context_settings import resolve_batch_context_flags
 
-    strategy = str(getattr(args, 'strategy', '') or '').strip()
     section = legacy.MODEL_ROUTING_CONFIG
-    if not strategy and isinstance(section, dict):
-        defaults = section.get('defaults')
-        defaults = dict(defaults) if isinstance(defaults, dict) else {}
-        strategy = str(defaults.get('execution_strategy') or '').strip()
-    mv_mode = legacy.current_project_engine() == 'rpgmaker_mv'
-    sugarcube_mode = sugarcube_batch or legacy.current_project_engine() == 'sugarcube'
-    if sugarcube_mode:
-        strategy = 'gemini_batch' if sugarcube_batch else 'sync'
-    strategy = strategy or ('sync' if mv_mode else 'gemini_batch')
+    engine = str(legacy.current_project_engine() or 'renpy')
+    sugarcube_batch = bool(request.sugarcube_batch)
+    mv_mode = engine == 'rpgmaker_mv'
+    sugarcube_mode = sugarcube_batch or engine == 'sugarcube'
+    strategy = preflight_service.resolve_preflight_strategy(
+        requested_strategy=request.strategy,
+        model_routing_section=section,
+        engine=engine,
+        sugarcube_batch=sugarcube_batch,
+    )
     if mv_mode and strategy == 'gemini_batch':
         from execution.mv_batch import require_supported_context
-        require_supported_context(story_memory=STORY_MEMORY_ENABLED,
-                                  project_analysis=PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF)
 
-    derive_from_run_id = str(getattr(args, 'derive_from', '') or '').strip()
+        require_supported_context(
+            story_memory=STORY_MEMORY_ENABLED,
+            project_analysis=PROJECT_ANALYSIS_INJECT_PUBLISHED_BRIEF,
+        )
+
+    derive_from_run_id = request.derive_from_run_id
     if sugarcube_mode:
-        context = (_prepare_sugarcube_sync(require_provider=False, offline_batch=True)[1]
-                   if sugarcube_batch else _prepare_sugarcube_sync(
-                       require_provider=False,
-                       max_total_attempts_override=int(getattr(args, 'max_total_attempts', 0) or 0),
-                       max_elapsed_seconds_override=int(getattr(args, 'max_elapsed_seconds', 0) or 0),
-                       max_in_flight_override=int(getattr(args, 'max_in_flight', 0) or 0),
-                       allow_segmented_run=bool(getattr(args, 'allow_segmented_run', False)),
-                       derive_from_run_id=derive_from_run_id,
-                       reuse_accepted_on_model_change=bool(
-                           getattr(args, 'reuse_accepted_on_model_change', False)
-                       ),
-                       queue_run=bool(getattr(args, 'queue_run', False)),
-                   )[1])
+        context = (
+            _prepare_sugarcube_sync(require_provider=False, offline_batch=True)[1]
+            if sugarcube_batch
+            else _prepare_sugarcube_sync(
+                require_provider=False,
+                max_total_attempts_override=request.max_total_attempts,
+                max_elapsed_seconds_override=request.max_elapsed_seconds,
+                max_in_flight_override=request.max_in_flight,
+                allow_segmented_run=request.allow_segmented_run,
+                derive_from_run_id=derive_from_run_id,
+                reuse_accepted_on_model_change=request.reuse_accepted_on_model_change,
+                queue_run=request.queue_run,
+            )[1]
+        )
     else:
         context = legacy.prepare_sync_translation_execution_context(
-            prepare=False, require_provider=False, persist_corrected_game_root=False, preflight=True,
+            prepare=False,
+            require_provider=False,
+            persist_corrected_game_root=False,
+            preflight=True,
         )
+
     plan_build = context.plan_build
     plan = plan_build.plan
     routing_plan = context.routing_plan
-    if not sugarcube_mode and strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value and (
-        not isinstance(section, dict) or section.get('legacy_entrypoints')
+    if (
+        not sugarcube_mode
+        and strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value
+        and (not isinstance(section, dict) or section.get('legacy_entrypoints'))
     ):
-        # Reuse discovery, but resolve the profile that Batch build uses.
-        # A v1 section without legacy entrypoints cannot express a distinct
-        # legacy Batch command route, so the default plan already applies.
         routing_plan = freeze_runtime_routing_plan(
             execution=model_profile.ExecutionStrategy.GEMINI_BATCH,
         )
@@ -27927,79 +27575,8 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
             routing_plan,
             source_identity=source_identity,
         )
-        plan = plan_build.plan
-    route = routing_plan.routes[model_profile.STAGE_TRANSLATION]
-    profile = model_profile.profile_for_route(routing_plan, route)
-    requests = list(plan_build.requests or ())
-    documents = list(context.adapter_snapshot.project.source_documents)
-    pending_items = sum(len(list(request.expected_ids or ())) for request in requests)
-    source_identity = getattr(plan, 'source_identity', None)
-    identity_dict = (
-        source_identity.to_dict()
-        if hasattr(source_identity, 'to_dict')
-        else dict(source_identity or {})
-    )
-
-    provider_entry = None
-    if isinstance(section, dict):
-        raw_profile = (section.get('profiles') or {}).get(route.profile_id)
-        if isinstance(raw_profile, dict):
-            provider_entry = (section.get('providers') or {}).get(
-                raw_profile.get('provider_id')
-            )
-    if not isinstance(provider_entry, dict):
-        provider_entry = {
-            'adapter': profile.adapter,
-            'provider': profile.provider,
-            'credential_ref': profile.credential_ref.to_manifest_dict(),
-        }
-    api_key = ''
-    if not sugarcube_batch:
-        try:
-            api_key = str(default_credential_loader(provider_entry) or '').strip()
-        except Exception:
-            api_key = ''
-    needs_key = not sugarcube_batch and profile.credential_ref.kind != model_profile.CREDENTIAL_KIND_NONE
-
-    capabilities = routing_plan.capabilities.get(route.profile_id)
-    context_budget = getattr(capabilities, 'context_budget_tokens', None)
 
     config = _read_translator_config_object()
-    coverage_summary = summarize_preflight_coverage(
-        getattr(context, 'adapter_snapshot', None)
-    )
-    if sugarcube_batch:
-        from execution.sugarcube_batch_offline import estimate_batch_cost
-
-        cost_summary = estimate_batch_cost(context.offline_batch, profile.model, config)
-    else:
-        request_texts = [
-            str(getattr(request, 'system_instruction', '') or '')
-            + str(getattr(request, 'user_prompt', '') or '')
-            for request in requests
-        ]
-        preflight_max_output_tokens = int(
-            (BATCH_MAX_OUTPUT_TOKENS if strategy == 'gemini_batch' else getattr(legacy, 'MAX_OUTPUT_TOKENS', 0))
-            or 0
-        )
-        if preflight_max_output_tokens <= 0 and requests:
-            first_generation = getattr(requests[0], 'generation_config', None)
-            if isinstance(first_generation, dict):
-                preflight_max_output_tokens = int(first_generation.get('max_output_tokens') or 0)
-        cost_summary = batch_cost_estimate.estimate_requests_cost(
-            profile.model,
-            request_texts=request_texts,
-            max_output_tokens_per_request=preflight_max_output_tokens,
-            pricing_config=batch_cost_estimate.load_pricing_config(config),
-            translator_config=config,
-            strategy=strategy,
-        )
-    quality_summary = summarize_preflight_quality(
-        plan_fingerprint=str(getattr(plan, 'plan_fingerprint', '') or ''),
-        base_dir=str(getattr(legacy, 'BASE_DIR', '') or ''),
-        tl_dir=str(getattr(legacy, 'TL_DIR', '') or ''),
-        strategy=strategy,
-    )
     if not sugarcube_mode and strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
         batch_flags = resolve_batch_context_flags(config, game_root=legacy.BASE_DIR)
         context_sources = {
@@ -28014,19 +27591,27 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
                 'after': int(BATCH_CONTEXT_AFTER or 0),
             },
             'macro_setting_file': (
-                str(legacy._resolve_path(
-                    legacy.BASE_DIR,
-                    (config.get('batch') or {}).get('macro_setting_file'),
-                ))
-                if (config.get('batch') or {}).get('macro_setting_file') else ''
+                str(
+                    legacy._resolve_path(
+                        legacy.BASE_DIR,
+                        (config.get('batch') or {}).get('macro_setting_file'),
+                    )
+                )
+                if (config.get('batch') or {}).get('macro_setting_file')
+                else ''
             ),
         }
     elif sugarcube_mode:
         context_sources = {
-            'rag': False, 'source_index': False, 'story_memory': False,
-            'project_analysis_brief': False, 'local_context': {},
+            'rag': False,
+            'source_index': False,
+            'story_memory': False,
+            'project_analysis_brief': False,
+            'local_context': {},
             'macro_setting_file': (
-                legacy.SYNC_MACRO_SETTING_FILE if context.macro_file_status == 'ready' else ''
+                legacy.SYNC_MACRO_SETTING_FILE
+                if getattr(context, 'macro_file_status', '') == 'ready'
+                else ''
             ),
         }
     else:
@@ -28046,330 +27631,82 @@ def _run_translate_preflight(args, *, sugarcube_batch=False):
             ),
         }
 
-    risks = []
-    run_budget_payload = None
-    if sugarcube_mode and not sugarcube_batch:
-        run_budget_payload = context.run_budget
-    elif not sugarcube_mode and strategy == model_profile.ExecutionStrategy.SYNC.value:
-        reuse_summary_override = None
-        if derive_from_run_id and hasattr(context, 'validate_reused_translation'):
-            from execution.sync_derive_reuse import analyze_derive_reuse, load_verified_derive_source
-            from execution.sync_run_store import SyncRunStore
-            from execution import sync_run_budget as _srb
-
-            verified_src = load_verified_derive_source(
-                SyncRunStore(_durable_sync_root_dir(), derive_from_run_id)
-            )
-            resolved_pol = _srb.resolve_sync_run_policy(
-                config,
-                engine=('rpgmaker_mv' if mv_mode else 'renpy'),
-                max_total_attempts_override=(int(getattr(args, 'max_total_attempts', 0) or 0) or None),
-                max_elapsed_seconds_override=(int(getattr(args, 'max_elapsed_seconds', 0) or 0) or None),
-                max_in_flight_override=(int(getattr(args, 'max_in_flight', 0) or 0) or None),
-                attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
-            )
-            reuse_plan = analyze_derive_reuse(
-                verified_src,
-                context.plan_build,
-                context.captures,
-                current_config_snapshot=getattr(context, 'config_snapshot', {}),
-                current_retrieval_dependencies=getattr(context, 'retrieval_dependencies', {}),
-                current_policy=resolved_pol.policy.to_dict(),
-                reuse_validator=context.validate_reused_translation,
-                reuse_accepted_on_model_change=bool(getattr(args, 'reuse_accepted_on_model_change', False)),
-                reuse_frozen_context=not bool(getattr(args, 'no_reuse_frozen_context', False)),
-                retrieval_enabled=bool(legacy.sync_plan_retrieval_enabled()),
-                resolve_analysis_text=legacy.current_sync_analysis_text,
-            )
-            reuse_summary_override = reuse_plan.to_derive_reuse_summary()
-        budget_eval = _evaluate_durable_sync_budget(
-            config=config,
-            engine=('rpgmaker_mv' if mv_mode else 'renpy'),
-            requests=requests,
-            profile_model=str(profile.model or ''),
-            profile_provider=str(profile.provider or ''),
-            sync_runs_dir=_durable_sync_root_dir(),
-            max_total_attempts_override=int(getattr(args, 'max_total_attempts', 0) or 0),
-            max_elapsed_seconds_override=int(getattr(args, 'max_elapsed_seconds', 0) or 0),
-            max_in_flight_override=int(getattr(args, 'max_in_flight', 0) or 0),
-            attempt_timeout_seconds_override=SYNC_TIMEOUT_SECONDS,
-            allow_segmented_run=bool(getattr(args, 'allow_segmented_run', False)),
-            queue_run=bool(getattr(args, 'queue_run', False)),
-            derive_from_run_id=derive_from_run_id,
-            reuse_validator=(
-                context.validate_reused_translation
-                if derive_from_run_id and reuse_summary_override is None and hasattr(context, 'validate_reused_translation')
-                else None
-            ),
-            match_by_id_only=bool(derive_from_run_id and reuse_summary_override is None and legacy.sync_plan_retrieval_enabled()),
-            reuse_summary_override=reuse_summary_override,
-        )
-        run_budget_payload = budget_eval.to_dict()
-        risks.extend(budget_eval.risks)
-    if sugarcube_mode:
-        from execution.sugarcube_sync import glossary_preflight, macro_setting_preflight
-
-        settings = context.adapter_snapshot.settings
-        glossary = glossary_preflight(plan, settings.glossary_input_budget)
-        macro = macro_setting_preflight(plan, settings.macro_setting_input_budget, context.macro_file_status)
-        if macro['over_budget_requests']:
-            risks.append(_preflight_risk(
-                'SUGARCUBE_MACRO_SETTING_OVER_BUDGET', 'warning',
-                f"宏设定整体需要 {macro['required_units_per_request']} 个输入估算单位，"
-                f"超过每请求上限 {macro['budget_per_request']}（超出 {macro['over_budget_units']} 单位），已整段跳过。"
-                "请精简文件或调整 sugarcube.macro_setting_input_budget。",
-            ))
-        if macro['over_input_requests']:
-            risks.append(_preflight_risk(
-                'SUGARCUBE_MACRO_SETTING_INPUT_LIMIT', 'warning',
-                f"{macro['over_input_requests']} 个请求在保留必要上下文后装不下整段宏设定，已跳过。",
-            ))
-        if context.macro_warning:
-            risks.append(_preflight_risk(
-                'SUGARCUBE_MACRO_SETTING_UNAVAILABLE', 'warning', context.macro_warning,
-            ))
-        if context.budget_risk:
-            risks.append(context.budget_risk)
-        if context.adapter_snapshot.relocation_error:
-            risks.append(_preflight_risk(
-                'SUGARCUBE_RELATIVE_RESOURCES', 'error', context.adapter_snapshot.relocation_error,
-            ))
-        if context.adapter_snapshot.review_error:
-            risks.append(_preflight_risk(
-                'SUGARCUBE_SCOPE_REVIEW_REQUIRED', 'error', '请先完成并导入当前 HTML 的覆盖审阅。',
-            ))
-        if context.adapter_snapshot.settings.output_html.exists():
-            risks.append(_preflight_risk(
-                'SUGARCUBE_OUTPUT_EXISTS', 'error', '译版输出路径已存在，请选择新的输出路径。',
-            ))
-    if strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value:
-        if profile.adapter != model_profile.ADAPTER_GEMINI:
-            risks.append(_preflight_risk(
-                'STRATEGY_NOT_SUPPORTED',
-                'error',
-                '所选 ModelProfile 不是 Gemini 直连，无法使用 Gemini Batch。',
-            ))
-    if needs_key and not api_key:
-        # Batch build only creates a local package; credentials are required
-        # later at submit/execute time. Keep that offline path runnable while
-        # still surfacing the pending credential work.
-        batch_strategy = (
-            strategy == model_profile.ExecutionStrategy.GEMINI_BATCH.value
-        )
-        risks.append(_preflight_risk(
-            'CREDENTIAL_UNAVAILABLE',
-            'warning' if batch_strategy else 'error',
-            (
-                '未找到该 ModelProfile 的可用凭据；Gemini Batch 构建本身不需要凭据，'
-                '但提交/执行前必须先在安全存储或环境变量中配置。'
-                if batch_strategy
-                else '未找到该 ModelProfile 的可用凭据；请先在安全存储或环境变量中配置。'
-            ),
-        ))
-    if context_budget is None:
-        risks.append(_preflight_risk(
-            'CONTEXT_BUDGET_UNKNOWN',
-            'warning',
-            '该模型未声明 context_budget_tokens。SugarCube 使用计划中的估算窗口。'
-            if sugarcube_mode else '该模型未声明 context_budget_tokens，无法预估上下文/输出上限；'
-            '必要时调小 sync.chunk_size / sync.max_source_chars。',
-        ))
-    retrieval_enabled = any(
-        bool(context_sources.get(feature))
-        for feature in (
-            'rag',
-            'source_index',
-            'story_memory',
-            'project_analysis_brief',
-        )
-    )
-    embedding_retrieval_enabled = any(
-        bool(context_sources.get(feature))
-        for feature in ('rag', 'source_index')
-    )
-    if (
-        isinstance(section, dict)
-        and embedding_retrieval_enabled
-        and not str(getattr(profile, 'embedding_profile_id', '') or '').strip()
-    ):
-        risks.append(_preflight_risk(
-            'EMBEDDING_PROFILE_UNAVAILABLE',
-            'error',
-            '已启用 RAG / Source Index，但当前 ModelProfile 未绑定 embedding profile；'
-            '请先绑定一个 embedding profile，或关闭对应检索功能。',
-        ))
-    if retrieval_enabled:
-        risks.append(_preflight_risk(
-            'RETRIEVAL_PREFLIGHT_SKIPPED',
-            'info',
-            '预检不调用 embedding/检索存储；实际运行时会在首个模型请求前物化上下文。',
-        ))
-    if getattr(legacy, 'PREP_ENABLED', False) and not (mv_mode or sugarcube_mode):
-        risks.append(_preflight_risk(
-            'PREPARE_PREFLIGHT_SKIPPED',
-            'info',
-            '预检不执行 prepare 步骤；文件/条目/chunk 计数基于当前 TL 模板，'
-            '实际运行可能在 prepare 后变化。',
-        ))
-    if not requests:
-        if mv_mode:
-            risks.append(_preflight_risk('MV_SCOPE_NO_PENDING', 'info',
-                '当前 MV 已审阅叙事范围没有待译条目；这不表示全游戏覆盖或原生验收完成。'))
-        elif coverage_summary['completion'] == 'unconfirmed':
-            # #265 下游门禁：零待译不等于解析器识别完整，不得报告为完成。
-            risks.append(_preflight_risk(
-                'COVERAGE_UNCONFIRMED',
-                'error',
-                '当前范围没有待翻译条目，但文本覆盖未确认（'
-                + ', '.join(coverage_summary['reasons'])
-                + '）；不能报告为翻译完成。请先运行 doctor 查看 coverage 分类与 reason。',
-            ))
-        elif coverage_summary['completion'] != 'confirmed':
-            # A missing coverage measurement cannot confirm a zero-pending claim.
-            risks.append(_preflight_risk(
-                'COVERAGE_EVIDENCE_MISSING',
-                'warning',
-                '无法取得 coverage 证据，不能确认“零待译”是否完整；请先运行 doctor 并重试。',
-            ))
-        else:
-            risks.append(_preflight_risk(
-                'NO_PENDING_WORK',
-                'info',
-                '当前范围没有待翻译条目。',
-            ))
-
-    status = 'blocked' if any(risk['severity'] == 'error' for risk in risks) else 'ready'
-    payload = {
-        'schema_version': 1,
-        'status': status,
-        'strategy': strategy,
-        'plan_contract': 'shared_translation_plan',
-        'profile': {
-            'id': profile.id,
-            'label': profile.label,
-            'model': profile.model,
-            'adapter': profile.adapter,
-            'provider': profile.provider,
-        },
-        'project': {
-            **({'engine': 'sugarcube', 'source_html': str(context.adapter_snapshot.settings.source_html),
-                'output_html': str(context.adapter_snapshot.settings.output_html),
-                'runtime_acceptance': 'unverified'} if sugarcube_mode else {}),
-            **({'engine': 'rpgmaker_mv', 'source_root': context.adapter_snapshot.project.project_root,
-                'support_window_digest': context.adapter_snapshot.project.support_window_digest,
-                'runtime_acceptance': 'unverified'} if mv_mode else {}),
-            'root': str(getattr(legacy, 'BASE_DIR', '') or ''),
-            'tl_dir': str(getattr(legacy, 'TL_DIR', '') or ''),
-            'target_language': str(
-                getattr(legacy, 'GENERATION_TARGET_LANGUAGE', '') or ''
-            ),
-            'file_count': len(documents),
-        },
-        'counts': {
-            'files_with_pending': len(list(context.pending_jobs or ())),
-            'pending_items': pending_items,
-            'chunks': len(list(plan.chunks or ())),
-        },
-        'chunk_policy': {
-            'max_items': int(
-                BATCH_TARGET_SIZE if strategy == 'gemini_batch' else legacy.MAX_ITEMS
-            ),
-            'max_chars': int(
-                BATCH_TARGET_CHARS if strategy == 'gemini_batch' else legacy.MAX_CHARS
-            ),
-        },
-        'source_snapshot': {
-            'engine': str(identity_dict.get('engine') or ''),
-            'adapter_version': str(identity_dict.get('adapter_version') or ''),
-            'project_identity_digest': str(
-                identity_dict.get('project_identity_digest') or ''
-            ),
-            'source_snapshot_fingerprint': str(
-                identity_dict.get('source_snapshot_fingerprint') or ''
-            ),
-            'file_count': len(dict(identity_dict.get('file_digests') or {})),
-        },
-        'context_sources': context_sources,
-        'cost': cost_summary,
-        'coverage': coverage_summary,
-        'quality_summary': quality_summary,
-        'credential_available': None if sugarcube_batch else bool(api_key) if needs_key else True,
-        'risks': risks,
-        'environment': {
-            'python': str(sys.version.split()[0]),
-            'platform': os.name,
-        },
-    }
+    mv_context_preparation = None
     if mv_mode and context is not None:
         from execution.mv_preprocessing import context_status
         from engine_adapters.project_config import read_project_configuration
-        if context.adapter_snapshot.reuse_summary:
-            payload['mv_event_reuse'] = context.adapter_snapshot.reuse_summary
-        payload['context_preparation'] = context_status(read_project_configuration(legacy.TRANSLATOR_CONFIG),
-            legacy.TRANSLATOR_CONFIG, snapshot=context.adapter_snapshot, execution=strategy)
-        for name in ('source_index', 'history'):
-            state = payload['context_preparation'][name]
-            if state.get('enabled') and not state.get('prepared'):
-                risks.append(_preflight_risk('MV_CONTEXT_NOT_PREPARED', 'warning',
-                    f"MV {name}: {state.get('status')} ({state.get('reason')}); 本次将降级为空检索上下文。"))
-    if sugarcube_mode:
-        payload['run_budget'] = context.run_budget
-        payload['glossary'] = glossary
-        payload['macro_setting'] = macro
-        payload['priority_context'] = {
-            key: glossary[key] + macro[key]
-            for key in ('estimated_units', 'cross_passage_rows_evicted', 'same_passage_rows_evicted')
-        }
-        if sugarcube_batch:
-            payload['offline_batch'] = context.offline_batch.summary()
-    elif run_budget_payload is not None:
-        payload['run_budget'] = run_budget_payload
-    if _ACTIVE_ISOLATED_RUN_CONFIG is not None:
-        payload['isolated_project'] = _ACTIVE_ISOLATED_RUN_CONFIG.summary_metadata()
-    if str(getattr(args, 'output', '') or '') != 'json':
-        print(
-            f"Preflight {status}: strategy={strategy} "
-            f"profile={profile.id} model={profile.model}"
-        )
-        print(
-            '  files_with_pending='
-            f"{payload['counts']['files_with_pending']} "
-            f"pending_items={payload['counts']['pending_items']} "
-            f"chunks={payload['counts']['chunks']}"
-        )
-        _print_mv_reuse(payload)
-        if run_budget_payload:
-            from execution.sync_run_budget import format_run_budget_lines
 
-            for line in format_run_budget_lines(run_budget_payload):
-                print(f'  {line}')
-        if sugarcube_batch:
-            for part in payload['offline_batch']['parts']:
-                print(f"  {part['file']}: {part['request_count']} requests, {part['jsonl_bytes']} bytes, "
-                      f"{part['estimated_enqueued_tokens']} estimated enqueued tokens")
-        if sugarcube_mode:
-            glossary = payload['glossary']
-            print(f"  Glossary: {glossary['matched']} matched, {glossary['included']} included, "
-                  f"{glossary['estimated_units']} estimated units total "
-                  f"({glossary['budget_per_request']} per request), "
-                  f"{glossary['truncated_by_budget']} over glossary budget, "
-                  f"{glossary['truncated_by_input']} over input window, "
-                  f"{glossary['cross_passage_rows_evicted']} cross-passage rows displaced")
-            if glossary['omitted_terms']:
-                print('  Omitted glossary terms: ' + ', '.join(glossary['omitted_terms']))
-            priority = payload['priority_context']
-            print(f"  Macro setting: {macro['status']}, {macro['included_requests']} requests included, "
-                  f"{macro['required_units_per_request']} estimated units needed per request "
-                  f"({macro['budget_per_request']} allowed), {macro['estimated_units']} used in total, "
-                  f"{macro['over_budget_requests']} over macro budget, "
-                  f"{macro['over_input_requests']} over input window")
-            print(f"  Priority context total: {priority['estimated_units']} estimated units, "
-                  f"{priority['cross_passage_rows_evicted']} cross-passage and "
-                  f"{priority['same_passage_rows_evicted']} same-passage rows displaced")
-        for line in preflight_display.format_preflight_summary_lines(payload):
-            print(f'  {line}')
-        for risk in risks:
-            print(f"  [{risk['severity']}] {risk['code']}: {risk['message']}")
+        mv_context_preparation = context_status(
+            read_project_configuration(legacy.TRANSLATOR_CONFIG),
+            legacy.TRANSLATOR_CONFIG,
+            snapshot=context.adapter_snapshot,
+            execution=strategy,
+        )
+
+    max_output_tokens = int(
+        (
+            BATCH_MAX_OUTPUT_TOKENS
+            if strategy == 'gemini_batch'
+            else getattr(legacy, 'MAX_OUTPUT_TOKENS', 0)
+        )
+        or 0
+    )
+    return preflight_service.build_sync_context_snapshot(
+        context,
+        engine=('sugarcube' if sugarcube_mode else engine),
+        strategy=strategy,
+        config=config,
+        model_routing_section=section,
+        plan_build=plan_build,
+        routing_plan=routing_plan,
+        base_dir=str(getattr(legacy, 'BASE_DIR', '') or ''),
+        tl_dir=str(getattr(legacy, 'TL_DIR', '') or ''),
+        target_language=str(getattr(legacy, 'GENERATION_TARGET_LANGUAGE', '') or ''),
+        chunk_max_items=int(
+            BATCH_TARGET_SIZE if strategy == 'gemini_batch' else legacy.MAX_ITEMS
+        ),
+        chunk_max_chars=int(
+            BATCH_TARGET_CHARS if strategy == 'gemini_batch' else legacy.MAX_CHARS
+        ),
+        max_output_tokens=max_output_tokens,
+        context_sources=context_sources,
+        prep_enabled=bool(getattr(legacy, 'PREP_ENABLED', False)),
+        sync_runs_dir=_durable_sync_root_dir(),
+        latest_manifest_file=LATEST_MANIFEST_FILE,
+        isolated_project=(
+            _ACTIVE_ISOLATED_RUN_CONFIG.summary_metadata()
+            if _ACTIVE_ISOLATED_RUN_CONFIG is not None
+            else None
+        ),
+        retrieval_enabled=bool(legacy.sync_plan_retrieval_enabled()),
+        resolve_analysis_text=legacy.current_sync_analysis_text,
+        mv_context_preparation=mv_context_preparation,
+    )
+
+
+def _run_translate_preflight(args, *, sugarcube_batch=False):
+    """Run CLI translate-preflight as a thin adapter over ``execution.preflight_service``."""
+    from execution import preflight_service
+
+    try:
+        request = preflight_service.PreflightRequest.from_cli_args(
+            args,
+            sugarcube_batch=sugarcube_batch,
+            attempt_timeout_seconds=SYNC_TIMEOUT_SECONDS,
+        )
+        result = preflight_service.run_translate_preflight(
+            request,
+            context_loader=_build_cli_preflight_context_snapshot,
+            coverage_review_loader=load_coverage_review_for_project,
+            coverage_gate_evaluator=evaluate_coverage_gate,
+            manifest_loader=load_manifest,
+        )
+    except preflight_service.PreflightError as exc:
+        raise exc.to_machine_error() from exc
+
+    payload = result.to_payload()
+    if str(getattr(args, 'output', '') or '') != 'json':
+        _print_translate_preflight_text(payload)
     return payload
 
 

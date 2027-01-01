@@ -760,3 +760,209 @@ def extract_attempt_cost_records(
         return records
 
     return records
+
+
+@dataclass(frozen=True)
+class QueuePreflightPolicyDecision:
+    """Queue-specific readiness and pre-dispatch permission decision."""
+
+    status: str
+    allow_dispatch: bool
+    action: str
+    error_code: str
+    error_message: str
+    readiness_reason: str
+    warnings: tuple[str, ...] = ()
+    cost_estimate: dict[str, Any] | None = None
+    pending_items: int = 0
+    coverage_completion: str = "unknown"
+
+
+def _preflight_payload(preflight: Any) -> dict[str, Any]:
+    if preflight is None:
+        return {}
+    to_payload = getattr(preflight, "to_payload", None)
+    if callable(to_payload):
+        raw = to_payload()
+        return dict(raw) if isinstance(raw, Mapping) else {}
+    return dict(preflight) if isinstance(preflight, Mapping) else {}
+
+
+def _preflight_cost_estimate(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    raw = payload.get("cost") or payload.get("cost_estimate")
+    return dict(raw) if isinstance(raw, Mapping) else None
+
+
+def evaluate_queue_prepare_preflight(
+    preflight: Any,
+    *,
+    local_only: bool,
+    require_credentials: bool,
+    fallback_error_code: str = "PREPARE_PREFLIGHT_FAILED",
+) -> QueuePreflightPolicyDecision:
+    """Apply queue-prepare permission rules to a shared preflight result.
+
+    ``local_only=True`` without ``require_credentials`` defers
+    ``CREDENTIAL_UNAVAILABLE`` as a warning while keeping all other blocking
+    risks and unconfirmed zero-pending coverage hard-blocked.
+    """
+    payload = _preflight_payload(preflight)
+    counts = _as_dict(payload.get("counts"))
+    coverage = _as_dict(payload.get("coverage"))
+    risks = list(payload.get("risks") or ())
+    pending_items = int(counts.get("pending_items") or 0)
+    coverage_completion = str(coverage.get("completion") or "unknown")
+    cost_estimate = _preflight_cost_estimate(payload)
+    warnings: list[str] = []
+
+    if pending_items == 0:
+        if coverage_completion == "confirmed":
+            return QueuePreflightPolicyDecision(
+                status="no_translation_needed",
+                allow_dispatch=False,
+                action="no_translation_needed",
+                error_code="",
+                error_message="",
+                readiness_reason="NO_PENDING_WORK",
+                cost_estimate=cost_estimate,
+                pending_items=pending_items,
+                coverage_completion=coverage_completion,
+            )
+        msg = "Zero pending items but coverage is not confirmed."
+        return QueuePreflightPolicyDecision(
+            status="blocked",
+            allow_dispatch=False,
+            action="blocked_coverage_unconfirmed",
+            error_code="COVERAGE_UNCONFIRMED",
+            error_message=msg,
+            readiness_reason=msg,
+            cost_estimate=cost_estimate,
+            pending_items=pending_items,
+            coverage_completion=coverage_completion,
+        )
+
+    blocking_risks: list[dict[str, str]] = []
+    for risk in risks:
+        if not isinstance(risk, Mapping):
+            continue
+        if str(risk.get("severity") or "").lower() != "error":
+            continue
+        rcode = str(risk.get("code") or "")
+        rmsg = str(risk.get("message") or "")
+        if rcode == "CREDENTIAL_UNAVAILABLE" and local_only and not require_credentials:
+            warnings.append(f"Deferred credential check in local-only mode: {rmsg}")
+            continue
+        blocking_risks.append({"code": rcode, "message": rmsg})
+
+    if blocking_risks:
+        err_code = blocking_risks[0]["code"] or fallback_error_code
+        err_msg = blocking_risks[0]["message"] or "Preflight reported blocking error."
+        return QueuePreflightPolicyDecision(
+            status="blocked",
+            allow_dispatch=False,
+            action="blocked_preflight_error",
+            error_code=err_code,
+            error_message=err_msg,
+            readiness_reason=err_msg,
+            warnings=tuple(warnings),
+            cost_estimate=cost_estimate,
+            pending_items=pending_items,
+            coverage_completion=coverage_completion,
+        )
+
+    return QueuePreflightPolicyDecision(
+        status="ready",
+        allow_dispatch=True,
+        action="ready",
+        error_code="",
+        error_message="",
+        readiness_reason="PENDING_ITEMS_READY",
+        warnings=tuple(warnings),
+        cost_estimate=cost_estimate,
+        pending_items=pending_items,
+        coverage_completion=coverage_completion,
+    )
+
+
+def evaluate_queue_translate_preflight(
+    preflight: Any,
+    *,
+    has_scoped_templates: bool,
+) -> QueuePreflightPolicyDecision:
+    """Apply queue-translate dispatch permission rules to a shared preflight result.
+
+    Missing scoped templates, unconfirmed zero-pending coverage, and every
+    error-level preflight risk block dispatch unconditionally.
+    """
+    payload = _preflight_payload(preflight)
+    counts = _as_dict(payload.get("counts"))
+    coverage = _as_dict(payload.get("coverage"))
+    risks = list(payload.get("risks") or ())
+    pending_items = int(counts.get("pending_items") or 0)
+    coverage_completion = str(coverage.get("completion") or "unknown")
+    cost_estimate = _preflight_cost_estimate(payload)
+
+    if pending_items == 0:
+        if not has_scoped_templates:
+            return QueuePreflightPolicyDecision(
+                status="blocked",
+                allow_dispatch=False,
+                action="blocked_missing_template",
+                error_code="QUEUE_TEMPLATE_MISSING",
+                error_message="当前翻译范围内没有目标模板，请先核对语言、文件筛选和预处理设置。",
+                readiness_reason="",
+                cost_estimate=cost_estimate,
+                pending_items=pending_items,
+                coverage_completion=coverage_completion,
+            )
+        if coverage_completion == "confirmed":
+            return QueuePreflightPolicyDecision(
+                status="no_translation_needed",
+                allow_dispatch=False,
+                action="skipped_no_pending_work",
+                error_code="",
+                error_message="",
+                readiness_reason="NO_PENDING_WORK",
+                cost_estimate=cost_estimate,
+                pending_items=pending_items,
+                coverage_completion=coverage_completion,
+            )
+        msg = "Zero pending items but coverage is not confirmed."
+        return QueuePreflightPolicyDecision(
+            status="blocked",
+            allow_dispatch=False,
+            action="blocked_coverage_unconfirmed",
+            error_code="COVERAGE_UNCONFIRMED",
+            error_message=msg,
+            readiness_reason=msg,
+            cost_estimate=cost_estimate,
+            pending_items=pending_items,
+            coverage_completion=coverage_completion,
+        )
+
+    for risk in risks:
+        if isinstance(risk, Mapping) and str(risk.get("severity") or "").lower() == "error":
+            err_msg = str(risk.get("message") or "Preflight reported blocking error.")
+            return QueuePreflightPolicyDecision(
+                status="blocked",
+                allow_dispatch=False,
+                action="blocked_preflight_error",
+                error_code=str(risk.get("code") or "PREFLIGHT_BLOCKED"),
+                error_message=err_msg,
+                readiness_reason=str(risk.get("message") or ""),
+                cost_estimate=cost_estimate,
+                pending_items=pending_items,
+                coverage_completion=coverage_completion,
+            )
+
+    return QueuePreflightPolicyDecision(
+        status="ready",
+        allow_dispatch=True,
+        action="ready",
+        error_code="",
+        error_message="",
+        readiness_reason="PENDING_ITEMS_READY",
+        cost_estimate=cost_estimate,
+        pending_items=pending_items,
+        coverage_completion=coverage_completion,
+    )
