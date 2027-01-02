@@ -206,7 +206,30 @@ MV_PROJECT_COPY = {
     'review_required_heading': 'MV 文本已扫描，待覆盖核对',
     'review_required_steps': '下一步：导出覆盖材料 → 独立核对原文与候选清单 → 导入核对结果。',
     'unsupported_count': '另有 {count} 个未支持候选，详情与导出材料中保留定位；不计入待译条数。',
+    'compat_inspect': '调查游戏兼容性（只读）',
+    'compat_inspect_tip': '静态读取 MV 六个核心脚本、插件注册表与全部已注册插件（含禁用项），不执行游戏脚本、不修改游戏文件。',
+    'compat_export': '导出待审阅清单…',
+    'compat_export_tip': '将兼容性报告、待审阅支持窗口草稿与核对说明导出到游戏目录外的独立目录；草稿不可直接充当已批准文件。',
+    'compat_draft_notice': '调查报告与待审阅草稿不可直接充当已批准的支持窗口文件，也不会覆盖已有决定。',
+    'compat_status_labels': {
+        'verified': '已核对',
+        'unknown': '未知（待人工核对）',
+        'material_changed': '材料已变更（需重新审阅）',
+        'unsupported': '不支持或存在阻断',
+    },
+    'compat_empty_hint': '可点击「调查游戏兼容性（只读）」检查核心脚本、插件注册表与版本冲突；结果不会自动填入批准文件。',
+    'compat_dialog_section': '兼容性调查（只读）',
+    'compat_export_title': '选择待审阅清单导出目录',
+    'compat_export_done': '已导出只读调查材料（不会自动填入批准文件）：{export_dir}',
 }
+
+
+def mv_compatibility_status_label(status: str) -> str:
+    """Map MV compatibility investigation status to user-facing Chinese text."""
+    return MV_PROJECT_COPY['compat_status_labels'].get(
+        str(status or '').strip(),
+        MV_PROJECT_COPY['compat_status_labels']['unknown'],
+    )
 
 PROJECT_SETTINGS_COPY = {
     'root_labels': {

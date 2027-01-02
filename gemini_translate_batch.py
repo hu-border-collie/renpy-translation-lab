@@ -231,6 +231,7 @@ def _profile_strategy_choices():
 MACHINE_OUTPUT_COMMANDS = frozenset(
     {
         'doctor',
+        'mv-compatibility',
         'build',
         'submit',
         'recover-submit',
@@ -313,6 +314,7 @@ EXPLICIT_TARGET_COMMANDS = frozenset(
 # Local-only batch commands must not be blocked by API-key preflight.
 OFFLINE_BATCH_COMMANDS = frozenset(
     {
+        'mv-compatibility',
         'check',
         'apply',
         *PROFILE_COMMANDS,
@@ -22913,6 +22915,199 @@ def collect_doctor_report():
     return report
 
 
+def _collect_mv_compatibility_summary_for_doctor(setup, *, config_file):
+    """Run read-only MV compatibility investigation for doctor without weakening gates."""
+    from engine_adapters.mv_compatibility import (
+        inspect_mv_compatibility,
+        summarize_mv_compatibility_for_doctor,
+    )
+    severity_rank = {'verified': 0, 'unknown': 1, 'material_changed': 2, 'unsupported': 3}
+    source = str(setup.get('source_root') or '').strip()
+    target = str(setup.get('target_root') or '').strip()
+    window = str(setup.get('support_window_file') or '').strip()
+    inspect_root = source if (source and os.path.isdir(source)) else target
+    if not inspect_root or not os.path.isdir(inspect_root):
+        return None
+    try:
+        report = inspect_mv_compatibility(
+            inspect_root,
+            approved_window_file=window or None,
+            config_file=config_file,
+        )
+        same_root = False
+        if inspect_root == source and target and os.path.isdir(target):
+            try:
+                same_root = Path(source).resolve() == Path(target).resolve()
+            except OSError:
+                same_root = False
+        if (
+            inspect_root == source
+            and not same_root
+            and report.get('compatibility_status') != 'unsupported'
+            and target
+            and os.path.isdir(target)
+        ):
+            target_report = inspect_mv_compatibility(
+                target,
+                approved_window_file=window or None,
+                config_file=config_file,
+            )
+            source_rank = severity_rank.get(str(report.get('compatibility_status') or 'unknown'), 1)
+            target_rank = severity_rank.get(str(target_report.get('compatibility_status') or 'unknown'), 1)
+            if target_rank > source_rank:
+                report = target_report
+    except (ValueError, OSError, RecursionError):
+        return None
+    return summarize_mv_compatibility_for_doctor(report)
+
+
+def _run_mv_compatibility(args, config_file):
+    """Execute read-only static MV compatibility investigation and optional export."""
+    from engine_adapters.mv_compatibility import (
+        STATUS_MATERIAL_CHANGED,
+        STATUS_UNSUPPORTED,
+        export_mv_compatibility_package,
+        inspect_mv_compatibility,
+    )
+    from engine_adapters.project_config import read_project_configuration
+    from engine_adapters.project_setup import mv_project_setup_status
+
+    explicit_root = str(getattr(args, 'game_root', '') or '').strip()
+    raw_explicit_window = str(getattr(args, 'approved_window', '') or '').strip()
+    raw_previous_report = str(getattr(args, 'previous_report', '') or '').strip()
+    explicit_window = str(Path(raw_explicit_window).expanduser().resolve()) if raw_explicit_window else ''
+    previous_report = str(Path(raw_previous_report).expanduser().resolve()) if raw_previous_report else ''
+    export_dir = str(getattr(args, 'export_dir', '') or '').strip()
+    protected_paths = []
+    if previous_report:
+        protected_paths.append(previous_report)
+
+    if explicit_root:
+        target_dir = str(Path(explicit_root).expanduser().resolve())
+        window_path = explicit_window
+        effective_config_file = None
+        protected_paths.append(target_dir)
+        if window_path:
+            protected_paths.append(window_path)
+    else:
+        try:
+            config = read_project_configuration(config_file)
+            setup = mv_project_setup_status(config, config_file)
+        except (ValueError, OSError, RecursionError) as exc:
+            raise cli_contract.MachineContractError(
+                str(exc),
+                code_name='MV_COMPATIBILITY_CONFIG_INVALID',
+                suggested_action='check_translator_config',
+                semantic_exit_code=cli_contract.EXIT_USAGE,
+            ) from exc
+        source = str(setup.get('source_root') or '').strip()
+        target = str(setup.get('target_root') or '').strip()
+        if source and os.path.isdir(source):
+            target_dir = source
+        elif target and os.path.isdir(target):
+            target_dir = target
+        else:
+            raise cli_contract.MachineContractError(
+                'MV compatibility investigation requires --game-root or a configured MV source_root/game_root.',
+                code_name='MV_COMPATIBILITY_TARGET_REQUIRED',
+                suggested_action='provide_game_root_or_configure_mv_project',
+                semantic_exit_code=cli_contract.EXIT_USAGE,
+            )
+        if source:
+            protected_paths.append(source)
+        if target:
+            protected_paths.append(target)
+        window_path = explicit_window or str(setup.get('support_window_file') or '').strip()
+        if window_path:
+            protected_paths.append(window_path)
+        effective_config_file = config_file
+
+    try:
+        report = inspect_mv_compatibility(
+            target_dir,
+            approved_window_file=window_path or None,
+            previous_report_file=previous_report or None,
+            config_file=effective_config_file,
+        )
+    except (ValueError, OSError, RecursionError) as exc:
+        raise cli_contract.MachineContractError(
+            str(exc),
+            code_name='MV_COMPATIBILITY_TARGET_INVALID',
+            suggested_action='check_mv_game_root',
+            semantic_exit_code=cli_contract.EXIT_USAGE,
+        ) from exc
+
+    artifacts = {}
+    if export_dir:
+        try:
+            artifacts = export_mv_compatibility_package(
+                report,
+                export_dir,
+                protected_paths=protected_paths,
+                config_file=effective_config_file,
+            )
+        except (ValueError, OSError) as exc:
+            raise cli_contract.MachineContractError(
+                str(exc),
+                code_name='MV_COMPATIBILITY_EXPORT_REFUSED',
+                suggested_action='choose_independent_empty_export_dir',
+                semantic_exit_code=cli_contract.EXIT_BLOCKED,
+            ) from exc
+
+    core = report['core_summary']
+    registry = report['plugins_registry']
+    print('MV compatibility report (read-only static inspection):')
+    print(f"- Status: {report['compatibility_status']}")
+    print(f"- Content root: {report['content_root']}")
+    print(
+        f"- Core files: {core['present_count']}/{core['expected_count']} "
+        f"(resolved_version={core['resolved_version']}, conflict={core['version_conflict']})"
+    )
+    print(f"- MV/MZ mixed: {report['engine_assessment']['mv_mz_mixed']}")
+    print(
+        f"- Plugins registry: parse_ok={registry['parse_ok']}, "
+        f"total={registry['valid_entry_count']}, enabled={registry['enabled_count']}, "
+        f"disabled={registry['disabled_count']}"
+    )
+    print(f"- Approved window: {report['approved_window']['status']}")
+    if isinstance(report.get('approved_window_diff'), dict):
+        counts = report['approved_window_diff']['summary_counts']
+        print(
+            '- Diff vs approved: '
+            f"unchanged={counts['unchanged']}, changed={counts['changed']}, "
+            f"added={counts['added']}, removed={counts['removed']}, renamed={counts['renamed']}"
+        )
+    if isinstance(report.get('previous_report_diff'), dict):
+        pdiff = report['previous_report_diff']
+        print(
+            '- Diff vs previous report: '
+            f"enabled_order_changed={pdiff['enabled_order_changed']}, "
+            f"registration_order_changed={pdiff['registration_order_changed']}, "
+            f"toggled={len(pdiff['status_toggled_plugins'])}, "
+            f"disabled_changes={len(pdiff['disabled_entry_changes'])}"
+        )
+    print('- Note: report and draft are pending review only and cannot be used directly as support_window_file.')
+    for finding in report['findings']:
+        loc = finding.get('file_rel_path') or '-'
+        if finding.get('line') is not None:
+            loc = f"{loc}:L{finding['line']}"
+        print(f"  - [{finding['severity']}] {finding['code']} ({loc}): {finding['message']}")
+    if artifacts:
+        print(f"- Exported report: {artifacts['report_path']}")
+        print(f"- Exported draft (not approved): {artifacts['draft_path']}")
+        print(f"- Exported review checklist: {artifacts['review_markdown_path']}")
+    elif report['compatibility_status'] in {STATUS_MATERIAL_CHANGED, STATUS_UNSUPPORTED}:
+        print('- Next: export a review checklist with --export-dir <OUTPUT_DIR> and resolve findings before approval.')
+    return {'report': report, 'artifacts': artifacts}
+
+
+def _print_mv_compatibility_doctor_line(report):
+    compat = report.get('mv_compatibility')
+    if not isinstance(compat, dict):
+        return
+    print('- MV compatibility: ' + json.dumps(compat, ensure_ascii=True))
+
+
 def collect_mv_doctor_report():
     """Diagnose the saved MV Batch/Sync route without prepare or retrieval."""
     from engine_adapters.project_config import engine_supports_operation, read_project_configuration
@@ -22926,24 +23121,50 @@ def collect_mv_doctor_report():
         ) if not engine_supports_operation('rpgmaker_mv', operation)
     ]
     if setup['missing']:
-        issue = _engine_status_issue(
-            'engine.mv.setup_required', 'error',
-            'MV project preparation requires: ' + ', '.join(setup['missing']),
-            suggested_action='configure_mv_project', details={'missing': setup['missing']})
-        return {
+        mv_compat = _collect_mv_compatibility_summary_for_doctor(
+            setup, config_file=legacy.TRANSLATOR_CONFIG
+        )
+        setup_issues = [
+            _engine_status_issue(
+                'engine.mv.setup_required', 'error',
+                'MV project preparation requires: ' + ', '.join(setup['missing']),
+                suggested_action='configure_mv_project', details={'missing': setup['missing']})
+        ]
+        if mv_compat and mv_compat.get('compatibility_status') == 'unsupported':
+            setup_issues.append(
+                _engine_status_issue(
+                    'engine.mv.compatibility_unsupported', 'error',
+                    'MV static compatibility check found unsupported or blocking issues; inspect mv_compatibility findings.',
+                    suggested_action='mv-compatibility --export-dir <OUTPUT_DIR> --output json',
+                    details={
+                        'content_root': mv_compat.get('content_root'),
+                        'findings': [
+                            item for item in (mv_compat.get('findings') or [])
+                            if item.get('severity') == 'unsupported'
+                        ],
+                    },
+                )
+            )
+        setup_report = {
             'base_dir': setup['target_root'], 'tl_dir': setup['target_root'], 'tl_exists': False,
             'mode': 'mv_setup_required', 'layout_status': 'attention', 'counts': {},
             'can_generate_template': False, 'mv_setup': setup,
             'coverage_evidence_available': False, 'coverage': None,
-            'engine_status': {'engine': 'rpgmaker_mv', 'status': 'blocked', 'issues': [issue],
+            'engine_status': {'engine': 'rpgmaker_mv', 'status': 'blocked', 'issues': setup_issues,
                               'unsupported_operations': unsupported_operations,
                               'runtime_acceptance': 'unverified'},
             'recommendations': [], 'workflow_state': '', 'warnings': [],
         }
+        if mv_compat is not None:
+            setup_report['mv_compatibility'] = mv_compat
+        return setup_report
     issues = []
     snapshot = None
     coverage = None
     strategy = 'sync'
+    mv_compat = _collect_mv_compatibility_summary_for_doctor(
+        setup, config_file=legacy.TRANSLATOR_CONFIG
+    )
     try:
         from execution.mv_preprocessing import context_execution
         strategy = context_execution(config)
@@ -22976,7 +23197,27 @@ def collect_mv_doctor_report():
                 suggested_action='configure_context', details={'execution_strategy': strategy}))
     except (ValueError, OSError) as exc:
         issues.append(_engine_status_issue('engine.mv.material_invalid', 'error', str(exc),
-                                          suggested_action='configure_mv_project'))
+                                          suggested_action='configure_mv_project',
+                                          details={'mv_compatibility': mv_compat} if mv_compat is not None else None))
+    if (
+        mv_compat
+        and mv_compat.get('compatibility_status') == 'unsupported'
+        and not any(item.get('code') == 'engine.mv.compatibility_unsupported' for item in issues)
+    ):
+        issues.append(
+            _engine_status_issue(
+                'engine.mv.compatibility_unsupported', 'error',
+                'MV static compatibility check found unsupported or blocking issues; inspect mv_compatibility findings.',
+                suggested_action='mv-compatibility --export-dir <OUTPUT_DIR> --output json',
+                details={
+                    'content_root': mv_compat.get('content_root'),
+                    'findings': [
+                        item for item in (mv_compat.get('findings') or [])
+                        if item.get('severity') == 'unsupported'
+                    ],
+                },
+            )
+        )
     routing = collect_doctor_model_routing_status()
     routing_warnings = [
         f"Model routing preflight [{issue['code']}] ({strategy}/{issue.get('stage') or 'profile'}): {issue['message']}"
@@ -23005,6 +23246,8 @@ def collect_mv_doctor_report():
             'runtime_acceptance': 'unverified'},
         'warnings': routing_warnings, 'workflow_state': '', 'mv_setup': setup,
     }
+    if mv_compat is not None:
+        report['mv_compatibility'] = mv_compat
     if snapshot is not None:
         from execution.mv_preprocessing import context_status
         from engine_adapters.project_config import read_project_configuration
@@ -23071,6 +23314,7 @@ def print_doctor_report(report):
         if unsupported_mv_operations:
             print('- Unsupported MV operations: ' + ', '.join(unsupported_mv_operations))
         print('- MV setup: ' + json.dumps(report['mv_setup'], ensure_ascii=True))
+        _print_mv_compatibility_doctor_line(report)
         print('- Pending translation: unknown (project preparation required)')
         print('- Next: configure the independent source and audited support window, then rerun doctor.')
         return
@@ -23093,6 +23337,7 @@ def print_doctor_report(report):
         print(f"- TL dir: {report['tl_dir']} (exists: {report['tl_exists']})")
         print(f"- Mode: {report['mode']}")
         print(f"- Engine: rpgmaker_mv (status: {report['engine_status']['status']})")
+        _print_mv_compatibility_doctor_line(report)
         print('- Routes: Gemini Batch / durable Sync / sync-keywords / review-keywords / context bootstrap; '
               'external work / legacy Sync / revisions unsupported')
         if unsupported_mv_operations:
@@ -23558,6 +23803,33 @@ def build_arg_parser():
     doctor_parser = subparsers.add_parser('doctor', help='Inspect engine selection, project materials, prepare, SDK, and TL compatibility without writing files.')
     doctor_parser.add_argument('--config-file', type=Path, help='Read this translator config instead of the tool default.')
     add_machine_output_argument(doctor_parser)
+
+    mv_compat_parser = subparsers.add_parser(
+        'mv-compatibility',
+        help='Read-only static RPG Maker MV compatibility investigation and review draft export.',
+    )
+    mv_compat_parser.add_argument(
+        '--game-root',
+        help='MV game, package (www parent), or content directory to inspect read-only.',
+    )
+    mv_compat_parser.add_argument(
+        '--approved-window',
+        help='Existing approved schema-1 support_window_file to compare against.',
+    )
+    mv_compat_parser.add_argument(
+        '--previous-report',
+        help='Previous compatibility_report.json to diff plugin order, status toggles, and disabled entries.',
+    )
+    mv_compat_parser.add_argument(
+        '--config-file',
+        type=Path,
+        help='Read this translator config when --game-root is omitted.',
+    )
+    mv_compat_parser.add_argument(
+        '--export-dir',
+        help='Export compatibility_report.json, support_window_draft.json, and compatibility_review.md outside the game directory.',
+    )
+    add_machine_output_argument(mv_compat_parser)
 
     coverage_status_parser = subparsers.add_parser(
         'coverage-status',
@@ -28393,7 +28665,7 @@ def _dispatch_command(parser, args):
 
 def _dispatch_command_scoped(parser, args, command):
     config_file = legacy.TRANSLATOR_CONFIG
-    if command == 'doctor' and getattr(args, 'config_file', None) is not None:
+    if command in {'doctor', 'mv-compatibility'} and getattr(args, 'config_file', None) is not None:
         config_file = str(args.config_file.expanduser().resolve())
         if not Path(config_file).is_file():
             raise cli_contract.MachineContractError(
@@ -28406,7 +28678,7 @@ def _dispatch_command_scoped(parser, args, command):
     if getattr(args, 'part', None) is not None and batch_manifest is None:
         raise ValueError('--part requires an explicit SugarCube Batch manifest.')
 
-    if command not in PROFILE_COMMANDS and command not in {'init', 'config'}:
+    if command not in PROFILE_COMMANDS and command not in {'init', 'config', 'mv-compatibility'}:
         from engine_adapters.project_config import (
             ProjectEngineMismatchError, MvProjectSetupRequiredError,
             read_project_configuration, require_engine_operation,
@@ -28470,6 +28742,9 @@ def _dispatch_command_scoped(parser, args, command):
         result = external_translation_work.run_cli(args)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return result
+
+    if command == 'mv-compatibility':
+        return _run_mv_compatibility(args, config_file)
 
     if command == 'doctor':
         # doctor is read-only: never persist auto-corrected game_root.
@@ -29638,6 +29913,23 @@ def build_machine_success_envelope(command, value, args):
             ),
         )
 
+    if command == 'mv-compatibility':
+        payload = dict(value or {})
+        report = dict(payload.get('report') or {})
+        artifacts = dict(payload.get('artifacts') or {})
+        warnings = [
+            item['message']
+            for item in (report.get('findings') or [])
+            if isinstance(item, dict) and item.get('severity') == 'warning'
+        ]
+        return cli_contract.success_envelope(
+            command,
+            status=str(report.get('compatibility_status') or 'unknown'),
+            result=report,
+            artifacts=artifacts,
+            warnings=warnings,
+        )
+
     if command == 'doctor':
         report = dict(value or {})
         recommendations = list(report.get('recommendations') or [])
@@ -30625,6 +30917,49 @@ def _collect_output_file_protected_paths(args):
         patch = getattr(args, 'patch', None)
         if patch is not None:
             add_path(os.fspath(patch))
+    if command == 'mv-compatibility':
+        config_file_arg = getattr(args, 'config_file', None)
+        effective_cfg = (
+            str(config_file_arg.expanduser())
+            if config_file_arg is not None
+            else str(getattr(legacy, 'TRANSLATOR_CONFIG', '') or '')
+        )
+        if effective_cfg:
+            add_path(effective_cfg)
+        approved_window = str(getattr(args, 'approved_window', '') or '').strip()
+        if approved_window:
+            add_path(str(Path(approved_window).expanduser().resolve()))
+        previous_report = str(getattr(args, 'previous_report', '') or '').strip()
+        if previous_report:
+            add_path(str(Path(previous_report).expanduser().resolve()))
+        if effective_cfg and os.path.isfile(effective_cfg):
+            from engine_adapters.mv_compatibility import _read_raw_config_mv_paths
+            _raw_dirs, raw_files = _read_raw_config_mv_paths(effective_cfg)
+            for raw_file in raw_files:
+                add_path(str(raw_file))
+            try:
+                from engine_adapters.project_config import read_project_configuration
+                from engine_adapters.project_setup import mv_project_setup_status
+                cfg_data = read_project_configuration(effective_cfg)
+                setup_data = mv_project_setup_status(cfg_data, effective_cfg)
+                cfg_window = str(setup_data.get('support_window_file') or '').strip()
+                if cfg_window:
+                    add_path(cfg_window)
+            except (OSError, ValueError, TypeError):
+                pass
+        export_dir = str(getattr(args, 'export_dir', '') or '').strip()
+        if export_dir:
+            from engine_adapters.mv_compatibility import (
+                COMPATIBILITY_REPORT_FILENAME,
+                COMPATIBILITY_REVIEW_FILENAME,
+                SUPPORT_WINDOW_DRAFT_FILENAME,
+            )
+            for filename in (
+                COMPATIBILITY_REPORT_FILENAME,
+                SUPPORT_WINDOW_DRAFT_FILENAME,
+                COMPATIBILITY_REVIEW_FILENAME,
+            ):
+                add_path(os.path.join(export_dir, filename))
     if command == 'doctor':
         config_file = getattr(args, 'config_file', None)
         add_path(str(config_file.expanduser()) if config_file is not None else legacy.TRANSLATOR_CONFIG)
@@ -30733,15 +31068,42 @@ def _collect_output_file_protected_paths(args):
     return protected
 
 
+def _collect_mv_compatibility_protected_roots(args):
+    """Collect raw declared, content, and outer MV package roots that --output-file must never enter."""
+    from engine_adapters.mv_compatibility import collect_mv_protected_roots
+
+    raw_explicit = str(getattr(args, 'game_root', '') or '').strip()
+    raw_paths = []
+    if raw_explicit:
+        try:
+            raw_paths.append(Path(raw_explicit).expanduser().resolve())
+        except OSError:
+            pass
+    config_file_arg = getattr(args, 'config_file', None)
+    effective_cfg = (
+        str(config_file_arg.expanduser())
+        if config_file_arg is not None
+        else str(getattr(legacy, 'TRANSLATOR_CONFIG', '') or '')
+    )
+    cfg_for_roots = effective_cfg if (effective_cfg and os.path.isfile(effective_cfg)) else None
+    return collect_mv_protected_roots(raw_paths, config_file=cfg_for_roots)
+
+
 def _find_output_file_path_conflict(args, output_target):
     """Return conflict details when --output-file collides with a task path."""
 
     output_key = _normalized_abs_path(output_target)
+    output_resolved = Path(output_target).expanduser().resolve()
     if getattr(args, 'command', '') == 'work-export' and getattr(args, 'output_dir', None):
         output_root = Path(args.output_dir).resolve()
-        if Path(output_target).resolve().is_relative_to(output_root):
-            return {'output_file': str(Path(output_target).resolve()), 'conflict_path': str(output_root),
+        if output_resolved.is_relative_to(output_root):
+            return {'output_file': str(output_resolved), 'conflict_path': str(output_root),
                     'command': args.command}
+    if getattr(args, 'command', '') == 'mv-compatibility':
+        for protected_root in _collect_mv_compatibility_protected_roots(args):
+            if output_resolved == protected_root or output_resolved.is_relative_to(protected_root):
+                return {'output_file': str(output_resolved), 'conflict_path': str(protected_root),
+                        'command': args.command}
     output_exists = os.path.exists(output_target)
     for protected in _collect_output_file_protected_paths(args):
         conflict = _normalized_abs_path(protected) == output_key

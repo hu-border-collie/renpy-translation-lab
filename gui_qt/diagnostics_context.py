@@ -1617,6 +1617,8 @@ def mv_cli_commands(
     )
     commands = [
         ('MV 自动识别与项目准备检查', ['doctor']),
+        ('MV 兼容性只读调查', ['mv-compatibility', '--output', 'json']),
+        ('导出 MV 兼容性待审阅清单', ['mv-compatibility', '--export-dir', '<OUTPUT_DIR>', '--output', 'json']),
         ('MV 覆盖与重复事件复用计数', ['coverage-status', '--output', 'json']),
         ('MV 启动预检', ['translate-preflight', '--strategy', 'sync']),
         ('MV 补译派生预检（检索前暂估复用，检索后确认）', ['translate-preflight', '--strategy', 'sync', '--derive-from', '<RUN>']),

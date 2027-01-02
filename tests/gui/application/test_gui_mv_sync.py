@@ -395,9 +395,11 @@ class GuiMvSyncTests(unittest.TestCase):
         import gemini_translate_batch as batch
         from gui_qt.command_dispatch import CommandKind
 
-        # Diagnostics advertise review-keywords generically and bound to MV keyword manifests.
+        # Diagnostics advertise review-keywords and mv-compatibility generically.
         generic_cmds = diagnostics_context.mv_cli_commands('python', 'batch.py')
         generic_text = '\n'.join(cmd.command for cmd in generic_cmds)
+        self.assertIn('mv-compatibility --output json', generic_text)
+        self.assertIn('mv-compatibility --export-dir <OUTPUT_DIR> --output json', generic_text)
         self.assertIn('review-keywords <MANIFEST>', generic_text)
         self.assertIn('review-keywords <MANIFEST> --output-dir <OUTPUT_DIR>', generic_text)
 

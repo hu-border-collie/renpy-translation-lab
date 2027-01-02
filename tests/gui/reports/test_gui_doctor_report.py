@@ -806,6 +806,87 @@ Recommendations:
         self.assertEqual(pending.get("translated_count"), 12)
         self.assertEqual(pending.get("total_count"), 17)
 
+    def test_doctor_report_projects_mv_compatibility_summary(self):
+        compat = {
+            "compatibility_status": "material_changed",
+            "core_present_count": 6,
+            "core_expected_count": 6,
+            "core_version_resolved": "unknown",
+            "core_version_conflict": True,
+            "plugin_count": 2,
+            "enabled_plugin_count": 1,
+            "disabled_plugin_count": 1,
+            "findings": [
+                {
+                    "severity": "material_changed",
+                    "code": "plugin.renamed_from_approved",
+                    "file_rel_path": "js/plugins/Renamed.js",
+                    "line": None,
+                    "message": "Plugin renamed",
+                }
+            ],
+        }
+        setup_report = {
+            "base_dir": r"C:\Games\Example\www",
+            "mode": "mv_setup_required",
+            "mv_setup": {"target_root": r"C:\Games\Example\www", "missing": ["support_window_file"], "scope": "full_project"},
+            "mv_compatibility": compat,
+            "engine_status": {"engine": "rpgmaker_mv", "status": "blocked", "issues": []},
+        }
+        setup_summary = summarize_doctor_report(doctor_report_to_parsed(setup_report))
+        self.assertTrue(any("材料已变更" in line for line in setup_summary.facts))
+        self.assertTrue(any("plugin.renamed_from_approved" in line for line in (setup_summary.detail_facts or [])))
+
+        narrative_report = {
+            "base_dir": r"C:\Games\Example\www",
+            "tl_dir": r"C:\Games\Example\www",
+            "tl_exists": True,
+            "mode": "mv_narrative",
+            "counts": {"json_files": 4},
+            "mv_compatibility": compat,
+            "engine_status": {"engine": "rpgmaker_mv", "status": "ready", "issues": []},
+        }
+        narrative_summary = summarize_doctor_report(doctor_report_to_parsed(narrative_report))
+        self.assertTrue(any("[冲突]" in line for line in narrative_summary.facts))
+        self.assertTrue(any("js/plugins/Renamed.js" in line for line in (narrative_summary.detail_facts or [])))
+
+        # P2-4 & P0-2: unsupported compatibility status must block both modes with findings.
+        unsupported_compat = {
+            **compat,
+            "compatibility_status": "unsupported",
+            "findings": [
+                {
+                    "severity": "unsupported",
+                    "code": "engine.mv_mz_mixed",
+                    "file_rel_path": "js/rmmz_managers.js",
+                    "line": None,
+                    "message": "Detected MV/MZ mix",
+                }
+            ],
+        }
+        setup_blocked = summarize_doctor_report(
+            doctor_report_to_parsed({
+                **setup_report,
+                "mv_compatibility": unsupported_compat,
+                "engine_status": {
+                    "engine": "rpgmaker_mv",
+                    "status": "blocked",
+                    "issues": [{"code": "engine.mv.compatibility_unsupported", "message": "Unsupported MV material"}],
+                },
+            })
+        )
+        self.assertEqual(setup_blocked.status, "blocked")
+        self.assertIn("Detected MV/MZ mix", setup_blocked.findings)
+
+        narrative_blocked = summarize_doctor_report(
+            doctor_report_to_parsed({
+                **narrative_report,
+                "mv_compatibility": unsupported_compat,
+            })
+        )
+        self.assertEqual(narrative_blocked.status, "blocked")
+        self.assertIn("Detected MV/MZ mix", narrative_blocked.findings)
+
 
 if __name__ == "__main__":
     unittest.main()
