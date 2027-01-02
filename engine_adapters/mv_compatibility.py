@@ -16,6 +16,7 @@ from pathlib import Path
 import json
 import re
 from typing import Any, Mapping, Sequence
+import unicodedata
 
 from foundation.atomic_io import atomic_write_json, atomic_write_text
 
@@ -74,7 +75,8 @@ _HEADER_COMMENT_VERSION = re.compile(
     re.IGNORECASE,
 )
 _MAX_PLUGIN_METADATA_BYTES = 262_144
-_JS_IDENT_START = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_UNICODE_IDENT_START_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nl"})
+_UNICODE_IDENT_CONTINUE_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nl", "Mn", "Mc", "Nd", "Pc"})
 _JS_NUMBER = re.compile(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)")
 _JS_MULTI_PUNCT = (
     ">>>=", "===", "!==", ">>>", "<<=", ">>=", "**=", "&&=", "||=", "??=", "...",
@@ -89,6 +91,10 @@ _REGEX_BLOCKING_PUNCT = frozenset({")", "]", "++", "--", "."})
 _CONDITION_KEYWORDS = frozenset({"if", "while", "for", "with"})
 _GLOBAL_OBJECTS = frozenset({"window", "globalThis", "self"})
 _BOUNDARY_PUNCT = frozenset({";", ",", ")", "}"})
+_CONTINUATION_PUNCT = frozenset({
+    "+", ".", "?.", "[", "(", "?", "&&", "||", "??", "-", "*", "/", "%", "**",
+    "==", "!=", "===", "!==", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>", ">>>",
+})
 _HEX_ESCAPE = re.compile(r"[0-9a-fA-F]+")
 _STATIC_CLUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("message_window", re.compile(r"\bWindow_Message\b|\bGame_Message\b")),
@@ -289,14 +295,30 @@ def _count_newlines(chunk: str) -> int:
     return count
 
 
+def _is_js_ident_start(ch: str) -> bool:
+    if ch.isascii():
+        return ch in "_$" or "A" <= ch <= "Z" or "a" <= ch <= "z"
+    return unicodedata.category(ch) in _UNICODE_IDENT_START_CATEGORIES
+
+
+def _is_js_ident_continue(ch: str) -> bool:
+    if ch.isascii():
+        return ch in "_$" or "A" <= ch <= "Z" or "a" <= ch <= "z" or "0" <= ch <= "9"
+    return ch in {"\u200c", "\u200d"} or unicodedata.category(ch) in _UNICODE_IDENT_CONTINUE_CATEGORIES
+
+
 def _can_start_regex(
     prev_code: _JsToken | None,
     last_paren_allows_regex: bool,
+    *,
+    prev_is_property: bool = False,
 ) -> tuple[bool, bool]:
     """Return ``(allow_regex, mandatory_regex)`` for a ``/`` token."""
     if prev_code is None:
         return True, True
     if prev_code.kind == "IDENT":
+        if prev_is_property:
+            return False, False
         if prev_code.value in _REGEX_PREFIX_KEYWORDS:
             return True, True
         return False, False
@@ -398,19 +420,21 @@ def _scan_js_tokens(text: str) -> tuple[list[_JsToken], str]:
     i = 0
     line = 1
     prev_code: _JsToken | None = None
+    prev_prev_code: _JsToken | None = None
     paren_allows_regex_stack: list[bool] = []
     last_paren_allows_regex = False
     template_brace_stack: list[int] = []
 
     def emit_code(kind: str, start: int, end: int, tok_line: int) -> None:
-        nonlocal prev_code
+        nonlocal prev_code, prev_prev_code
         tok = _JsToken(kind, text[start:end], start, end, tok_line)
         tokens.append(tok)
+        prev_prev_code = prev_code
         prev_code = tok
 
     while i < n:
         ch = text[i]
-        if ch in " \t\f\v":
+        if ch in " \t\f\v\u00a0\ufeff":
             i += 1
             continue
         if ch == "\r":
@@ -545,8 +569,17 @@ def _scan_js_tokens(text: str) -> tuple[list[_JsToken], str]:
             continue
 
         # Regex literal vs division operator
+        prev_is_property = (
+            prev_prev_code is not None
+            and prev_prev_code.kind == "PUNCT"
+            and prev_prev_code.value in {".", "?."}
+        )
         if ch == "/":
-            allow_regex, mandatory_regex = _can_start_regex(prev_code, last_paren_allows_regex)
+            allow_regex, mandatory_regex = _can_start_regex(
+                prev_code,
+                last_paren_allows_regex,
+                prev_is_property=prev_is_property,
+            )
             if allow_regex:
                 end, matched = _scan_js_regex(text, i)
                 if matched:
@@ -556,16 +589,19 @@ def _scan_js_tokens(text: str) -> tuple[list[_JsToken], str]:
                 if mandatory_regex and not lex_error:
                     lex_error = "unterminated_regex"
 
-        # Identifiers / keywords
-        if ch.isalpha() or ch in "_$":
-            match = _JS_IDENT_START.match(text, i)
-            assert match is not None
-            emit_code("IDENT", match.start(), match.end(), line)
-            i = match.end()
+        # Identifiers / keywords (ECMAScript Unicode start/continue categories)
+        if _is_js_ident_start(ch):
+            start = i
+            i += 1
+            while i < n and _is_js_ident_continue(text[i]):
+                i += 1
+            emit_code("IDENT", start, i, line)
             continue
 
-        # Numeric literals
-        if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
+        # Numeric literals (ASCII digits only)
+        if (ch.isascii() and ch.isdigit()) or (
+            ch == "." and i + 1 < n and text[i + 1].isascii() and text[i + 1].isdigit()
+        ):
             match = _JS_NUMBER.match(text, i)
             if match is not None:
                 emit_code("NUMBER", match.start(), match.end(), line)
@@ -589,6 +625,7 @@ def _scan_js_tokens(text: str) -> tuple[list[_JsToken], str]:
                 prev_code is not None
                 and prev_code.kind == "IDENT"
                 and prev_code.value in _CONDITION_KEYWORDS
+                and not prev_is_property
             )
             paren_allows_regex_stack.append(allows)
         elif ch == ")":
@@ -721,6 +758,8 @@ def _is_rhs_boundary(tokens: list[_JsToken], rhs_index: int) -> bool:
     if nxt.kind == "PUNCT" and nxt.value in _BOUNDARY_PUNCT:
         return True
     if nxt.line > tokens[rhs_index].line:
+        if nxt.kind == "PUNCT" and nxt.value in _CONTINUATION_PUNCT:
+            return False
         return True
     return False
 

@@ -654,6 +654,74 @@ class MvCompatibilityCliTests(unittest.TestCase):
         self.assertEqual(env["status"], "unsupported")
         self.assertEqual(env["result"]["approved_window"]["status"], "invalid")
 
+    def test_cli_unicode_identifiers_pass_and_unreadable_config_classifies_cleanly(self):
+        from tests.support.mv_compatibility_fixtures import sha256_bytes
+        from tests.support.mv_project import review_mv_project
+
+        cfg_file, config, _ = make_mv_project(self.tmp / "r3-unicode")
+        unicode_core = (
+            "// rpg_core.js v1.6.1\n"
+            "const 変数 = 1; const π = 3.14; const café = 1; const e\u0301 = 2;\n"
+            "const d = obj.in / 2 + obj.if(4) / 2;\n"
+            "Utils.RPGMAKER_NAME = 'MV';\n"
+            "Utils.RPGMAKER_VERSION = '1.6.1';\n"
+        ).encode("utf-8")
+        unicode_plugin = (
+            "/*: @plugindesc 日本語プラグイン @version 1.0 @target MV */\n"
+            "const 変数 = 1; const π = 3.14; const café = 1; const e\u0301 = 2;\n"
+        ).encode("utf-8")
+        for root_str in (config["rpgmaker_mv"]["source_root"], config["game_root"]):
+            root_path = Path(root_str)
+            (root_path / "js/rpg_core.js").write_bytes(unicode_core)
+            (root_path / "js/plugins/GALV_MessageStyles.js").write_bytes(unicode_plugin)
+        win_path = Path(config["rpgmaker_mv"]["support_window_file"])
+        win_data = json.loads(win_path.read_text(encoding="utf-8"))
+        win_data["material_sha256"]["js/rpg_core.js"] = sha256_bytes(unicode_core)
+        win_data["material_sha256"]["js/plugins/GALV_MessageStyles.js"] = sha256_bytes(unicode_plugin)
+        win_path.write_text(json.dumps(win_data), encoding="utf-8")
+        review_mv_project(config, cfg_file)
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = batch.main([
+                "mv-compatibility",
+                "--config-file", str(cfg_file),
+                "--output", "json",
+                "--strict-exit-codes",
+            ])
+        self.assertEqual(code, cli_contract.EXIT_OK, buf.getvalue())
+        self.assertEqual(json.loads(buf.getvalue())["status"], "verified")
+
+        with mock.patch.object(runtime, "TRANSLATOR_CONFIG", str(cfg_file)), \
+                mock.patch.object(batch.legacy, "TRANSLATOR_CONFIG", str(cfg_file)), \
+                mock.patch.object(batch.legacy, "BASE_DIR", config["game_root"]), \
+                mock.patch.object(batch.legacy, "TL_DIR", config["game_root"]), \
+                mock.patch.object(runtime, "BASE_DIR", config["game_root"]), \
+                mock.patch.object(runtime, "TL_DIR", config["game_root"]):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                doc_code = batch.main(["doctor", "--config-file", str(cfg_file), "--output", "json", "--strict-exit-codes"])
+        self.assertEqual(doc_code, cli_contract.EXIT_OK, buf.getvalue())
+        doc = json.loads(buf.getvalue())["result"]
+        self.assertEqual(doc["mv_compatibility"]["compatibility_status"], "verified")
+
+        # Deeply nested / unreadable config classifies cleanly as EXIT_USAGE=2 (MV_COMPATIBILITY_CONFIG_INVALID).
+        bad_cfg = self.tmp / "r3-deep-cfg.json"
+        bad_cfg.write_text('{"engine": "rpgmaker_mv"}', encoding="utf-8")
+        with mock.patch("engine_adapters.project_config.json.loads", side_effect=RecursionError("deep cfg")):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                bad_code = batch.main([
+                    "mv-compatibility",
+                    "--config-file", str(bad_cfg),
+                    "--output", "json",
+                    "--strict-exit-codes",
+                ])
+        self.assertEqual(bad_code, cli_contract.EXIT_USAGE, buf.getvalue())
+        bad_env = json.loads(buf.getvalue())
+        self.assertFalse(bad_env["ok"])
+        self.assertEqual(bad_env["error"]["code"], "MV_COMPATIBILITY_CONFIG_INVALID")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1025,6 +1025,70 @@ class MvCompatibilityCoreTests(unittest.TestCase):
             self.assertEqual(report["approved_window"]["status"], "invalid")
             self.assertIn("approved_window.invalid", _finding_codes(report))
 
+    def test_unicode_identifiers_property_division_and_multiline_continuation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            unicode_core = (
+                "// rpg_core.js v1.6.1\n"
+                "const 変数 = 1;\n"
+                "const π = 3.14;\n"
+                "const café = 1;\n"
+                "const e\u0301 = 2;\n"
+                "const a\u200db = 3;\n"
+                "const obj = { in: 4, of: 6, if(v) { return v; } };\n"
+                "const d1 = obj.in / 2;\n"
+                "const d2 = obj?.of / 3;\n"
+                "const d3 = obj.if(10) / 2;\n"
+                "const foo\u0301Utils = { RPGMAKER_NAME: 'MZ' };\n"
+                "foo\u0301Utils.RPGMAKER_NAME = 'MZ';\n"
+                "Utils.RPGMAKER_NAME = 'MV'\n"
+                "Utils.RPGMAKER_VERSION = '1.6.1'\n"
+            ).encode("utf-8")
+            unicode_plugin = (
+                "/*: @plugindesc 多言語プラグイン @version 1.0 @target MV */\n"
+                "const 変数 = 'ok';\n"
+                "const π = 3.14159;\n"
+                "const café = obj.in / 2;\n"
+                "const e\u0301 = obj.if(4) / 2;\n"
+            ).encode("utf-8")
+            ok_dir = base / "unicode-ok"
+            built = build_synthetic_mv_project(
+                ok_dir,
+                plugins=[{"name": "JP_Helper", "status": True, "parameters": {}}],
+                plugin_files={"js/plugins/JP_Helper.js": unicode_plugin},
+                extra_files={"js/rpg_core.js": unicode_core},
+                write_approved_window=True,
+            )
+            win_data = json.loads(built["approved_window_path"].read_text(encoding="utf-8"))
+            win_data["material_sha256"]["js/rpg_core.js"] = sha256_bytes(unicode_core)
+            built["approved_window_path"].write_text(json.dumps(win_data), encoding="utf-8")
+
+            report = inspect_mv_compatibility(ok_dir, approved_window_file=built["approved_window_path"])
+            self.assertEqual(report["compatibility_status"], STATUS_VERIFIED)
+            self.assertFalse(report["engine_assessment"]["mv_mz_mixed"])
+            self.assertEqual(report["core_summary"]["resolved_version"], "1.6.1")
+            self.assertNotIn("core.js_lex_unreliable", _finding_codes(report))
+
+            # Corrupted non-ASCII plugins.js fails closed as plugins_registry.parse_error (never AssertionError).
+            bad_reg = base / "bad-plugins-jp"
+            build_synthetic_mv_project(
+                bad_reg,
+                plugins_js_bytes="const 変数 = 1; var $plugins = [];\n".encode("utf-8"),
+            )
+            r_bad_reg = inspect_mv_compatibility(bad_reg)
+            self.assertEqual(r_bad_reg["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("plugins_registry.parse_error", _finding_codes(r_bad_reg))
+
+            # Multi-line RHS continuation fails conservatively as unresolvable.
+            ml_dir = base / "multiline-concat"
+            build_synthetic_mv_project(
+                ml_dir,
+                extra_files={"js/rpg_core.js": b"Utils.RPGMAKER_NAME = 'M'\n+ 'Z';\n"},
+            )
+            r_ml = inspect_mv_compatibility(ml_dir)
+            self.assertEqual(r_ml["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("core.engine_declaration_unresolvable", _finding_codes(r_ml))
+
 
 if __name__ == "__main__":
     unittest.main()

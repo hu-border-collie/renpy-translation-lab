@@ -806,6 +806,7 @@ class MvAdapterRound2CompatibilityTests(unittest.TestCase):
             for label, bad_core in (
                 ("non_literal", b"Utils.RPGMAKER_NAME = getEngine();\n"),
                 ("unterminated_comment", b"Utils.RPGMAKER_NAME = 'MV';\n/* unclosed\n"),
+                ("multiline_concat", b"Utils.RPGMAKER_NAME = 'M'\n+ 'Z';\n"),
             ):
                 with self.subTest(bad=label):
                     bsrc, btgt, bwin = self._make_pair(base / label, core_bytes=bad_core)
@@ -813,6 +814,42 @@ class MvAdapterRound2CompatibilityTests(unittest.TestCase):
                         RpgMakerMvAdapter(bwin).discover_project(
                             ProjectDiscoveryRequest(str(bsrc), str(btgt), "schinese")
                         )
+
+    def test_adapter_accepts_unicode_identifiers_and_fails_closed_on_bad_unicode_plugins_js(self):
+        from tests.support.mv_compatibility_fixtures import build_synthetic_mv_project, sha256_bytes
+        from engine_adapters.project_config import load_approved_support_window
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            unicode_core = (
+                "const 変数 = 1; const π = 3.14; const café = 1; const e\u0301 = 2;\n"
+                "const d = obj.in / 2 + obj.if(4) / 2;\n"
+                "Utils.RPGMAKER_NAME = 'MV';\n"
+            ).encode("utf-8")
+            unicode_plugin = (
+                "/*: @plugindesc 日本語プラグイン @version 1.0 @target MV */\n"
+                "const 変数 = 1; const π = 3.14; const café = 1; const e\u0301 = 2;\n"
+            ).encode("utf-8")
+            src, tgt, window = self._make_pair(
+                base / "unicode-ok", core_bytes=unicode_core, plugin_bytes=unicode_plugin
+            )
+            project = RpgMakerMvAdapter(window).discover_project(
+                ProjectDiscoveryRequest(str(src), str(tgt), "schinese")
+            )
+            self.assertEqual(project.engine, "rpgmaker_mv")
+
+            bad_src, bad_tgt = base / "bad-src", base / "bad-tgt"
+            bad_reg = "const 変数 = 1; var $plugins = [];\n".encode("utf-8")
+            built = build_synthetic_mv_project(bad_src, plugins_js_bytes=bad_reg, write_approved_window=True)
+            build_synthetic_mv_project(bad_tgt, plugins_js_bytes=bad_reg)
+            win_data = json.loads(built["approved_window_path"].read_text(encoding="utf-8"))
+            win_data["material_sha256"]["js/plugins.js"] = sha256_bytes(bad_reg)
+            built["approved_window_path"].write_text(json.dumps(win_data), encoding="utf-8")
+            bad_window = load_approved_support_window(built["approved_window_path"])
+            with self.assertRaises(WritebackPlanError):
+                RpgMakerMvAdapter(bad_window).discover_project(
+                    ProjectDiscoveryRequest(str(bad_src), str(bad_tgt), "schinese")
+                )
 
 
 if __name__ == "__main__":

@@ -22990,8 +22990,16 @@ def _run_mv_compatibility(args, config_file):
         if window_path:
             protected_paths.append(window_path)
     else:
-        config = read_project_configuration(config_file)
-        setup = mv_project_setup_status(config, config_file)
+        try:
+            config = read_project_configuration(config_file)
+            setup = mv_project_setup_status(config, config_file)
+        except (ValueError, OSError, RecursionError) as exc:
+            raise cli_contract.MachineContractError(
+                str(exc),
+                code_name='MV_COMPATIBILITY_CONFIG_INVALID',
+                suggested_action='check_translator_config',
+                semantic_exit_code=cli_contract.EXIT_USAGE,
+            ) from exc
         source = str(setup.get('source_root') or '').strip()
         target = str(setup.get('target_root') or '').strip()
         if source and os.path.isdir(source):
