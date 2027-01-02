@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -40,6 +41,8 @@ class MvProjectSetupDialog(QDialog):
     def __init__(self, parent=None, *, config: dict, config_file: str | Path, target_root: str):
         super().__init__(parent)
         self.config_file = Path(config_file)
+        self._raw_config = copy.deepcopy(dict(config))
+        self._raw_target_root = str(target_root or "")
         self.config = resolve_project_configuration(
             {**config, "engine": "rpgmaker_mv"}, self.config_file
         )
@@ -200,6 +203,7 @@ class MvProjectSetupDialog(QDialog):
         if report is None:
             return None
         protected = [
+            self._raw_target_root,
             self.source_edit.text().strip(),
             self.target_edit.text().strip(),
             self.window_edit.text().strip(),
@@ -210,6 +214,7 @@ class MvProjectSetupDialog(QDialog):
                 output_dir,
                 protected_paths=[item for item in protected if item],
                 config_file=self.config_file,
+                raw_config=self._raw_config,
             )
         except (ValueError, OSError) as exc:
             self.error_label.setText(str(exc))

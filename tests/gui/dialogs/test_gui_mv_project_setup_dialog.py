@@ -125,3 +125,47 @@ class MvProjectSetupDialogTests(unittest.TestCase):
             self.assertIsNone(result)
             self.assertFalse(target_export.exists())
             self.assertIn("independent", dialog.error_label.text())
+
+    def test_export_protects_outer_package_and_original_work_roots(self):
+        import os
+        from tests.support.mv_compatibility_fixtures import build_synthetic_mv_project
+
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as other_cwd:
+            root = Path(temporary).resolve()
+            ow = root / "ow"
+            built = build_synthetic_mv_project(ow, layout="original_work", write_approved_window=True)
+            (ow / "package.json").write_text('{"name":"gui-ow"}\n', encoding="utf-8")
+            cfg = {
+                "engine": "rpgmaker_mv",
+                "game_root": "ow",
+                "rpgmaker_mv": {
+                    "source_root": "ow/original",
+                    "support_window_file": str(built["approved_window_path"]),
+                },
+            }
+            cfg_file = root / "translator_config.json"
+            cfg_file.write_text(json.dumps(cfg), encoding="utf-8")
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(other_cwd)
+                dialog = MvProjectSetupDialog(
+                    config=cfg, config_file=cfg_file, target_root="ow"
+                )
+                self.addCleanup(dialog.deleteLater)
+                for blocked_dir in (ow / "out", ow / "work" / "out", ow / "original" / "out"):
+                    res = dialog.export_compatibility_package(blocked_dir)
+                    self.assertIsNone(res)
+                    self.assertFalse(blocked_dir.exists())
+                    self.assertIn("independent", dialog.error_label.text())
+                ok_dir = root / "compat-out"
+                res_ok = dialog.export_compatibility_package(ok_dir)
+            finally:
+                os.chdir(old_cwd)
+
+            self.assertIsNotNone(res_ok)
+            self.assertTrue((ok_dir / "compatibility_report.json").is_file())
+            self.assertEqual(
+                json.loads((ow / "package.json").read_text(encoding="utf-8")),
+                {"name": "gui-ow"},
+            )

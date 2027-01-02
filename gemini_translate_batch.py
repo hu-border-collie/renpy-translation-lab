@@ -22983,9 +22983,10 @@ def _run_mv_compatibility(args, config_file):
         protected_paths.append(previous_report)
 
     if explicit_root:
-        target_dir = explicit_root
+        target_dir = str(Path(explicit_root).expanduser().resolve())
         window_path = explicit_window
         effective_config_file = None
+        protected_paths.append(target_dir)
         if window_path:
             protected_paths.append(window_path)
     else:
@@ -30924,6 +30925,10 @@ def _collect_output_file_protected_paths(args):
         if previous_report:
             add_path(str(Path(previous_report).expanduser().resolve()))
         if effective_cfg and os.path.isfile(effective_cfg):
+            from engine_adapters.mv_compatibility import _read_raw_config_mv_paths
+            _raw_dirs, raw_files = _read_raw_config_mv_paths(effective_cfg)
+            for raw_file in raw_files:
+                add_path(str(raw_file))
             try:
                 from engine_adapters.project_config import read_project_configuration
                 from engine_adapters.project_setup import mv_project_setup_status
@@ -31056,54 +31061,24 @@ def _collect_output_file_protected_paths(args):
 
 
 def _collect_mv_compatibility_protected_roots(args):
-    """Collect game/source/target directory trees that --output-file must never enter."""
-    from engine_adapters.mv_compatibility import locate_mv_content_root
+    """Collect raw declared, content, and outer MV package roots that --output-file must never enter."""
+    from engine_adapters.mv_compatibility import collect_mv_protected_roots
 
-    roots = []
-    seen = set()
-
-    def add_root(raw_path, *, base_config=None):
-        text = str(raw_path or '').strip()
-        if not text:
-            return
+    raw_explicit = str(getattr(args, 'game_root', '') or '').strip()
+    raw_paths = []
+    if raw_explicit:
         try:
-            candidate = Path(text).expanduser()
-            if not candidate.is_absolute() and base_config is not None:
-                candidate = Path(base_config).resolve().parent / candidate
-            resolved = candidate.resolve()
+            raw_paths.append(Path(raw_explicit).expanduser().resolve())
         except OSError:
-            return
-        if resolved not in seen and resolved.is_dir():
-            seen.add(resolved)
-            roots.append(resolved)
-            try:
-                loc = locate_mv_content_root(resolved)
-                content = Path(loc['content_root']).resolve()
-                if content not in seen and content.is_dir():
-                    seen.add(content)
-                    roots.append(content)
-            except (ValueError, OSError):
-                pass
-
-    add_root(getattr(args, 'game_root', ''))
+            pass
     config_file_arg = getattr(args, 'config_file', None)
     effective_cfg = (
         str(config_file_arg.expanduser())
         if config_file_arg is not None
         else str(getattr(legacy, 'TRANSLATOR_CONFIG', '') or '')
     )
-    if effective_cfg and os.path.isfile(effective_cfg):
-        try:
-            from engine_adapters.project_config import read_project_configuration
-            from engine_adapters.project_setup import mv_project_setup_status
-            cfg_data = read_project_configuration(effective_cfg)
-            setup_data = mv_project_setup_status(cfg_data, effective_cfg)
-            add_root(setup_data.get('source_root'), base_config=effective_cfg)
-            add_root(setup_data.get('target_root'), base_config=effective_cfg)
-            add_root(cfg_data.get('game_root'), base_config=effective_cfg)
-        except (OSError, ValueError, TypeError):
-            pass
-    return roots
+    cfg_for_roots = effective_cfg if (effective_cfg and os.path.isfile(effective_cfg)) else None
+    return collect_mv_protected_roots(raw_paths, config_file=cfg_for_roots)
 
 
 def _find_output_file_path_conflict(args, output_target):

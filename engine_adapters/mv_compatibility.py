@@ -9,6 +9,7 @@ materials can never silently become approved.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
@@ -59,18 +60,36 @@ _AT_VERSION = re.compile(
     r"@version\s+v?(?P<ver>\d+\.\d+(?:\.\d+)*(?:[A-Za-z0-9._-]*)?)",
     re.IGNORECASE,
 )
-_AT_TARGET = re.compile(r"(?:^|[\s*/])@target[ \t]+([^@\r\n*;]+)", re.IGNORECASE)
+_AT_TARGET = re.compile(r"(?:^|[ \t])@target[ \t]+([^@\r\n*;]+)", re.IGNORECASE)
 _AT_AUTHOR = re.compile(r"@author\s+([^\r\n*]+)", re.IGNORECASE)
 _AT_PLUGINDESC = re.compile(r"@plugindesc\s+([^\r\n*]+)", re.IGNORECASE)
 _AT_HELP_OR_PARAM = re.compile(r"(?:^|[\s*/])@(?:help|param)\b", re.IGNORECASE)
+_AT_HELP_ONLY = re.compile(r"(?:^|[ \t])@help(?=$|[ \t:])", re.IGNORECASE)
+_PLUGIN_HEADER_OPEN = re.compile(r"^/\*:[A-Za-z0-9_-]*(?=$|\s|\*/)")
+_TARGET_LINE_START = re.compile(r"^@target[ \t]+", re.IGNORECASE)
+_LEADING_COMMENT_STARS = re.compile(r"^[ \t]*\*+[ \t]*")
 _ENGINE_VERSION_PREFIX = re.compile(r"(?:rpg\s*maker\s*(?:mv|mz)|\b(?:mv|mz))\s*$", re.IGNORECASE)
 _HEADER_COMMENT_VERSION = re.compile(
     r"(?:\bversion\b|\bver\.?|\bv(?=\d))[\s:=]*v?(?P<ver>\d+\.\d+(?:\.\d+)*(?:[A-Za-z0-9._-]*)?)",
     re.IGNORECASE,
 )
 _MAX_PLUGIN_METADATA_BYTES = 262_144
-_UTILS_NAME = re.compile(r"""Utils\.RPGMAKER_NAME\s*=\s*(['"])([^'"]+)\1""")
-_UTILS_VERSION = re.compile(r"""Utils\.RPGMAKER_VERSION\s*=\s*(['"])([^'"]+)\1""")
+_JS_IDENT_START = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_JS_NUMBER = re.compile(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)")
+_JS_MULTI_PUNCT = (
+    ">>>=", "===", "!==", ">>>", "<<=", ">>=", "**=", "&&=", "||=", "??=", "...",
+    "==", "!=", "<=", ">=", "++", "--", "&&", "||", "??", "?.", "=>", "**",
+    "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+)
+_REGEX_PREFIX_KEYWORDS = frozenset({
+    "return", "case", "throw", "in", "of", "typeof", "void", "delete",
+    "new", "else", "do", "yield", "await", "instanceof",
+})
+_REGEX_BLOCKING_PUNCT = frozenset({")", "]", "++", "--", "."})
+_CONDITION_KEYWORDS = frozenset({"if", "while", "for", "with"})
+_GLOBAL_OBJECTS = frozenset({"window", "globalThis", "self"})
+_BOUNDARY_PUNCT = frozenset({";", ",", ")", "}"})
+_HEX_ESCAPE = re.compile(r"[0-9a-fA-F]+")
 _STATIC_CLUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("message_window", re.compile(r"\bWindow_Message\b|\bGame_Message\b")),
     ("choice_window", re.compile(r"\bWindow_ChoiceList\b|\bsetupChoices\b")),
@@ -244,65 +263,441 @@ def _validate_contained_dir(
     return True, True, ""
 
 
-def _strip_js_comments_preserve_lines(text: str) -> str:
-    """Replace JS ``//`` and ``/* */`` comments with spaces, keeping line breaks intact."""
-    out: list[str] = []
+@dataclass(frozen=True)
+class _JsToken:
+    kind: str
+    value: str
+    start: int
+    end: int
+    line: int
+
+
+def _count_newlines(chunk: str) -> int:
+    count = 0
+    idx = 0
+    n = len(chunk)
+    while idx < n:
+        ch = chunk[idx]
+        if ch == "\r":
+            count += 1
+            if idx + 1 < n and chunk[idx + 1] == "\n":
+                idx += 2
+                continue
+        elif ch == "\n":
+            count += 1
+        idx += 1
+    return count
+
+
+def _can_start_regex(
+    prev_code: _JsToken | None,
+    last_paren_allows_regex: bool,
+) -> tuple[bool, bool]:
+    """Return ``(allow_regex, mandatory_regex)`` for a ``/`` token."""
+    if prev_code is None:
+        return True, True
+    if prev_code.kind == "IDENT":
+        if prev_code.value in _REGEX_PREFIX_KEYWORDS:
+            return True, True
+        return False, False
+    if prev_code.kind == "PUNCT":
+        if prev_code.value == ")":
+            return (True, True) if last_paren_allows_regex else (False, False)
+        if prev_code.value == "}":
+            # After a block `}` a regex may begin a new statement, or `/` may
+            # divide an object/function expression. Try regex speculatively.
+            return True, False
+        if prev_code.value in _REGEX_BLOCKING_PUNCT:
+            return False, False
+        return True, True
+    return False, False
+
+
+def _scan_js_regex(text: str, start: int) -> tuple[int, bool]:
+    """Scan a single-line JS regex literal starting at ``start`` (pointing at ``/``)."""
     n = len(text)
-    i = 0
-    quote: str | None = None
+    i = start + 1
+    in_class = False
     while i < n:
         ch = text[i]
-        if quote is not None:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
+        if ch in "\r\n":
+            return start, False
+        if ch == "\\":
+            if i + 1 >= n or text[i + 1] in "\r\n":
+                return start, False
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+        else:
+            if ch == "[":
+                in_class = True
+            elif ch == "/":
+                i += 1
+                while i < n and text[i].isascii() and text[i].isalpha():
+                    i += 1
+                return i, True
+        i += 1
+    return start, False
+
+
+def _scan_js_template_segment(
+    text: str,
+    start: int,
+    *,
+    opening_backtick: bool,
+) -> tuple[int, bool, bool, int]:
+    """Scan a template literal chunk until closing `` ` `` or ``${``.
+
+    Returns ``(end_pos, opened_expr, terminated, newline_delta)``.
+    """
+    n = len(text)
+    i = start + (1 if opening_backtick else 0)
+    newlines = 0
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            if i + 1 < n:
+                nxt = text[i + 1]
+                if nxt == "\r":
+                    newlines += 1
+                    if i + 2 < n and text[i + 2] == "\n":
+                        i += 3
+                        continue
+                elif nxt == "\n":
+                    newlines += 1
                 i += 2
                 continue
-            if ch == quote:
-                quote = None
-            elif ch == "\n" and quote in {"'", '"'}:
-                # Unclosed single/double quote cannot span lines in JS.
-                quote = None
+            return n, False, False, newlines
+        if ch == "`":
+            return i + 1, False, True, newlines
+        if ch == "$" and i + 1 < n and text[i + 1] == "{":
+            return i, True, True, newlines
+        if ch == "\r":
+            newlines += 1
+            if i + 1 < n and text[i + 1] == "\n":
+                i += 2
+                continue
+        elif ch == "\n":
+            newlines += 1
+        i += 1
+    return n, False, False, newlines
+
+
+def _scan_js_tokens(text: str) -> tuple[list[_JsToken], str]:
+    """Bounded, deterministic, non-recursive static JS lexer (never executes JS).
+
+    Distinguishes comments, strings, template literals (including ``${...}``),
+    regex literals (with ``[...]`` classes and ``\\/`` escapes), identifiers,
+    numbers, and punctuation in O(N) time.
+    """
+    tokens: list[_JsToken] = []
+    lex_error = ""
+    n = len(text)
+    i = 0
+    line = 1
+    prev_code: _JsToken | None = None
+    paren_allows_regex_stack: list[bool] = []
+    last_paren_allows_regex = False
+    template_brace_stack: list[int] = []
+
+    def emit_code(kind: str, start: int, end: int, tok_line: int) -> None:
+        nonlocal prev_code
+        tok = _JsToken(kind, text[start:end], start, end, tok_line)
+        tokens.append(tok)
+        prev_code = tok
+
+    while i < n:
+        ch = text[i]
+        if ch in " \t\f\v":
             i += 1
             continue
-        if ch in {"'", '"', "`"}:
-            quote = ch
-            out.append(ch)
+        if ch == "\r":
+            line += 1
+            i += 2 if i + 1 < n and text[i + 1] == "\n" else 1
+            continue
+        if ch == "\n":
+            line += 1
             i += 1
             continue
+
+        # Comments
         if ch == "/" and i + 1 < n:
             nxt = text[i + 1]
             if nxt == "/":
-                out.append("  ")
+                start = i
+                tok_line = line
                 i += 2
                 while i < n and text[i] not in "\r\n":
-                    out.append(" ")
                     i += 1
+                tokens.append(_JsToken("COMMENT_LINE", text[start:i], start, i, tok_line))
                 continue
             if nxt == "*":
-                out.append("  ")
+                start = i
+                tok_line = line
                 i += 2
+                closed = False
                 while i < n:
                     if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                        out.append("  ")
                         i += 2
+                        closed = True
                         break
-                    out.append(text[i] if text[i] in "\r\n" else " ")
+                    if text[i] == "\r":
+                        line += 1
+                        i += 2 if i + 1 < n and text[i + 1] == "\n" else 1
+                        continue
+                    if text[i] == "\n":
+                        line += 1
                     i += 1
+                if not closed and not lex_error:
+                    lex_error = "unterminated_block_comment"
+                tokens.append(_JsToken("COMMENT_BLOCK", text[start:i], start, i, tok_line))
                 continue
-        out.append(ch)
+
+        # Single/double-quoted string literals
+        if ch in {"'", '"'}:
+            start = i
+            tok_line = line
+            quote = ch
+            i += 1
+            closed = False
+            while i < n:
+                cur = text[i]
+                if cur == "\\":
+                    if i + 1 < n:
+                        esc = text[i + 1]
+                        if esc == "\r":
+                            line += 1
+                            i += 3 if i + 2 < n and text[i + 2] == "\n" else 2
+                            continue
+                        if esc == "\n":
+                            line += 1
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                if cur == quote:
+                    i += 1
+                    closed = True
+                    break
+                if cur in "\r\n":
+                    break
+                i += 1
+            if not closed and not lex_error:
+                lex_error = "unterminated_string"
+            emit_code("STRING", start, i, tok_line)
+            continue
+
+        # Backtick template literals
+        if ch == "`":
+            start = i
+            tok_line = line
+            end, opened_expr, terminated, nl_delta = _scan_js_template_segment(
+                text, i, opening_backtick=True
+            )
+            line += nl_delta
+            if not terminated and not lex_error:
+                lex_error = "unterminated_template"
+            if opened_expr:
+                emit_code("TEMPLATE_HEAD", start, end, tok_line)
+                expr_tok_line = line
+                emit_code("PUNCT", end, end + 2, expr_tok_line)
+                template_brace_stack.append(0)
+                i = end + 2
+            else:
+                emit_code("TEMPLATE", start, end, tok_line)
+                i = end
+            continue
+
+        # Closing brace may resume an enclosing template literal
+        if ch == "}" and template_brace_stack:
+            if template_brace_stack[-1] > 0:
+                template_brace_stack[-1] -= 1
+                emit_code("PUNCT", i, i + 1, line)
+                i += 1
+                continue
+            template_brace_stack.pop()
+            emit_code("PUNCT", i, i + 1, line)
+            seg_start = i + 1
+            seg_line = line
+            end, opened_expr, terminated, nl_delta = _scan_js_template_segment(
+                text, seg_start, opening_backtick=False
+            )
+            line += nl_delta
+            if not terminated and not lex_error:
+                lex_error = "unterminated_template"
+            if opened_expr:
+                emit_code("TEMPLATE_MIDDLE", seg_start, end, seg_line)
+                emit_code("PUNCT", end, end + 2, line)
+                template_brace_stack.append(0)
+                i = end + 2
+            else:
+                emit_code("TEMPLATE_TAIL", seg_start, end, seg_line)
+                i = end
+            continue
+
+        # Opening brace inside a template expression increments nested depth
+        if ch == "{" and template_brace_stack:
+            template_brace_stack[-1] += 1
+            emit_code("PUNCT", i, i + 1, line)
+            i += 1
+            continue
+
+        # Regex literal vs division operator
+        if ch == "/":
+            allow_regex, mandatory_regex = _can_start_regex(prev_code, last_paren_allows_regex)
+            if allow_regex:
+                end, matched = _scan_js_regex(text, i)
+                if matched:
+                    emit_code("REGEX", i, end, line)
+                    i = end
+                    continue
+                if mandatory_regex and not lex_error:
+                    lex_error = "unterminated_regex"
+
+        # Identifiers / keywords
+        if ch.isalpha() or ch in "_$":
+            match = _JS_IDENT_START.match(text, i)
+            assert match is not None
+            emit_code("IDENT", match.start(), match.end(), line)
+            i = match.end()
+            continue
+
+        # Numeric literals
+        if ch.isdigit() or (ch == "." and i + 1 < n and text[i + 1].isdigit()):
+            match = _JS_NUMBER.match(text, i)
+            if match is not None:
+                emit_code("NUMBER", match.start(), match.end(), line)
+                i = match.end()
+                continue
+
+        # Multi-character punctuation
+        matched_multi = ""
+        for op in _JS_MULTI_PUNCT:
+            if text.startswith(op, i):
+                matched_multi = op
+                break
+        if matched_multi:
+            emit_code("PUNCT", i, i + len(matched_multi), line)
+            i += len(matched_multi)
+            continue
+
+        # Track parenthesis context for if/while/for/with regex disambiguation
+        if ch == "(":
+            allows = (
+                prev_code is not None
+                and prev_code.kind == "IDENT"
+                and prev_code.value in _CONDITION_KEYWORDS
+            )
+            paren_allows_regex_stack.append(allows)
+        elif ch == ")":
+            last_paren_allows_regex = paren_allows_regex_stack.pop() if paren_allows_regex_stack else False
+        emit_code("PUNCT", i, i + 1, line)
         i += 1
+
+    if template_brace_stack and not lex_error:
+        lex_error = "unterminated_template"
+    return tokens, lex_error
+
+
+def _decode_js_string_literal(raw: str) -> str:
+    """Decode a quoted JS string or static template literal without executing JS."""
+    if len(raw) < 2:
+        return ""
+    quote = raw[0]
+    if quote not in {"'", '"', "`"} or raw[-1] != quote:
+        return ""
+    inner = raw[1:-1]
+    out: list[str] = []
+    i = 0
+    n = len(inner)
+    simple_escapes = {
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "b": "\b",
+        "f": "\f",
+        "v": "\v",
+        "0": "\0",
+        "\\": "\\",
+        "'": "'",
+        '"': '"',
+        "`": "`",
+    }
+    while i < n:
+        ch = inner[i]
+        if ch != "\\" or i + 1 >= n:
+            out.append(ch)
+            i += 1
+            continue
+        nxt = inner[i + 1]
+        if nxt == "\r":
+            i += 3 if i + 2 < n and inner[i + 2] == "\n" else 2
+            continue
+        if nxt == "\n":
+            i += 2
+            continue
+        if nxt in simple_escapes:
+            out.append(simple_escapes[nxt])
+            i += 2
+            continue
+        if nxt == "x" and i + 3 < n:
+            hex_part = inner[i + 2:i + 4]
+            if _HEX_ESCAPE.fullmatch(hex_part):
+                out.append(chr(int(hex_part, 16)))
+                i += 4
+                continue
+        if nxt == "u" and i + 2 < n:
+            if inner[i + 2] == "{":
+                close = inner.find("}", i + 3)
+                if close != -1:
+                    hex_part = inner[i + 3:close]
+                    if _HEX_ESCAPE.fullmatch(hex_part):
+                        codepoint = int(hex_part, 16)
+                        if 0 <= codepoint <= 0x10FFFF:
+                            out.append(chr(codepoint))
+                            i = close + 1
+                            continue
+            elif i + 5 < n:
+                hex_part = inner[i + 2:i + 6]
+                if _HEX_ESCAPE.fullmatch(hex_part):
+                    out.append(chr(int(hex_part, 16)))
+                    i += 6
+                    continue
+        out.append(nxt)
+        i += 2
+    return "".join(out)
+
+
+def _strip_js_comments_preserve_lines(text: str, *, strict: bool = False) -> str:
+    """Replace JS ``//`` and ``/* */`` comments with spaces, keeping lines, strings, and regexes intact."""
+    tokens, lex_error = _scan_js_tokens(text)
+    if strict and lex_error:
+        raise ValueError(lex_error)
+    comment_tokens = [tok for tok in tokens if tok.kind in {"COMMENT_LINE", "COMMENT_BLOCK"}]
+    if not comment_tokens:
+        return text
+    out: list[str] = []
+    pos = 0
+    for tok in comment_tokens:
+        if tok.start > pos:
+            out.append(text[pos:tok.start])
+        out.append("".join(ch if ch in "\r\n" else " " for ch in text[tok.start:tok.end]))
+        pos = tok.end
+    if pos < len(text):
+        out.append(text[pos:])
     return "".join(out)
 
 
 def extract_plugins_registry_json(text: str) -> list[Any]:
     """Strictly parse a comment-only-wrapped ``var $plugins = [...]`` registry.
 
-    Strips JS comments first and rejects commented-out arrays, leading/trailing
-    non-comment executable statements, duplicate JSON keys, non-finite numbers,
-    non-list values, and excessive nesting.
+    Strips JS comments first and rejects commented-out arrays, unterminated
+    lexical constructs, leading/trailing non-comment executable statements,
+    duplicate JSON keys, non-finite numbers, non-list values, and excessive nesting.
     """
-    stripped = _strip_js_comments_preserve_lines(text)
+    stripped = _strip_js_comments_preserve_lines(text, strict=True)
     match = _PLUGINS_ASSIGN_PATTERN.fullmatch(stripped)
     if not match:
         raise ValueError("missing_var_plugins_array_or_unexpected_code")
@@ -319,92 +714,211 @@ def extract_plugins_registry_json(text: str) -> list[Any]:
     return parsed
 
 
+def _is_rhs_boundary(tokens: list[_JsToken], rhs_index: int) -> bool:
+    if rhs_index + 1 >= len(tokens):
+        return True
+    nxt = tokens[rhs_index + 1]
+    if nxt.kind == "PUNCT" and nxt.value in _BOUNDARY_PUNCT:
+        return True
+    if nxt.line > tokens[rhs_index].line:
+        return True
+    return False
+
+
+def inspect_core_script_declarations(text: str, rel_path: str) -> dict[str, Any]:
+    """Statically inspect a core JS file using the deterministic lexer.
+
+    Header versions are read only from leading JS comment tokens (lines 1..80).
+    ``Utils.RPGMAKER_NAME`` and ``Utils.RPGMAKER_VERSION`` are matched only on
+    real code assignments with literal string RHS values; non-literal
+    ``RPGMAKER_NAME`` assignments and lexical failures are reported conservatively.
+    """
+    tokens, lex_error = _scan_js_tokens(text)
+    version_decls: list[dict[str, Any]] = []
+    engine_names: list[dict[str, Any]] = []
+    unresolvable_engine_assignments: list[dict[str, Any]] = []
+
+    for tok in tokens:
+        if tok.kind not in {"COMMENT_LINE", "COMMENT_BLOCK"}:
+            continue
+        if tok.line > 80:
+            break
+        for offset, raw_line in enumerate(tok.value.splitlines()):
+            line_no = tok.line + offset
+            if line_no > 80:
+                break
+            for match in _HEADER_CORE_VERSION.finditer(raw_line):
+                source = "mz_header_comment" if match.group("kind").lower() == "rmmz" else "header_comment"
+                version_decls.append({
+                    "file_rel_path": rel_path,
+                    "source": source,
+                    "value": match.group("ver"),
+                    "line": line_no,
+                })
+            for match in _AT_VERSION.finditer(raw_line):
+                version_decls.append({
+                    "file_rel_path": rel_path,
+                    "source": "header_tag:@version",
+                    "value": match.group("ver"),
+                    "line": line_no,
+                })
+
+    code_tokens = [tok for tok in tokens if tok.kind not in {"COMMENT_LINE", "COMMENT_BLOCK"}]
+    count = len(code_tokens)
+    for idx in range(count - 3):
+        t0, t1, t2, t3 = code_tokens[idx], code_tokens[idx + 1], code_tokens[idx + 2], code_tokens[idx + 3]
+        if (
+            t0.kind != "IDENT"
+            or t0.value != "Utils"
+            or t1.kind != "PUNCT"
+            or t1.value != "."
+            or t2.kind != "IDENT"
+            or t2.value not in {"RPGMAKER_NAME", "RPGMAKER_VERSION"}
+            or t3.kind != "PUNCT"
+            or t3.value != "="
+        ):
+            continue
+        if idx > 0 and code_tokens[idx - 1].kind == "PUNCT" and code_tokens[idx - 1].value == ".":
+            is_global_prefix = (
+                idx >= 2
+                and code_tokens[idx - 2].kind == "IDENT"
+                and code_tokens[idx - 2].value in _GLOBAL_OBJECTS
+            )
+            if not is_global_prefix:
+                continue
+
+        rhs_idx = idx + 4
+        if rhs_idx >= count:
+            if t2.value == "RPGMAKER_NAME":
+                unresolvable_engine_assignments.append({
+                    "file_rel_path": rel_path,
+                    "line": t2.line,
+                    "reason": "missing_rhs",
+                })
+            continue
+        rhs = code_tokens[rhs_idx]
+        if rhs.kind in {"STRING", "TEMPLATE"} and _is_rhs_boundary(code_tokens, rhs_idx):
+            decoded = _decode_js_string_literal(rhs.value)
+            if t2.value == "RPGMAKER_NAME":
+                engine_names.append({
+                    "file_rel_path": rel_path,
+                    "source": "runtime_constant:Utils.RPGMAKER_NAME",
+                    "value": decoded,
+                    "line": t2.line,
+                })
+            else:
+                version_decls.append({
+                    "file_rel_path": rel_path,
+                    "source": "runtime_constant:Utils.RPGMAKER_VERSION",
+                    "value": decoded,
+                    "line": t2.line,
+                })
+        elif t2.value == "RPGMAKER_NAME":
+            unresolvable_engine_assignments.append({
+                "file_rel_path": rel_path,
+                "line": t2.line,
+                "reason": "non_literal_assignment",
+            })
+
+    return {
+        "version_declarations": version_decls,
+        "engine_declarations": engine_names,
+        "lex_error": lex_error,
+        "unresolvable_engine_assignments": unresolvable_engine_assignments,
+    }
+
+
 def extract_core_engine_and_version_declarations(
     text: str,
     rel_path: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Extract header version declarations and active (non-commented) core constants."""
-    version_decls: list[dict[str, Any]] = []
-    engine_names: list[dict[str, Any]] = []
-
-    for line_no, line in _leading_comment_lines(text, 80):
-        for match in _HEADER_CORE_VERSION.finditer(line):
-            source = "mz_header_comment" if match.group("kind").lower() == "rmmz" else "header_comment"
-            version_decls.append({
-                "file_rel_path": rel_path,
-                "source": source,
-                "value": match.group("ver"),
-                "line": line_no,
-            })
-        for match in _AT_VERSION.finditer(line):
-            version_decls.append({
-                "file_rel_path": rel_path,
-                "source": "header_tag:@version",
-                "value": match.group("ver"),
-                "line": line_no,
-            })
-
-    active_text = _strip_js_comments_preserve_lines(text)
-    for line_no, line in enumerate(active_text.splitlines(), start=1):
-        for match in _UTILS_NAME.finditer(line):
-            engine_names.append({
-                "file_rel_path": rel_path,
-                "source": "runtime_constant:Utils.RPGMAKER_NAME",
-                "value": match.group(2),
-                "line": line_no,
-            })
-        for match in _UTILS_VERSION.finditer(line):
-            version_decls.append({
-                "file_rel_path": rel_path,
-                "source": "runtime_constant:Utils.RPGMAKER_VERSION",
-                "value": match.group(2),
-                "line": line_no,
-            })
-    return version_decls, engine_names
+    info = inspect_core_script_declarations(text, rel_path)
+    return info["version_declarations"], info["engine_declarations"]
 
 
-def _comment_lines_within_bytes(text: str, max_bytes: int = _MAX_PLUGIN_METADATA_BYTES) -> list[tuple[int, str]]:
-    """Yield comment lines with exact 1-based line numbers from the leading byte window."""
-    if len(text.encode("utf-8", errors="replace")) > max_bytes:
-        # Slice safely in characters while staying well within byte bound.
-        raw_bytes = text.encode("utf-8", errors="replace")[:max_bytes]
-        text = raw_bytes.decode("utf-8", errors="ignore")
-    result: list[tuple[int, str]] = []
-    in_block = False
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        stripped = raw_line.strip()
-        if in_block:
-            result.append((line_no, raw_line))
-            if "*/" in stripped:
-                in_block = False
-        elif stripped.startswith("/*"):
-            result.append((line_no, raw_line))
-            if "*/" not in stripped[2:]:
-                in_block = True
-        elif stripped.startswith("//"):
-            result.append((line_no, raw_line))
-        elif stripped.startswith("*"):
-            result.append((line_no, raw_line))
-    return result
+def _slice_leading_utf8_bytes(text: str, max_bytes: int = _MAX_PLUGIN_METADATA_BYTES) -> str:
+    raw_bytes = text.encode("utf-8", errors="replace")
+    if len(raw_bytes) > max_bytes:
+        return raw_bytes[:max_bytes].decode("utf-8", errors="ignore")
+    return text
+
+
+def _iter_plugin_header_blocks(text: str, max_bytes: int = _MAX_PLUGIN_METADATA_BYTES) -> list[tuple[int, str]]:
+    """Yield ``(start_line, inner_text)`` for genuine RPG Maker ``/*: ... */`` header blocks."""
+    bounded = _slice_leading_utf8_bytes(text, max_bytes)
+    tokens, _lex_error = _scan_js_tokens(bounded)
+    blocks: list[tuple[int, str]] = []
+    for tok in tokens:
+        if tok.kind != "COMMENT_BLOCK":
+            continue
+        open_match = _PLUGIN_HEADER_OPEN.match(tok.value)
+        if not open_match:
+            continue
+        inner = tok.value[open_match.end():]
+        if inner.endswith("*/"):
+            inner = inner[:-2]
+        blocks.append((tok.line, inner))
+    return blocks
 
 
 def extract_plugin_target_declarations(text: str, rel_path: str) -> list[dict[str, Any]]:
-    """Extract ``@target`` engine tags from comment metadata within the leading 256 KB."""
+    """Extract ``@target`` engine tags solely from valid ``/*: ... */`` plugin headers.
+
+    Ignores ordinary comments, JS string/template/regex literals, ``@help`` prose,
+    and ``@target`` mentions embedded inside non-opening description lines.
+    Supports opening-line inline tags (including multiple blocks on one line),
+    lines without leading ``*``, and unclosed trailing ``/*:`` blocks.
+    """
     target_decls: list[dict[str, Any]] = []
-    for line_no, line in _comment_lines_within_bytes(text, _MAX_PLUGIN_METADATA_BYTES):
-        for match in _AT_TARGET.finditer(line):
-            raw_target = match.group(1).strip()
-            tokens = [tok.upper() for tok in re.findall(r"[A-Za-z0-9]+", raw_target)]
-            if not tokens:
+    for start_line, inner in _iter_plugin_header_blocks(text, _MAX_PLUGIN_METADATA_BYTES):
+        in_help = False
+        for line_offset, raw_line in enumerate(inner.splitlines()):
+            if in_help:
                 continue
-            target_decls.append({
-                "file_rel_path": rel_path,
-                "source": "plugin_tag:@target",
-                "value": raw_target,
-                "tokens": tokens,
-                "line": line_no,
-            })
+            cleaned = _LEADING_COMMENT_STARS.sub("", raw_line).strip()
+            if not cleaned:
+                continue
+            help_match = _AT_HELP_ONLY.search(cleaned)
+            if help_match is not None:
+                scan_line = cleaned[:help_match.start()].rstrip()
+                in_help = True
+            else:
+                scan_line = cleaned
+            if not scan_line:
+                continue
+            if line_offset != 0 and not _TARGET_LINE_START.match(scan_line):
+                continue
+            line_no = start_line + line_offset
+            for match in _AT_TARGET.finditer(scan_line):
+                raw_target = match.group(1).strip()
+                tokens = [tok.upper() for tok in re.findall(r"[A-Za-z0-9]+", raw_target)]
+                if not tokens:
+                    continue
+                target_decls.append({
+                    "file_rel_path": rel_path,
+                    "source": "plugin_tag:@target",
+                    "value": raw_target,
+                    "tokens": tokens,
+                    "line": line_no,
+                })
     return target_decls
+
+
+def plugin_target_tokens(target_decls: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Return sorted unique target tokens merged across all valid header declarations."""
+    return sorted({
+        str(tok).upper()
+        for decl in target_decls
+        for tok in (decl.get("tokens") or ())
+        if str(tok).strip()
+    })
+
+
+def is_mz_only_plugin_target(target_decls: Sequence[Mapping[str, Any]]) -> bool:
+    """Return True only when merged valid ``@target`` headers declare MZ without MV."""
+    tokens = set(plugin_target_tokens(target_decls))
+    return "MZ" in tokens and "MV" not in tokens
 
 
 def _count_string_leaves(value: Any) -> int:
@@ -421,25 +935,157 @@ def _count_string_leaves(value: Any) -> int:
     return count
 
 
-def _leading_comment_lines(text: str, limit: int) -> list[tuple[int, str]]:
-    """Yield comment-only lines (line_number, content) from the leading lines."""
-    result: list[tuple[int, str]] = []
-    in_block = False
-    for line_no, raw_line in enumerate(text.splitlines()[:limit], start=1):
-        stripped = raw_line.strip()
-        if in_block:
-            result.append((line_no, raw_line))
-            if "*/" in stripped:
-                in_block = False
-        elif stripped.startswith("/*"):
-            result.append((line_no, raw_line))
-            if "*/" not in stripped[2:]:
-                in_block = True
-        elif stripped.startswith("//"):
-            result.append((line_no, raw_line))
-        elif stripped.startswith("*"):
-            result.append((line_no, raw_line))
-    return result
+def _index_contained_dir(content_root: Path, rel_dir: str) -> dict[str, Any]:
+    """Validate and list a single directory level under ``content_root``."""
+    exists, valid, error = _validate_contained_dir(content_root, rel_dir)
+    entries: list[Path] = []
+    exact_names: set[str] = set()
+    by_casefold: dict[str, list[str]] = {}
+    if exists and valid:
+        try:
+            entries = sorted((content_root / rel_dir).iterdir())
+        except OSError as exc:
+            valid = False
+            error = str(exc)
+        else:
+            for item in entries:
+                exact_names.add(item.name)
+                by_casefold.setdefault(item.name.casefold(), []).append(item.name)
+    return {
+        "exists": exists,
+        "valid": valid,
+        "error": error,
+        "entries": entries,
+        "exact_names": exact_names,
+        "by_casefold": by_casefold,
+    }
+
+
+def check_exact_disk_filename(
+    dir_index: Mapping[str, Any],
+    expected_name: str,
+) -> tuple[bool, list[str]]:
+    """Return ``(is_case_mismatch, actual_disk_names)`` for one directory listing."""
+    if not dir_index.get("exists") or not dir_index.get("valid"):
+        return False, []
+    exact_names = dir_index.get("exact_names") or set()
+    by_casefold = dir_index.get("by_casefold") or {}
+    if expected_name not in exact_names and expected_name.casefold() in by_casefold:
+        return True, list(by_casefold[expected_name.casefold()])
+    return False, []
+
+
+def validate_mv_material_layout_safety(
+    content_root: Path,
+    registered_plugin_names: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    """Validate containment and exact disk filenames shared by survey and adapter.
+
+    Rejects symlinked/escaped ``js/`` and ``js/plugins/`` directories, Windows
+    disk filename case mismatches for cores, ``js/plugins.js``, and registered
+    plugins, and any symlinked/escaped/non-regular ``.js`` entry inside
+    ``js/plugins/`` (registered or unregistered) without reading outside
+    ``content_root``. Regular unregistered ``.js`` files inside ``js/plugins/``
+    remain non-blocking.
+    """
+    issues: list[dict[str, Any]] = []
+    root = content_root.resolve()
+    js_index = _index_contained_dir(root, "js")
+    if not js_index["exists"] or not js_index["valid"]:
+        issues.append({
+            "code": "js_dir_invalid",
+            "file_rel_path": "js",
+            "detail": js_index["error"] or "missing",
+        })
+        return issues
+
+    for rel_path in (*CORE_FILES, "js/plugins.js"):
+        expected = Path(rel_path).name
+        mismatch, actual = check_exact_disk_filename(js_index, expected)
+        if mismatch:
+            issues.append({
+                "code": "filename_case_mismatch",
+                "file_rel_path": rel_path,
+                "detail": f"Expected {expected}, found {', '.join(actual)}",
+            })
+
+    plugins_index = _index_contained_dir(root, "js/plugins")
+    if plugins_index["exists"] and not plugins_index["valid"]:
+        issues.append({
+            "code": "plugins_dir_invalid",
+            "file_rel_path": "js/plugins",
+            "detail": plugins_index["error"],
+        })
+        return issues
+
+    registered_files: set[str] = set()
+    registered_casefolded: set[str] = set()
+    for name in registered_plugin_names:
+        expected = f"{name}.js"
+        rel_path = f"js/plugins/{expected}"
+        registered_files.add(expected)
+        registered_casefolded.add(expected.casefold())
+        mismatch, actual = check_exact_disk_filename(plugins_index, expected)
+        if mismatch:
+            issues.append({
+                "code": "filename_case_mismatch",
+                "file_rel_path": rel_path,
+                "detail": f"Expected {expected}, found {', '.join(actual)}",
+            })
+            continue
+        target = root / rel_path
+        if target.is_symlink():
+            issues.append({
+                "code": "plugin_path_invalid",
+                "file_rel_path": rel_path,
+                "detail": "symlink_not_allowed",
+            })
+        elif target.exists():
+            try:
+                resolved = target.resolve()
+            except OSError as exc:
+                issues.append({
+                    "code": "plugin_path_invalid",
+                    "file_rel_path": rel_path,
+                    "detail": str(exc),
+                })
+            else:
+                if not resolved.is_relative_to(root) or not target.is_file():
+                    issues.append({
+                        "code": "plugin_path_invalid",
+                        "file_rel_path": rel_path,
+                        "detail": "not_a_contained_regular_file",
+                    })
+
+    for entry in plugins_index["entries"]:
+        if entry.suffix.lower() != ".js":
+            continue
+        if entry.name in registered_files or entry.name.casefold() in registered_casefolded:
+            continue
+        rel_path = f"js/plugins/{entry.name}"
+        if entry.is_symlink():
+            issues.append({
+                "code": "unregistered_plugin_path_invalid",
+                "file_rel_path": rel_path,
+                "detail": "symlink_not_allowed",
+            })
+            continue
+        try:
+            resolved = entry.resolve()
+        except OSError as exc:
+            issues.append({
+                "code": "unregistered_plugin_path_invalid",
+                "file_rel_path": rel_path,
+                "detail": str(exc),
+            })
+            continue
+        if not resolved.is_relative_to(root) or not entry.is_file():
+            issues.append({
+                "code": "unregistered_plugin_path_invalid",
+                "file_rel_path": rel_path,
+                "detail": "not_a_contained_regular_file",
+            })
+    return issues
 
 
 def _inspect_core_files(
@@ -451,8 +1097,9 @@ def _inspect_core_files(
     engine_name_decls: list[dict[str, Any]] = []
     mz_header_decls: list[dict[str, Any]] = []
 
-    js_exists, js_valid, js_error = _validate_contained_dir(content_root, "js")
-    if js_exists and not js_valid:
+    js_index = _index_contained_dir(content_root, "js")
+    if js_index["exists"] and not js_index["valid"]:
+        js_error = js_index["error"]
         findings.append(
             _finding(
                 "core.path_invalid",
@@ -492,68 +1139,124 @@ def _inspect_core_files(
         }
 
     for rel_path in CORE_FILES:
-        info, text = _read_contained_file(content_root, rel_path)
+        expected_name = Path(rel_path).name
+        case_mismatch, actual_names = check_exact_disk_filename(js_index, expected_name)
         decls: list[dict[str, Any]] = []
         engine_names: list[dict[str, Any]] = []
-        if not info["path_valid"]:
+        if case_mismatch:
+            info: dict[str, Any] = {
+                "file_rel_path": rel_path,
+                "exists": False,
+                "path_valid": False,
+                "size": None,
+                "sha256": None,
+                "encoding_ok": True,
+                "error": "filename_case_mismatch",
+            }
+            text = ""
             findings.append(
                 _finding(
-                    "core.path_invalid",
+                    "core.filename_case_mismatch",
                     "unsupported",
                     "core",
-                    f"核心文件路径无效或越界：{rel_path}（{info['error']}）",
+                    f"核心文件磁盘大小写不一致：期望 {expected_name}，实际 {', '.join(actual_names)}",
                     file_rel_path=rel_path,
-                    details={"error": info["error"]},
-                )
-            )
-        elif not info["exists"]:
-            findings.append(
-                _finding(
-                    "core.file_missing",
-                    "unsupported",
-                    "core",
-                    f"缺失 MV 核心文件：{rel_path}",
-                    file_rel_path=rel_path,
+                    details={
+                        "expected_filename": expected_name,
+                        "actual_disk_filenames": actual_names,
+                    },
                 )
             )
         else:
-            if not info["encoding_ok"]:
+            info, text = _read_contained_file(content_root, rel_path)
+            if not info["path_valid"]:
                 findings.append(
                     _finding(
-                        "material.non_utf8_text",
-                        "warning",
-                        "core",
-                        f"核心文件不是有效 UTF-8，仅按替换解码做静态元数据扫描：{rel_path}",
-                        file_rel_path=rel_path,
-                    )
-                )
-            decls, engine_names = extract_core_engine_and_version_declarations(text, rel_path)
-            all_version_decls.extend(decls)
-            engine_name_decls.extend(engine_names)
-            file_mz_headers = [d for d in decls if d["source"] == "mz_header_comment"]
-            if file_mz_headers:
-                mz_header_decls.extend(file_mz_headers)
-                findings.append(
-                    _finding(
-                        "engine.mv_mz_mixed",
-                        "unsupported",
-                        "engine",
-                        f"核心文件 {rel_path} 头部声明为 MZ 核心（rmmz_*）：v{file_mz_headers[0]['value']}",
-                        file_rel_path=rel_path,
-                        line=file_mz_headers[0]["line"],
-                        details={"mz_header_declarations": file_mz_headers},
-                    )
-                )
-            if rel_path == "js/rpg_core.js" and not engine_names:
-                findings.append(
-                    _finding(
-                        "core.engine_declaration_missing",
+                        "core.path_invalid",
                         "unsupported",
                         "core",
-                        "js/rpg_core.js 未找到有效的 Utils.RPGMAKER_NAME 声明（注释中的声明不生效）。",
+                        f"核心文件路径无效或越界：{rel_path}（{info['error']}）",
+                        file_rel_path=rel_path,
+                        details={"error": info["error"]},
+                    )
+                )
+            elif not info["exists"]:
+                findings.append(
+                    _finding(
+                        "core.file_missing",
+                        "unsupported",
+                        "core",
+                        f"缺失 MV 核心文件：{rel_path}",
                         file_rel_path=rel_path,
                     )
                 )
+            else:
+                if not info["encoding_ok"]:
+                    findings.append(
+                        _finding(
+                            "material.non_utf8_text",
+                            "warning",
+                            "core",
+                            f"核心文件不是有效 UTF-8，仅按替换解码做静态元数据扫描：{rel_path}",
+                            file_rel_path=rel_path,
+                        )
+                    )
+                core_decl_info = inspect_core_script_declarations(text, rel_path)
+                decls = core_decl_info["version_declarations"]
+                engine_names = core_decl_info["engine_declarations"]
+                all_version_decls.extend(decls)
+                engine_name_decls.extend(engine_names)
+                if core_decl_info["lex_error"]:
+                    findings.append(
+                        _finding(
+                            "core.js_lex_unreliable",
+                            "unsupported",
+                            "core",
+                            f"核心文件 {rel_path} 存在无法可靠静态解析的 JS 词法结构：{core_decl_info['lex_error']}",
+                            file_rel_path=rel_path,
+                            details={"lex_error": core_decl_info["lex_error"]},
+                        )
+                    )
+                for unres in core_decl_info["unresolvable_engine_assignments"]:
+                    findings.append(
+                        _finding(
+                            "core.engine_declaration_unresolvable",
+                            "unsupported",
+                            "core",
+                            f"核心文件 {rel_path} 存在非常量 Utils.RPGMAKER_NAME 赋值，保守标记为不支持。",
+                            file_rel_path=rel_path,
+                            line=unres["line"],
+                            details=unres,
+                        )
+                    )
+                file_mz_headers = [d for d in decls if d["source"] == "mz_header_comment"]
+                if file_mz_headers:
+                    mz_header_decls.extend(file_mz_headers)
+                    findings.append(
+                        _finding(
+                            "engine.mv_mz_mixed",
+                            "unsupported",
+                            "engine",
+                            f"核心文件 {rel_path} 头部声明为 MZ 核心（rmmz_*）：v{file_mz_headers[0]['value']}",
+                            file_rel_path=rel_path,
+                            line=file_mz_headers[0]["line"],
+                            details={"mz_header_declarations": file_mz_headers},
+                        )
+                    )
+                if (
+                    rel_path == "js/rpg_core.js"
+                    and not engine_names
+                    and not core_decl_info["unresolvable_engine_assignments"]
+                ):
+                    findings.append(
+                        _finding(
+                            "core.engine_declaration_missing",
+                            "unsupported",
+                            "core",
+                            "js/rpg_core.js 未找到有效的 Utils.RPGMAKER_NAME 声明（注释或字符串中的声明不生效）。",
+                            file_rel_path=rel_path,
+                        )
+                    )
 
         distinct_file_versions = sorted({d["value"] for d in decls})
         records.append({
@@ -696,7 +1399,21 @@ def _inspect_plugins_registry(
     findings: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     rel_path = "js/plugins.js"
-    info, text = _read_contained_file(content_root, rel_path)
+    js_index = _index_contained_dir(content_root, "js")
+    case_mismatch, actual_names = check_exact_disk_filename(js_index, "plugins.js")
+    if case_mismatch:
+        info: dict[str, Any] = {
+            "file_rel_path": rel_path,
+            "exists": False,
+            "path_valid": False,
+            "size": None,
+            "sha256": None,
+            "encoding_ok": True,
+            "error": "filename_case_mismatch",
+        }
+        text = ""
+    else:
+        info, text = _read_contained_file(content_root, rel_path)
     registry: dict[str, Any] = {
         **info,
         "status": STATUS_UNKNOWN,
@@ -713,6 +1430,22 @@ def _inspect_plugins_registry(
         "case_collisions": [],
         "invalid_entries": [],
     }
+    if case_mismatch:
+        registry["parse_error"] = "filename_case_mismatch"
+        findings.append(
+            _finding(
+                "plugins_registry.filename_case_mismatch",
+                "unsupported",
+                "plugins_registry",
+                f"插件注册表磁盘大小写不一致：期望 plugins.js，实际 {', '.join(actual_names)}",
+                file_rel_path=rel_path,
+                details={
+                    "expected_filename": "plugins.js",
+                    "actual_disk_filenames": actual_names,
+                },
+            )
+        )
+        return registry, []
     if not info["path_valid"]:
         registry["parse_error"] = info["error"]
         findings.append(
@@ -934,13 +1667,26 @@ def _inspect_plugins_registry(
     return registry, valid_entries
 
 
+def _comment_lines_from_tokens(text: str, max_bytes: int = _MAX_PLUGIN_METADATA_BYTES) -> list[tuple[int, str]]:
+    """Yield comment lines with exact 1-based line numbers using the static JS lexer."""
+    bounded = _slice_leading_utf8_bytes(text, max_bytes)
+    tokens, _lex_error = _scan_js_tokens(bounded)
+    result: list[tuple[int, str]] = []
+    for tok in tokens:
+        if tok.kind not in {"COMMENT_LINE", "COMMENT_BLOCK"}:
+            continue
+        for offset, raw_line in enumerate(tok.value.splitlines()):
+            result.append((tok.line + offset, raw_line))
+    return result
+
+
 def _inspect_plugin_metadata(text: str, rel_path: str) -> dict[str, Any]:
     version_decls: list[dict[str, Any]] = []
     target_decls = extract_plugin_target_declarations(text, rel_path)
-    targets = [tok for decl in target_decls for tok in decl["tokens"]]
+    targets = plugin_target_tokens(target_decls)
     author = ""
     plugindesc = ""
-    comment_lines = _comment_lines_within_bytes(text, _MAX_PLUGIN_METADATA_BYTES)
+    comment_lines = _comment_lines_from_tokens(text, _MAX_PLUGIN_METADATA_BYTES)
     in_help_or_param = False
     for line_no, line in comment_lines:
         if not author and (match := _AT_AUTHOR.search(line)):
@@ -988,7 +1734,7 @@ def _inspect_plugin_metadata(text: str, rel_path: str) -> dict[str, Any]:
         "version_conflict": len(distinct_versions) > 1,
         "resolved_version": distinct_versions[0] if len(distinct_versions) == 1 else "unknown",
         "target_declarations": target_decls,
-        "target_tokens": sorted(set(targets)),
+        "target_tokens": targets,
         "author": author,
         "plugindesc": plugindesc,
         "static_clues": static_clues,
@@ -1005,9 +1751,11 @@ def _inspect_registered_plugins(
     accounted_casefolded: set[str] = set()
     mz_plugin_target_detected = False
 
-    plugins_dir_exists, plugins_dir_valid, plugins_dir_error = _validate_contained_dir(
-        content_root, "js/plugins"
-    )
+    plugins_index = _index_contained_dir(content_root, "js/plugins")
+    plugins_dir_exists = bool(plugins_index["exists"])
+    plugins_dir_valid = bool(plugins_index["valid"])
+    plugins_dir_error = str(plugins_index["error"])
+    disk_entries: list[Path] = list(plugins_index["entries"])
     if plugins_dir_exists and not plugins_dir_valid:
         findings.append(
             _finding(
@@ -1020,30 +1768,6 @@ def _inspect_registered_plugins(
             )
         )
 
-    exact_disk_names: set[str] = set()
-    disk_by_casefold: dict[str, list[str]] = {}
-    disk_entries: list[Path] = []
-    plugins_dir = content_root / "js" / "plugins"
-    if plugins_dir_exists and plugins_dir_valid:
-        try:
-            disk_entries = sorted(plugins_dir.iterdir())
-        except OSError as exc:
-            plugins_dir_valid = False
-            findings.append(
-                _finding(
-                    "plugins_dir.path_invalid",
-                    "unsupported",
-                    "plugin",
-                    f"无法枚举 js/plugins 目录：{exc}",
-                    file_rel_path="js/plugins",
-                    details={"error": str(exc)},
-                )
-            )
-        else:
-            for item in disk_entries:
-                exact_disk_names.add(item.name)
-                disk_by_casefold.setdefault(item.name.casefold(), []).append(item.name)
-
     for entry in entries:
         name = entry["name"]
         enabled = entry["enabled"]
@@ -1053,6 +1777,7 @@ def _inspect_registered_plugins(
         accounted_casefolded.add(expected_filename.casefold())
         disk_case_mismatch = False
         actual_disk_filename = ""
+        actual_disk_filenames: list[str] = []
 
         if plugins_dir_exists and not plugins_dir_valid:
             info = {
@@ -1065,27 +1790,24 @@ def _inspect_registered_plugins(
                 "error": plugins_dir_error,
             }
             text = ""
-        elif (
-            plugins_dir_exists
-            and plugins_dir_valid
-            and expected_filename not in exact_disk_names
-            and expected_filename.casefold() in disk_by_casefold
-        ):
-            actual_names = disk_by_casefold[expected_filename.casefold()]
-            actual_disk_filename = actual_names[0]
-            disk_case_mismatch = True
-            info = {
-                "file_rel_path": rel_path,
-                "exists": False,
-                "path_valid": False,
-                "size": None,
-                "sha256": None,
-                "encoding_ok": True,
-                "error": "filename_case_mismatch",
-            }
-            text = ""
         else:
-            info, text = _read_contained_file(content_root, rel_path)
+            disk_case_mismatch, actual_disk_filenames = check_exact_disk_filename(
+                plugins_index, expected_filename
+            )
+            if disk_case_mismatch:
+                actual_disk_filename = actual_disk_filenames[0]
+                info = {
+                    "file_rel_path": rel_path,
+                    "exists": False,
+                    "path_valid": False,
+                    "size": None,
+                    "sha256": None,
+                    "encoding_ok": True,
+                    "error": "filename_case_mismatch",
+                }
+                text = ""
+            else:
+                info, text = _read_contained_file(content_root, rel_path)
 
         metadata: dict[str, Any] = {
             "version_declarations": [],
@@ -1119,7 +1841,7 @@ def _inspect_registered_plugins(
                     details={
                         "registered_name": name,
                         "expected_filename": expected_filename,
-                        "actual_disk_filenames": disk_by_casefold[expected_filename.casefold()],
+                        "actual_disk_filenames": actual_disk_filenames,
                         "enabled": enabled,
                     },
                 )
@@ -1179,8 +1901,7 @@ def _inspect_registered_plugins(
                         },
                     )
                 )
-            target_tokens = set(metadata["target_tokens"])
-            if "MZ" in target_tokens and "MV" not in target_tokens:
+            if is_mz_only_plugin_target(metadata["target_declarations"]):
                 mz_plugin_target_detected = True
                 findings.append(
                     _finding(
@@ -1193,7 +1914,7 @@ def _inspect_registered_plugins(
                         details={
                             "name": name,
                             "enabled": enabled,
-                            "target_tokens": sorted(target_tokens),
+                            "target_tokens": metadata["target_tokens"],
                         },
                     )
                 )
@@ -1871,7 +2592,7 @@ def inspect_mv_compatibility(
         else:
             try:
                 loaded_window = load_approved_support_window(resolved_window)
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 msg = str(exc)
                 is_draft_rejected = "draft or report cannot be used directly" in msg
                 approved_window_info["status"] = "draft_rejected" if is_draft_rejected else "invalid"
@@ -2209,18 +2930,161 @@ def _is_within_or_equal(child: Path, parent: Path) -> bool:
     return child == parent or child.is_relative_to(parent)
 
 
+def _read_raw_config_mv_paths(
+    config_file: str | Path | None = None,
+    raw_config: Mapping[str, Any] | None = None,
+) -> tuple[list[Path], list[Path]]:
+    """Extract raw declared MV directory roots and window/config files before shrinking.
+
+    Never lets ``resolve_project_configuration`` erase an outer package directory
+    (e.g. ``pkg/`` vs ``pkg/www``) or an ``original/work`` project container.
+    """
+    dir_roots: list[Path] = []
+    file_paths: list[Path] = []
+    cfg_path: Path | None = None
+    if config_file is not None and str(config_file).strip():
+        try:
+            cfg_path = Path(config_file).expanduser().resolve()
+        except OSError:
+            cfg_path = None
+        if cfg_path is not None:
+            file_paths.append(cfg_path)
+    base_dir = cfg_path.parent if cfg_path is not None else None
+
+    sources: list[Mapping[str, Any]] = []
+    if isinstance(raw_config, Mapping):
+        sources.append(raw_config)
+    if cfg_path is not None and cfg_path.is_file():
+        try:
+            loaded = json.loads(
+                cfg_path.read_text(encoding="utf-8-sig"),
+                object_pairs_hook=_unique_object,
+                parse_constant=_reject_constant,
+            )
+        except (OSError, UnicodeError, ValueError, RecursionError):
+            loaded = None
+        if isinstance(loaded, Mapping):
+            sources.append(loaded)
+
+    def resolve_entry(value: Any) -> Path | None:
+        if not isinstance(value, (str, Path)):
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            candidate = Path(text).expanduser()
+            if not candidate.is_absolute() and base_dir is not None:
+                candidate = base_dir / candidate
+            return candidate.resolve()
+        except OSError:
+            return None
+
+    for cfg in sources:
+        game_root = resolve_entry(cfg.get("game_root"))
+        if game_root is not None:
+            dir_roots.append(game_root)
+        mv_section = cfg.get("rpgmaker_mv")
+        if isinstance(mv_section, Mapping):
+            src_root = resolve_entry(mv_section.get("source_root"))
+            if src_root is not None:
+                dir_roots.append(src_root)
+            win_path = resolve_entry(mv_section.get("support_window_file"))
+            if win_path is not None:
+                file_paths.append(win_path)
+    return dir_roots, file_paths
+
+
+def collect_mv_protected_roots(
+    raw_paths: Sequence[str | Path] = (),
+    *,
+    config_file: str | Path | None = None,
+    raw_config: Mapping[str, Any] | None = None,
+) -> list[Path]:
+    """Collect raw declared roots, resolved content roots, and outer MV package roots.
+
+    Expands at most two ancestors above each resolved content root only when
+    bounded MV/MZ detection maps the ancestor back to that exact content root
+    (protecting ``pkg/`` for ``pkg/www`` and ``proj/`` + ``proj/work/`` for
+    ``proj/work/www`` or ``proj/original``). Plain parent folders containing
+    sibling ``source/`` and ``target/`` directories are never added.
+    """
+    roots: list[Path] = []
+    seen: set[Path] = set()
+
+    def add_dir(path: Path) -> None:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return
+        if resolved not in seen and resolved.is_dir():
+            seen.add(resolved)
+            roots.append(resolved)
+
+    def expand_root(raw_dir: Path) -> None:
+        add_dir(raw_dir)
+        if not raw_dir.is_dir():
+            return
+        try:
+            loc = locate_mv_content_root(raw_dir)
+        except (ValueError, OSError):
+            return
+        content = Path(loc["content_root"]).resolve()
+        add_dir(content)
+        if loc["detection_source"] == "direct_fallback":
+            return
+        for anc in tuple(content.parents)[:2]:
+            try:
+                anc_loc = locate_mv_content_root(anc)
+            except (ValueError, OSError):
+                continue
+            if anc_loc["detection_source"] == "direct_fallback":
+                continue
+            anc_content = Path(anc_loc["content_root"]).resolve()
+            if anc_content == content:
+                add_dir(anc)
+                continue
+            if (anc / "original").is_dir() and (anc / "work").is_dir():
+                orig = (anc / "original").resolve()
+                orig_www = (orig / "www").resolve()
+                if content in {orig, orig_www}:
+                    add_dir(anc)
+                    add_dir(orig)
+                    add_dir(anc / "work")
+
+    for item in raw_paths:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        try:
+            resolved = _resolve_input_path(text, config_file=config_file)
+        except OSError:
+            continue
+        if resolved.is_dir():
+            expand_root(resolved)
+
+    cfg_dirs, _cfg_files = _read_raw_config_mv_paths(config_file=config_file, raw_config=raw_config)
+    for cfg_dir in cfg_dirs:
+        if cfg_dir.is_dir():
+            expand_root(cfg_dir)
+
+    return roots
+
+
 def export_mv_compatibility_package(
     report: Mapping[str, Any],
     output_dir: str | Path,
     *,
     protected_paths: Sequence[str | Path] = (),
     config_file: str | Path | None = None,
+    raw_config: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """Export report, pending-review draft, and Markdown checklist safely.
 
-    Refuses to write inside the game/source/target roots, refuses to overwrite
-    any existing report/draft/review file, and refuses to touch an approved
-    support window file. Relative ``protected_paths`` resolve against
+    Refuses to write inside the game/source/target roots (including outer
+    package and ``original/work`` containers), refuses to overwrite any
+    existing report/draft/review file, and refuses to touch an approved
+    support window or config file. Relative ``protected_paths`` resolve against
     ``config_file`` when supplied, otherwise the current working directory.
     """
     raw_dir = str(output_dir or "").strip()
@@ -2228,11 +3092,12 @@ def export_mv_compatibility_package(
         raise ValueError("MV compatibility export directory is required.")
     out_dir = Path(raw_dir).expanduser().resolve()
 
-    protected_roots: list[Path] = []
+    dir_candidates: list[str | Path] = []
     for key in ("content_root", "input_root"):
         value = str(report.get(key) or "").strip()
         if value:
-            protected_roots.append(Path(value).expanduser().resolve())
+            dir_candidates.append(value)
+
     approved_files: list[Path] = []
     approved_info = report.get("approved_window")
     if isinstance(approved_info, Mapping) and str(approved_info.get("path") or "").strip():
@@ -2247,9 +3112,18 @@ def export_mv_compatibility_package(
             continue
         candidate = _resolve_input_path(text, config_file=config_file)
         if candidate.is_dir():
-            protected_roots.append(candidate)
+            dir_candidates.append(candidate)
         else:
             approved_files.append(candidate)
+
+    _cfg_dirs, cfg_files = _read_raw_config_mv_paths(config_file=config_file, raw_config=raw_config)
+    approved_files.extend(cfg_files)
+
+    protected_roots = collect_mv_protected_roots(
+        dir_candidates,
+        config_file=config_file,
+        raw_config=raw_config,
+    )
 
     for root in protected_roots:
         if _is_within_or_equal(out_dir, root):

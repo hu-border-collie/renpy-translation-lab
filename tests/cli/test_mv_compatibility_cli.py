@@ -501,6 +501,159 @@ class MvCompatibilityCliTests(unittest.TestCase):
         finally:
             os.chdir(old_cwd)
 
+    def test_outer_package_and_original_work_protected_in_cli_output_and_export(self):
+        import os
+
+        # Separate www package root: game_root=pkg resolves to pkg/www, but pkg/package.json must stay protected.
+        pkg = self.tmp / "r2-pkg"
+        src_pkg = self.tmp / "r2-src-pkg"
+        built_pkg = build_synthetic_mv_project(pkg, layout="www", write_approved_window=True)
+        build_synthetic_mv_project(src_pkg, layout="www")
+        pkg_json = pkg / "package.json"
+        pkg_bytes = b'{"name":"r2-pkg"}\n'
+        pkg_json.write_bytes(pkg_bytes)
+        cfg_pkg = self.tmp / "r2-cfg-pkg.json"
+        cfg_pkg.write_text(
+            json.dumps({
+                "engine": "rpgmaker_mv",
+                "game_root": "r2-pkg",
+                "rpgmaker_mv": {
+                    "source_root": "r2-src-pkg",
+                    "support_window_file": str(built_pkg["approved_window_path"]),
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # original/work layout: ow/package.json, ow/work/package.json, ow/out must all be protected.
+        ow = self.tmp / "r2-ow"
+        built_ow = build_synthetic_mv_project(ow, layout="original_work", write_approved_window=True)
+        ow_json = ow / "package.json"
+        ow_bytes = b'{"name":"r2-ow"}\n'
+        ow_json.write_bytes(ow_bytes)
+        cfg_ow = self.tmp / "r2-cfg-ow.json"
+        cfg_ow.write_text(
+            json.dumps({
+                "engine": "rpgmaker_mv",
+                "game_root": "r2-ow",
+                "rpgmaker_mv": {
+                    "source_root": "r2-ow/work/www",
+                    "support_window_file": str(built_ow["approved_window_path"]),
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            # --output-file against outer package.json (relative config)
+            for cfg_path, target_file in ((cfg_pkg, pkg_json), (cfg_ow, ow_json)):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    code = batch.main([
+                        "mv-compatibility",
+                        "--config-file", str(cfg_path),
+                        "--output-file", str(target_file),
+                        "--output", "json",
+                        "--strict-exit-codes",
+                    ])
+                self.assertEqual(code, cli_contract.EXIT_USAGE, buf.getvalue())
+                self.assertEqual(json.loads(buf.getvalue())["error"]["code"], "OUTPUT_FILE_PATH_CONFLICT")
+
+            # --export-dir inside outer package / original-work root
+            for cfg_path, export_path in (
+                (cfg_pkg, pkg / "out"),
+                (cfg_ow, ow / "out"),
+                (cfg_ow, ow / "work" / "out"),
+                (cfg_ow, ow / "original" / "out"),
+            ):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    code = batch.main([
+                        "mv-compatibility",
+                        "--config-file", str(cfg_path),
+                        "--export-dir", str(export_path),
+                        "--output", "json",
+                        "--strict-exit-codes",
+                    ])
+                self.assertEqual(code, cli_contract.EXIT_BLOCKED, buf.getvalue())
+                self.assertEqual(json.loads(buf.getvalue())["error"]["code"], "MV_COMPATIBILITY_EXPORT_REFUSED")
+                self.assertFalse(export_path.exists())
+
+            # Independent report dir still succeeds.
+            ok_export = self.tmp / "r2-ok-export"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = batch.main([
+                    "mv-compatibility",
+                    "--config-file", str(cfg_ow),
+                    "--export-dir", str(ok_export),
+                    "--output", "json",
+                    "--strict-exit-codes",
+                ])
+            self.assertEqual(code, cli_contract.EXIT_OK, buf.getvalue())
+            self.assertTrue((ok_export / "compatibility_report.json").is_file())
+        finally:
+            os.chdir(old_cwd)
+
+        self.assertEqual(pkg_json.read_bytes(), pkg_bytes)
+        self.assertEqual(ow_json.read_bytes(), ow_bytes)
+
+    def test_case_mismatch_consistently_blocks_doctor_preflight_and_snapshot(self):
+        from execution.mv_sync import build_snapshot
+
+        cfg_file, config, _ = make_mv_project(self.tmp / "r2-case")
+        for key_path in (Path(config["rpgmaker_mv"]["source_root"]), Path(config["game_root"])):
+            exact = key_path / "js/plugins/GALV_MessageStyles.js"
+            data = exact.read_bytes()
+            exact.unlink()
+            (key_path / "js/plugins/galv_messagestyles.js").write_bytes(data)
+
+        with self.assertRaisesRegex(ValueError, "filename_case_mismatch"):
+            build_snapshot(config, cfg_file, require_review=False)
+
+        with mock.patch.object(runtime, "TRANSLATOR_CONFIG", str(cfg_file)), \
+                mock.patch.object(batch.legacy, "TRANSLATOR_CONFIG", str(cfg_file)), \
+                mock.patch.object(batch.legacy, "BASE_DIR", config["game_root"]), \
+                mock.patch.object(batch.legacy, "TL_DIR", config["game_root"]), \
+                mock.patch.object(runtime, "BASE_DIR", config["game_root"]), \
+                mock.patch.object(runtime, "TL_DIR", config["game_root"]):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                doc_code = batch.main(["doctor", "--config-file", str(cfg_file), "--output", "json", "--strict-exit-codes"])
+            self.assertEqual(doc_code, cli_contract.EXIT_BLOCKED, buf.getvalue())
+            doc = json.loads(buf.getvalue())["result"]
+            self.assertEqual(doc["mv_compatibility"]["compatibility_status"], "unsupported")
+            self.assertEqual(doc["engine_status"]["status"], "blocked")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                pre_code = batch.main(["translate-preflight", "--strategy", "sync", "--output", "json", "--strict-exit-codes"])
+            self.assertNotEqual(pre_code, cli_contract.EXIT_OK, buf.getvalue())
+
+    def test_cli_handles_approved_window_recursion_error_as_blocked(self):
+        game = self.tmp / "r2-rec-game"
+        build_synthetic_mv_project(game)
+        win = self.tmp / "r2-rec-win.json"
+        win.write_text('{"schema_version": 1, "material_sha256": {}, "message_styles": false}', encoding="utf-8")
+
+        with mock.patch("engine_adapters.project_config.json.loads", side_effect=RecursionError("deep window")):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = batch.main([
+                    "mv-compatibility",
+                    "--game-root", str(game),
+                    "--approved-window", str(win),
+                    "--output", "json",
+                    "--strict-exit-codes",
+                ])
+        self.assertEqual(code, cli_contract.EXIT_BLOCKED, buf.getvalue())
+        env = json.loads(buf.getvalue())
+        self.assertTrue(env["ok"])
+        self.assertEqual(env["status"], "unsupported")
+        self.assertEqual(env["result"]["approved_window"]["status"], "invalid")
+
 
 if __name__ == "__main__":
     unittest.main()

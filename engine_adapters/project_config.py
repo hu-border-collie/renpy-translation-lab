@@ -41,11 +41,13 @@ def read_project_configuration(config_file: str | Path) -> dict:
         return {}
     try:
         value = _load_json(path)
-    except (OSError, ValueError, UnicodeError) as exc:
+        if not isinstance(value, dict):
+            raise ValueError('Project configuration must be a JSON object.')
+        return resolve_project_configuration(value, path)
+    except (OSError, ValueError, UnicodeError, RecursionError) as exc:
+        if isinstance(exc, ValueError) and str(exc) == 'Project configuration must be a JSON object.':
+            raise
         raise ValueError(f'Project configuration is unreadable: {exc}') from exc
-    if not isinstance(value, dict):
-        raise ValueError('Project configuration must be a JSON object.')
-    return resolve_project_configuration(value, path)
 
 
 def detect_project_material(game_root: Any, config_file: str | Path | None = None) -> dict | None:
@@ -328,7 +330,7 @@ def load_approved_support_window(window_file: str | Path) -> MvSupportWindow:
     path = Path(window_file)
     try:
         payload = _load_json(path)
-    except (OSError, UnicodeError, ValueError) as exc:
+    except (OSError, UnicodeError, ValueError, RecursionError) as exc:
         raise ValueError(f"MV support window cannot be read: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError(

@@ -798,6 +798,233 @@ class MvCompatibilityCoreTests(unittest.TestCase):
             self.assertEqual(r["plugins"][0]["actual_disk_filename"], "alpha.js")
             self.assertEqual(r["unregistered_plugin_files"], [])
 
+    def test_outer_package_and_original_work_roots_protected_on_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            # www layout: outer pkg/ with package.json must be protected even when content_root is pkg/www.
+            pkg = base / "pkg"
+            built_pkg = build_synthetic_mv_project(pkg, layout="www", write_approved_window=True)
+            (pkg / "package.json").write_text('{"name":"pkg-demo"}\n', encoding="utf-8")
+            src_pkg = base / "src_pkg"
+            build_synthetic_mv_project(src_pkg, layout="www")
+            cfg_pkg = base / "cfg_pkg.json"
+            cfg_pkg.write_text(
+                json.dumps({
+                    "engine": "rpgmaker_mv",
+                    "game_root": "pkg",
+                    "rpgmaker_mv": {
+                        "source_root": "src_pkg",
+                        "support_window_file": str(built_pkg["approved_window_path"]),
+                    },
+                }),
+                encoding="utf-8",
+            )
+            report_pkg = inspect_mv_compatibility(
+                built_pkg["content_root"],
+                approved_window_file=built_pkg["approved_window_path"],
+            )
+            with self.assertRaisesRegex(ValueError, "independent"):
+                export_mv_compatibility_package(
+                    report_pkg, pkg / "out", config_file=cfg_pkg
+                )
+            with self.assertRaisesRegex(ValueError, "independent"):
+                export_mv_compatibility_package(report_pkg, pkg)
+            self.assertFalse((pkg / "out").exists())
+
+            # original/work layout: outer ow/, ow/original/, and ow/work/ must all be protected.
+            ow = base / "ow"
+            built_ow = build_synthetic_mv_project(ow, layout="original_work", write_approved_window=True)
+            (ow / "package.json").write_text('{"name":"ow-demo"}\n', encoding="utf-8")
+            cfg_ow = base / "cfg_ow.json"
+            cfg_ow.write_text(
+                json.dumps({
+                    "engine": "rpgmaker_mv",
+                    "game_root": "ow",
+                    "rpgmaker_mv": {
+                        "source_root": "ow/original",
+                        "support_window_file": str(built_ow["approved_window_path"]),
+                    },
+                }),
+                encoding="utf-8",
+            )
+            report_ow = inspect_mv_compatibility(
+                built_ow["content_root"],
+                approved_window_file=built_ow["approved_window_path"],
+            )
+            for blocked_out in (ow / "out", ow / "work" / "out", ow / "original" / "out"):
+                with self.subTest(blocked_out=blocked_out.relative_to(base)):
+                    with self.assertRaisesRegex(ValueError, "independent"):
+                        export_mv_compatibility_package(
+                            report_ow, blocked_out, config_file=cfg_ow
+                        )
+                    self.assertFalse(blocked_out.exists())
+
+            # Independent sibling report dir remains writable.
+            ok_out = base / "independent-report"
+            artifacts = export_mv_compatibility_package(
+                report_ow, ok_out, config_file=cfg_ow
+            )
+            self.assertTrue(Path(artifacts["report_path"]).is_file())
+            self.assertEqual(
+                json.loads((ow / "package.json").read_text(encoding="utf-8")),
+                {"name": "ow-demo"},
+            )
+
+    def test_plugin_target_header_rules_and_dual_target_merge(self):
+        from engine_adapters.mv_compatibility import (
+            extract_plugin_target_declarations,
+            is_mz_only_plugin_target,
+        )
+
+        # Legal / non-MZ-only forms
+        non_blocking_cases = {
+            "help_prose": "/*:\n * @plugindesc Safe\n * @help\n * Example: @target MZ\n */\n",
+            "ordinary_block_comment": "/* Normal comment @target MZ */\n",
+            "line_comment": "// @target MZ\n",
+            "js_string_literal": 'var s = "/*: @target MZ */";\n',
+            "js_template_literal": "var s = `/*: @target MZ */`;\n",
+            "plugindesc_mention": "/*:\n * @plugindesc Ported, ignore @target MZ\n * @desc notes @target MZ\n */\n",
+            "dual_two_lines": "/*:\n * @target MV\n * @target MZ\n */\n",
+            "dual_inline": "/*: @target MV @target MZ */\n",
+            "dual_two_blocks": "/*: @target MV */\n/*:ja @target MZ */\n",
+        }
+        for name, js_text in non_blocking_cases.items():
+            with self.subTest(legal=name):
+                decls = extract_plugin_target_declarations(js_text, f"js/plugins/{name}.js")
+                self.assertFalse(is_mz_only_plugin_target(decls), f"{name}: {decls}")
+
+        # Illegal / MZ-only forms
+        blocking_cases = {
+            "no_leading_star": "/*:\n@target MZ\n*/\n",
+            "multi_block_same_line": "/* note */ /*: @target MZ */\n",
+            "mid_line_code_then_header": "var x = 1; /*: @target MZ */\n",
+            "inline_with_mv_word": "/*: @target MZ @plugindesc Ported from MV */\n",
+            "semicolon": "/*:\n * @target MZ;\n */\n",
+            "past_line_200": "/*:\n" + " * param filler\n" * 204 + " * @target MZ\n */\n",
+            "unclosed_header": "/*:\n * @target MZ\n",
+        }
+        for name, js_text in blocking_cases.items():
+            with self.subTest(illegal=name):
+                decls = extract_plugin_target_declarations(js_text, f"js/plugins/{name}.js")
+                self.assertTrue(is_mz_only_plugin_target(decls), f"{name}: {decls}")
+
+    def test_js_lexer_handles_regexes_strings_templates_and_conservative_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # Regex literals with /* and // plus fake MZ string literals must NOT break MV detection.
+            valid_core = (
+                "// rpg_core.js v1.6.1\n"
+                "var r1 = /foo\\/*bar/g;\n"
+                "var r2 = /https?:\\/\\//;\n"
+                "var r3 = /[/*]/g;\n"
+                "var s1 = \"Utils.RPGMAKER_NAME = 'MZ'\";\n"
+                "var s2 = 'Utils.RPGMAKER_VERSION = \"1.8.0\"';\n"
+                "var t1 = `Utils.RPGMAKER_NAME = 'MZ'`;\n"
+                "Utils.RPGMAKER_NAME = 'MV';\n"
+                "Utils.RPGMAKER_VERSION = '1.6.1';\n"
+            ).encode("utf-8")
+            ok_dir = base / "lexer-ok"
+            built = build_synthetic_mv_project(
+                ok_dir,
+                extra_files={"js/rpg_core.js": valid_core},
+                write_approved_window=True,
+            )
+            win_data = json.loads(built["approved_window_path"].read_text(encoding="utf-8"))
+            win_data["material_sha256"]["js/rpg_core.js"] = sha256_bytes(valid_core)
+            built["approved_window_path"].write_text(json.dumps(win_data), encoding="utf-8")
+            r_ok = inspect_mv_compatibility(ok_dir, approved_window_file=built["approved_window_path"])
+            self.assertEqual(r_ok["compatibility_status"], STATUS_VERIFIED)
+            self.assertFalse(r_ok["engine_assessment"]["mv_mz_mixed"])
+            self.assertEqual(r_ok["core_summary"]["resolved_version"], "1.6.1")
+
+            # Genuine MZ assignment inside template expression ${...} IS detected.
+            tpl_mz = base / "tpl-mz"
+            build_synthetic_mv_project(
+                tpl_mz,
+                extra_files={
+                    "js/rpg_core.js": (
+                        b"Utils.RPGMAKER_NAME = 'MV';\n"
+                        b"var x = `${Utils.RPGMAKER_NAME = 'MZ'}`;\n"
+                    )
+                },
+            )
+            r_tpl = inspect_mv_compatibility(tpl_mz)
+            self.assertEqual(r_tpl["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertTrue(r_tpl["engine_assessment"]["mv_mz_mixed"])
+
+            # Non-literal assignment and unterminated comment fail conservatively.
+            non_lit = base / "non-lit"
+            build_synthetic_mv_project(
+                non_lit,
+                extra_files={"js/rpg_core.js": b"Utils.RPGMAKER_NAME = getEngine();\n"},
+            )
+            r_nl = inspect_mv_compatibility(non_lit)
+            self.assertEqual(r_nl["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("core.engine_declaration_unresolvable", _finding_codes(r_nl))
+
+            concat_lit = base / "concat-lit"
+            build_synthetic_mv_project(
+                concat_lit,
+                extra_files={"js/rpg_core.js": b"Utils.RPGMAKER_NAME = 'M' + 'V';\n"},
+            )
+            r_cl = inspect_mv_compatibility(concat_lit)
+            self.assertEqual(r_cl["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("core.engine_declaration_unresolvable", _finding_codes(r_cl))
+
+            unterm = base / "unterm"
+            build_synthetic_mv_project(
+                unterm,
+                extra_files={"js/rpg_core.js": b"Utils.RPGMAKER_NAME = 'MV';\n/* unclosed\n"},
+            )
+            r_unterm = inspect_mv_compatibility(unterm)
+            self.assertEqual(r_unterm["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("core.js_lex_unreliable", _finding_codes(r_unterm))
+
+    def test_unregistered_plugin_symlink_is_unsupported_without_reading_outside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            game = base / "game"
+            build_synthetic_mv_project(
+                game,
+                plugin_files={"js/plugins/NormalExtra.js": b"// regular unregistered plugin\n"},
+                write_approved_window=True,
+            )
+            # Regular unregistered .js file stays non-blocking.
+            r_ok = inspect_mv_compatibility(game, approved_window_file=game / "approved-window.json")
+            self.assertEqual(r_ok["compatibility_status"], STATUS_VERIFIED)
+            self.assertEqual(
+                [row["file_rel_path"] for row in r_ok["unregistered_plugin_files"]],
+                ["js/plugins/NormalExtra.js"],
+            )
+            # Symlinked unregistered .js file is unsupported and never read.
+            orig_is_symlink = Path.is_symlink
+
+            def fake_symlink(self_path: Path) -> bool:
+                if self_path.name == "NormalExtra.js":
+                    return True
+                return orig_is_symlink(self_path)
+
+            with mock.patch.object(Path, "is_symlink", fake_symlink):
+                r_sym = inspect_mv_compatibility(game, approved_window_file=game / "approved-window.json")
+            self.assertEqual(r_sym["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("plugin.path_invalid", _finding_codes(r_sym))
+            self.assertEqual(r_sym["unregistered_plugin_files"], [])
+
+    def test_approved_window_recursion_error_returns_invalid_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            game = base / "game"
+            build_synthetic_mv_project(game)
+            win = base / "deep_win.json"
+            win.write_text('{"schema_version": 1, "material_sha256": {}, "message_styles": false}', encoding="utf-8")
+            with mock.patch("engine_adapters.project_config.json.loads", side_effect=RecursionError("deep window")):
+                with self.assertRaisesRegex(ValueError, "cannot be read"):
+                    load_approved_support_window(win)
+                report = inspect_mv_compatibility(game, approved_window_file=win)
+            self.assertEqual(report["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertEqual(report["approved_window"]["status"], "invalid")
+            self.assertIn("approved_window.invalid", _finding_codes(report))
+
 
 if __name__ == "__main__":
     unittest.main()
