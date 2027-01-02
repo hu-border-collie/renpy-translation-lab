@@ -447,6 +447,14 @@ def parse_doctor_output(output: str) -> dict[str, object]:
                 pass
             continue
 
+        if line.startswith('- MV compatibility:'):
+            import json
+            try:
+                parsed['mv_compatibility'] = json.loads(line.split(':', 1)[1].strip())
+            except ValueError:
+                pass
+            continue
+
         if line.startswith("- Is work root:"):
             parsed["is_work_root"] = _parse_bool(line.split(":", 1)[1].strip())
             continue
@@ -538,6 +546,7 @@ def doctor_report_to_parsed(report: dict[str, Any]) -> dict[str, object]:
         'mv_setup': report.get('mv_setup') or {},
         'mv_preparation': report.get('mv_preparation') or {},
         'mv_event_reuse': report.get('mv_event_reuse') or {},
+        'mv_compatibility': report.get('mv_compatibility') or {},
         'engine_status': report.get('engine_status') or {},
         "base_dir": str(report.get("base_dir") or ""),
         "tl_dir": str(report.get("tl_dir") or ""),
@@ -653,16 +662,32 @@ def _summarize_doctor_parsed(
             ) if operation in unsupported
         ]
     if mode == 'mv_setup_required':
-        from gui_qt.user_copy import MV_PROJECT_COPY
+        from gui_qt.user_copy import MV_PROJECT_COPY, mv_compatibility_status_label
         setup = parsed.get('mv_setup') or {}
         missing = setup.get('missing') or []
         facts = [f"游戏内容目录：{setup.get('target_root') or parsed.get('base_dir') or ''}"]
         facts.extend(MV_PROJECT_COPY['setup_source_missing' if key == 'source_root' else 'setup_window_missing']
                      for key in missing)
+        compat = parsed.get('mv_compatibility') or {}
+        compat_details: list[str] = []
+        if compat:
+            compat_status = str(compat.get('compatibility_status') or 'unknown')
+            facts.append(
+                f"兼容性调查：{mv_compatibility_status_label(compat_status)}"
+                f"（核心 {compat.get('core_present_count', 0)}/{compat.get('core_expected_count', 6)}"
+                f"，插件 {compat.get('plugin_count', 0)}"
+                f"，启用 {compat.get('enabled_plugin_count', 0)}"
+                f"，禁用 {compat.get('disabled_plugin_count', 0)}）"
+            )
+            for item in compat.get('findings') or []:
+                loc = item.get('file_rel_path') or '-'
+                if item.get('line') is not None:
+                    loc = f"{loc}:L{item['line']}"
+                compat_details.append(f"[{item.get('severity', '')}] {item.get('code', '')} ({loc}): {item.get('message', '')}")
         facts.append(MV_PROJECT_COPY['setup_selected_scope' if setup.get('scope') == 'selected' else 'setup_full_scope'])
         return DoctorSummary(status='warning', heading=MV_PROJECT_COPY['setup_heading'],
             message=MV_PROJECT_COPY['setup_message'], facts=facts, findings=[], mode=mode,
-            detail_facts=operation_details)
+            detail_facts=[*compat_details, *operation_details])
     if mode == 'engine_mismatch':
         from gui_qt.user_copy import MV_PROJECT_COPY
         issues = (parsed.get('engine_status') or {}).get('issues') or []
@@ -676,7 +701,12 @@ def _summarize_doctor_parsed(
             findings=[], mode=mode,
         )
     if mode == 'mv_narrative':
-        from gui_qt.user_copy import MV_PROJECT_COPY, mv_context_status_label, mv_reuse_label
+        from gui_qt.user_copy import (
+            MV_PROJECT_COPY,
+            mv_compatibility_status_label,
+            mv_context_status_label,
+            mv_reuse_label,
+        )
 
         issues = engine.get('issues') or []
         blocked = exit_code != 0 or engine.get('status') != 'ready'
@@ -685,6 +715,23 @@ def _summarize_doctor_parsed(
         coverage = parsed.get('coverage') or {}
         review_details = [str((issue.get('details') or {}).get('review_error') or '')
                           for issue in issues if issue.get('details')]
+        compat = parsed.get('mv_compatibility') or {}
+        compat_facts: list[str] = []
+        compat_details: list[str] = []
+        if compat:
+            compat_status = str(compat.get('compatibility_status') or 'unknown')
+            compat_facts.append(
+                f"兼容性调查：{mv_compatibility_status_label(compat_status)}"
+                f"（核心 {compat.get('core_present_count', 0)}/{compat.get('core_expected_count', 6)}"
+                f"，版本 {compat.get('core_version_resolved', 'unknown')}"
+                + (" [冲突]" if compat.get('core_version_conflict') else "")
+                + f"，插件 {compat.get('plugin_count', 0)}）"
+            )
+            for item in compat.get('findings') or []:
+                loc = item.get('file_rel_path') or '-'
+                if item.get('line') is not None:
+                    loc = f"{loc}:L{item['line']}"
+                compat_details.append(f"[{item.get('severity', '')}] {item.get('code', '')} ({loc}): {item.get('message', '')}")
         return DoctorSummary(
             status='blocked' if blocked else (
                 'warning' if api_key_count == 0 or warnings or coverage.get('unsupported_count') else 'ready'),
@@ -693,6 +740,7 @@ def _summarize_doctor_parsed(
             message=(str(issues[0].get('message')) if issues else '请检查 MV 源、目标与支持窗口配置。')
                     if blocked else MV_PROJECT_COPY['scope_empty' if (pending or {}).get('task_count') == 0 else 'scope_ready'],
             facts=[f"引擎：RPG Maker MV；数据 JSON：{counts.get('json_files', '未知')}",
+                   *compat_facts,
                    *([mv_reuse_label(parsed['mv_event_reuse'])] if parsed.get('mv_event_reuse') else []),
                    *([MV_PROJECT_COPY['review_required_steps']] if review_only else []),
                    *([MV_PROJECT_COPY['unsupported_count'].format(count=coverage['unsupported_count'])]
@@ -702,7 +750,7 @@ def _summarize_doctor_parsed(
                      for key, value in (parsed.get('mv_preparation') or {}).items() if key in {'source_index', 'history'}]],
             findings=[] if review_only and not warnings else [str(issue.get('message') or '') for issue in issues] + warnings,
             mode=mode,
-            detail_facts=[*format_coverage_detail_facts(coverage), *filter(None, review_details), *operation_details])
+            detail_facts=[*format_coverage_detail_facts(coverage), *filter(None, review_details), *compat_details, *operation_details])
     if mode == 'sugarcube_html':
         from gui_qt.user_copy import SUGARCUBE_PROJECT_COPY, SUGARCUBE_REQUEST_GROUPING_LABELS
 

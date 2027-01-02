@@ -319,6 +319,53 @@ class MvProjectConfig:
     max_elapsed_seconds: int | None = None
 
 
+def load_approved_support_window(window_file: str | Path) -> MvSupportWindow:
+    """Read an explicitly approved schema-1 MV support window file.
+
+    Rejects compatibility investigation reports and pending-review drafts so
+    generated investigation artifacts can never be treated as approvals.
+    """
+    path = Path(window_file)
+    try:
+        payload = _load_json(path)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ValueError(f"MV support window cannot be read: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(
+            "Invalid MV support window schema; expected version 1, material_sha256 and boolean message_styles."
+        )
+    if (
+        payload.get("kind") in {"mv_support_window_draft", "mv_compatibility_report"}
+        or "draft_schema_version" in payload
+        or "report_schema_version" in payload
+        or "candidate_support_window" in payload
+        or payload.get("approved") is False
+        or payload.get("may_be_used_as_support_window") is False
+        or (
+            isinstance(payload.get("approval_status"), str)
+            and payload.get("approval_status") != "approved"
+        )
+    ):
+        raise ValueError(
+            "MV compatibility draft or report cannot be used directly as an approved "
+            "support_window_file; complete independent review and create an explicit "
+            "approved schema-1 support window file."
+        )
+    if (
+        type(payload.get("schema_version")) is not int
+        or payload["schema_version"] != 1
+        or not isinstance(payload.get("material_sha256"), dict)
+        or type(payload.get("message_styles", False)) is not bool
+    ):
+        raise ValueError(
+            "Invalid MV support window schema; expected version 1, material_sha256 and boolean message_styles."
+        )
+    return MvSupportWindow(
+        payload["material_sha256"],
+        message_styles=payload.get("message_styles", False),
+    )
+
+
 def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -> MvProjectConfig:
     """Resolve a schema-1 window and strict display opt-ins without approving bytes."""
     config = resolve_project_configuration(config, config_file)
@@ -370,25 +417,16 @@ def read_mv_project_config(config: Mapping[str, Any], config_file: str | Path) -
     if not isinstance(history_value, str):
         raise ValueError('rpgmaker_mv.reviewed_history_file must be a path string or empty.')
     history_file = _path(history_value, base, 'rpgmaker_mv.reviewed_history_file') if history_value.strip() else None
-    try:
-        payload = _load_json(window_file)
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise ValueError(f"MV support window cannot be read: {exc}") from exc
-    if (not isinstance(payload, dict) or type(payload.get("schema_version")) is not int
-            or payload["schema_version"] != 1
-            or not isinstance(payload.get("material_sha256"), dict)
-            or type(payload.get("message_styles", False)) is not bool):
-        raise ValueError("Invalid MV support window schema; expected version 1, material_sha256 and boolean message_styles.")
+    window = load_approved_support_window(window_file)
     return MvProjectConfig(
-        source, target, window_file, MvSupportWindow(
-            payload["material_sha256"], message_styles=payload.get("message_styles", False)),
+        source, target, window_file, window,
         scope_file, context_meta_file, display_fields, history_file, reuse, max_in_flight,
         **mv_budget,
     )
 
 
 _MV_SUPPORTED_OPERATIONS = frozenset({
-    'doctor', 'translate-preflight', 'coverage-status', 'coverage-review-import', 'build',
+    'doctor', 'mv-compatibility', 'translate-preflight', 'coverage-status', 'coverage-review-import', 'build',
     'submit', 'recover-submit', 'status', 'download', 'probe', 'estimate-cost',
     'split', 'build-retry', 'merge-retry', 'quality-ack', 'quality-unack',
     'sync-start', 'sync-resume', 'sync-status', 'sync-cancel', 'sync-pause', 'sync-derive',

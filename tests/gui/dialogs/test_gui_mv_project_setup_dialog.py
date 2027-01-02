@@ -63,3 +63,36 @@ class MvProjectSetupDialogTests(unittest.TestCase):
             self.assertIsNone(dialog.result_config())
             self.assertIn("independent", dialog.error_label.text())
             self.assertEqual(json.loads(file.read_text(encoding="utf-8")), config)
+
+    def test_compatibility_inspect_export_and_draft_rejection(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            file, config, _ = make_mv_project(root)
+            export_dir = root / "compat-export"
+            original_window = config["rpgmaker_mv"]["support_window_file"]
+            window_bytes = Path(original_window).read_bytes()
+
+            dialog = MvProjectSetupDialog(
+                config=config, config_file=file, target_root=config["game_root"]
+            )
+            self.addCleanup(dialog.deleteLater)
+
+            report = dialog.inspect_compatibility()
+            self.assertIsNotNone(report)
+            self.assertEqual(report["compatibility_status"], "verified")
+            self.assertIn("已核对", dialog.compat_summary_label.text())
+            self.assertIn(report["content_root"], dialog.compat_details_view.toPlainText())
+
+            artifacts = dialog.export_compatibility_package(export_dir)
+            self.assertIsNotNone(artifacts)
+            draft_path = artifacts["draft_path"]
+            self.assertTrue(Path(draft_path).is_file())
+            # Exporting never replaces the approved window input automatically.
+            self.assertEqual(dialog.window_edit.text().strip(), original_window)
+
+            # Selecting the draft explicitly must fail save validation.
+            dialog.window_edit.setText(draft_path)
+            dialog._on_save()
+            self.assertIsNone(dialog.result_config())
+            self.assertIn("cannot be used directly", dialog.error_label.text())
+            self.assertEqual(Path(original_window).read_bytes(), window_bytes)

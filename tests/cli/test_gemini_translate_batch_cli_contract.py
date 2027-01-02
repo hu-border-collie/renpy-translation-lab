@@ -3356,6 +3356,14 @@ class BatchCliContractTests(unittest.TestCase):
                             ]
                         )
 
+                    elif command == "mv-compatibility":
+                        handler_patches.append(
+                            mock.patch.object(
+                                batch,
+                                "_run_mv_compatibility",
+                                return_value={"report": {"compatibility_status": "unknown", "findings": []}, "artifacts": {}},
+                            )
+                        )
                     elif command == "profiles-list-models":
                         catalog_connection = SimpleNamespace(
                             provider="openai",
@@ -3482,6 +3490,8 @@ class BatchCliContractTests(unittest.TestCase):
                                 "--strategy",
                                 "sync",
                             ]
+                        elif command == "mv-compatibility":
+                            argv = ["mv-compatibility"]
                         elif command == "coverage-status":
                             argv = ["coverage-status"]
                         elif command == "coverage-review-import":
@@ -3497,6 +3507,7 @@ class BatchCliContractTests(unittest.TestCase):
                 self.assertEqual(exit_code, 0)
                 if command in {
                     "export-revision-corpus",
+                    "mv-compatibility",
                     "import-revision-proposals",
                     "confirm-revision-proposals",
                     "export-project-snapshot",

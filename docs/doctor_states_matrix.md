@@ -17,7 +17,8 @@ GUI 摘要另有呈现生命周期：未检查、检查中、失败、过期均�
 | --- | --- | --- |
 | 重复事件复用开启 | `mv_event_reuse`，目标冲突时 `engine.mv.reuse_conflict` | 待译按物理位置计，派发数单列。冲突时阻止启动，派发数未知。 |
 | 缺少 engine，但所选目录／`www/`／标准 work 布局具有 MV 标记 | 自动识别 MV 并解析内容根 | 不添加文件或位置筛选；CLI 只读解析，GUI 选目录时保存。 |
-| MV 独立原始源／已核对支持窗口尚未配置或路径不存在 | `mv_setup_required`、`engine.mv.setup_required`；CLI blocked | 计数未知；GUI 显示准备引导，翻译仍不可启动。 |
+| MV 独立原始源／已核对支持窗口尚未配置或路径不存在 | `mv_setup_required`、`engine.mv.setup_required`；CLI blocked | 计数未知；GUI 显示准备引导，翻译仍不可启动。若目录存在，同时附带只读 `mv_compatibility` 摘要。 |
+| 静态兼容性调查发现缺失核心／插件、注册表不可解析、MV/MZ 混用或草稿充当批准文件 | `mv_compatibility.compatibility_status=unsupported`；`mv_setup_required` 下追加 `engine.mv.compatibility_unsupported`，已配置模式下体现于 `engine.mv.material_invalid` 详情 | blocked；不会放行，也不会修改原文件或旧批准。 |
 | 显式 Ren'Py 与 MV 材料冲突，或检测到 MZ | `engine.project_mismatch`；blocked | MV 可通过「准备 MV 项目」保存识别结果及必要材料；MZ 仍不支持。 |
 | 源／目标／窗口缺失、漂移或不可读 | `engine.mv.material_invalid`；blocked | 扫描失败计数为未知，不补零。 |
 | 覆盖审阅缺失、pending、stale 或不满足 policy | `engine.mv.scope_review_required`；blocked；`details.review_status` 区分状态 | 保留已测计数，禁止启动；GUI 提示待覆盖核对，导出／导入入口位于完整详情之前，底层读取错误仅放详情。 |

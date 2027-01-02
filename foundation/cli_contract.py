@@ -254,6 +254,14 @@ def strict_exit_code(envelope: Mapping[str, Any]) -> int:
         return EXIT_BLOCKED
     if command == "doctor" and status == "coverage_unconfirmed":
         return EXIT_NEEDS_ACTION
+    if command == "mv-compatibility":
+        if status == "verified":
+            return EXIT_OK
+        if status in {"unknown", "material_changed"}:
+            return EXIT_NEEDS_ACTION
+        if status == "unsupported":
+            return EXIT_BLOCKED
+        return EXIT_INVALID_STATE
     if command == "coverage-status":
         if status == "confirmed":
             return EXIT_OK

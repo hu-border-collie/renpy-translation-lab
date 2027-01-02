@@ -60,6 +60,31 @@ Sync 风格文件可位于目标内容目录，或可识别为同一目标的游
 
 未知核心／插件字节、缺失文件、MV/MZ 混用和结构变化会阻断。`include_files` / `include_prefixes` 只筛选本轮请求，使用内容根内的相对路径；覆盖审计和漂移检查仍扫描完整材料。目标中已有非空、结构通过且镜像一致的不同文本视为现译；空白、结构失败或选项镜像不一致仍进入待处理，不能据现译计数推断语义质量。
 
+### MV 兼容性调查与待审阅清单（#756）
+
+首次接入另一款 RPG Maker MV 游戏、或怀疑核心／插件材料变化时，先运行只读静态调查（纯静态读取，不执行游戏脚本、不修改游戏目录或既有批准文件、不调用付费服务）：
+
+```powershell
+python gemini_translate_batch.py mv-compatibility --game-root C:/Games/NewGame --output json
+python gemini_translate_batch.py mv-compatibility --game-root C:/Games/NewGame --approved-window C:/TranslationProject/approved-window.json --previous-report C:/TranslationProject/prev/compatibility_report.json --export-dir C:/TranslationProject/compat-review --output json
+```
+
+省略 `--game-root` 时读取当前配置的 `rpgmaker_mv.source_root`（未配置则回退至目标内容根）和 `rpgmaker_mv.support_window_file`。该命令也可在 Ren'Py 或 `mv_setup_required` 配置下直接运行，用于首次接入排查。
+
+调查范围与四类状态：
+
+- 静态检查内容根、六个核心脚本（`js/rpg_*.js`）、`js/plugins.js` 注册表及全部已注册插件文件（**包含已禁用插件**，但禁用项仅作静态文件与注册核对，不代表运行时实际执行），同时核对 `data/CommonEvents.json` 与地图基线、未注册插件文件（仅供参考，不纳入支持窗口）。
+- 记录每个文件的存在性、容器边界、大小、SHA-256、版本声明来源（文件头注释、`@version`、`Utils.RPGMAKER_NAME/VERSION`）、插件启用状态、登记顺序、启用顺序、参数计数与静态线索。核心或插件版本声明冲突（例如 6 核心文件头为 `1.6.2`、`Utils.RPGMAKER_VERSION` 为 `1.6.1`）时保持 `unknown` 并记录全部声明与来源——此类声明分歧不等同于 MV/MZ 混用，也不证明为官方原版或已批准版本。仅靠插件文件名含 `MZ` 不误判引擎，仅当存在 `js/rmmz_*.js` 或插件 `@target` 仅声明 `MZ`（不含 `MV`）时标为 MZ 混用／不支持。
+- 除已知的 `GALV_MessageStyles` 数值 popup 子集外，其他插件影响范围一律标为 `unknown` 并提示人工复核。重复注册与仅大小写不同的插件名冲突（含禁用项）均判为 `unsupported`。
+- 传入 `--previous-report` 时，额外对比启用插件顺序交换、登记顺序变化、启停状态切换及禁用项增删／编辑／文件摘要变化；仅传入 `--approved-window` 且 `js/plugins.js` 摘要变化而插件脚本未变时，同样显式提示 `plugins_registry.order_or_entry_changed`。
+- 四类顶层状态：`verified`（已核对，与提供且有效的已批准窗口完全一致且无阻断；若存在版本声明冲突仍保留 warning）、`unknown`（未知，尚未提供已批准窗口或存在待核对项）、`material_changed`（材料已变更，列出内容变化、新增、移除、同 SHA-256 疑似改名与 `GALV_MessageStyles` 启用状态变化）、`unsupported`（不支持或阻断，含缺失核心／插件／注册表／数据基线、注册表不可解析、MV/MZ 混用、草稿被当作批准文件等）。`--strict-exit-codes` 下 `verified=0`、`unknown/material_changed=3`、`unsupported=4`。
+
+待审阅导出与批准分离：
+
+- `--export-dir` 必须独立于游戏／源／目标目录，且拒绝覆盖既有同名文件或已批准支持窗口。输出三份制品：`compatibility_report.json`（机器可读调查报告）、`support_window_draft.json`（待审阅草稿，`approval_status: "pending_review"`、`approved: false`、`may_be_used_as_support_window: false`）与 `compatibility_review.md`（人工核对清单）。
+- **`compatibility_report.json` 与 `support_window_draft.json` 严禁直接充当 `support_window_file`**；配置读取、`MvProjectSetupDialog` 保存与 `doctor` 均会明确拒绝。人工或独立审阅完成后，须另存仅含 `schema_version: 1`、`material_sha256`、`message_styles` 的独立批准文件，再沿用既有 `coverage-status` → `coverage-review-import` → `doctor` 流程校验覆盖范围与写回资格。
+- GUI「准备 MV 项目」对话框内置共用逻辑的「调查游戏兼容性（只读）」与「导出待审阅清单…」，不会把导出草稿自动填入批准文件输入框；`doctor` 也会在 `mv_setup_required` 和 `mv_narrative` 下附带 `mv_compatibility` 摘要与阻断定位。
+
 ### 精确位置范围（可选）
 
 小样本只包含地图中的部分事件页或对白时，可在 CLI 配置或 GUI「设置 → 项目」的
