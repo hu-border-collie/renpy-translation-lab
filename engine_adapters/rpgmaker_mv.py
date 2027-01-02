@@ -368,6 +368,23 @@ def _scan(document: SourceDocument) -> tuple[list[_Slot], list[dict[str, Any]]]:
 
 
 def _documents(root: Path, window: MvSupportWindow) -> tuple[SourceDocument, ...]:
+    from .mv_compatibility import (
+        MZ_CORE_FILES,
+        extract_core_engine_and_version_declarations,
+        extract_plugin_target_declarations,
+        extract_plugins_registry_json,
+    )
+
+    for rel_dir in ("data", "js"):
+        dir_path = root / rel_dir
+        if dir_path.is_symlink() or not dir_path.is_dir() or not dir_path.resolve().is_relative_to(root):
+            _fail("discovery.path", f"Missing or escaped directory: {rel_dir}")
+    plugins_dir = root / "js/plugins"
+    if (plugins_dir.exists() or plugins_dir.is_symlink()) and (
+        plugins_dir.is_symlink() or not plugins_dir.is_dir() or not plugins_dir.resolve().is_relative_to(root)
+    ):
+        _fail("discovery.path", "Escaped plugins directory: js/plugins")
+
     paths = set(window.material_sha256)
     paths.update(path.relative_to(root).as_posix() for path in (root / "data").rglob("*.json"))
     if "data/CommonEvents.json" not in paths:
@@ -384,34 +401,53 @@ def _documents(root: Path, window: MvSupportWindow) -> tuple[SourceDocument, ...
             _fail("window.mismatch", f"Core or plugin material changed: {relative}")
         documents.append(SourceDocument(relative, str(path), len(content), _sha(content), content))
     by_path = {doc.file_rel_path: doc for doc in documents}
-    if (root / "js/rmmz_core.js").exists():
-        _fail("window.engine", "MZ is not an MV support window.")
-    if not re.search(r"""Utils\.RPGMAKER_NAME\s*=\s*(['"])MV\1""",
-                     by_path["js/rpg_core.js"].text()):
+    for mz_core in MZ_CORE_FILES:
+        mz_path = root / mz_core
+        if mz_path.exists() or mz_path.is_symlink():
+            _fail("window.engine", f"MZ is not an MV support window: {mz_core}")
+
+    core_engine_names = []
+    core_has_decl = False
+    for core_rel in CORE_FILES:
+        version_decls, engine_decls = extract_core_engine_and_version_declarations(
+            by_path[core_rel].text(), core_rel
+        )
+        if any(decl["source"] == "mz_header_comment" for decl in version_decls):
+            _fail("window.engine", f"MZ core header is not an MV support window: {core_rel}")
+        if core_rel == "js/rpg_core.js" and engine_decls:
+            core_has_decl = True
+        core_engine_names.extend(decl["value"] for decl in engine_decls)
+    if not core_has_decl:
         _fail("window.engine", "The frozen core does not declare MV.")
-    registry = re.search(r"var\s+\$plugins\s*=\s*(\[.*\])\s*;?\s*$",
-                         by_path["js/plugins.js"].text(), re.DOTALL)
+    if set(core_engine_names) != {"MV"}:
+        _fail("window.engine", f"Conflicting or non-MV engine declarations: {sorted(set(core_engine_names))}")
+
     try:
-        plugins = json.loads(registry[1]) if registry else None
-        if not isinstance(plugins, list):
-            raise ValueError("plugin registry")
+        plugins = extract_plugins_registry_json(by_path["js/plugins.js"].text())
         names = [plugin["name"] for plugin in plugins]
         if (
             len(set(names)) != len(names)
+            or len({name.casefold() for name in names if isinstance(name, str)}) != len(names)
             or any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name)
                    for name in names)
             or any(type(plugin.get("status")) is not bool for plugin in plugins)
         ):
-            raise ValueError("plugin entries")
+            raise ValueError("plugin entries or case collision")
         required = set((*CORE_FILES, "js/plugins.js"))
         required.update(f"js/plugins/{name}.js" for name in names)
         if required != set(window.material_sha256):
             raise ValueError("unbound plugins")
+        for name in names:
+            rel_plugin = f"js/plugins/{name}.js"
+            for target_decl in extract_plugin_target_declarations(by_path[rel_plugin].text(), rel_plugin):
+                tokens = set(target_decl["tokens"])
+                if "MZ" in tokens and "MV" not in tokens:
+                    _fail("window.engine", f"MZ-only plugin target is unsupported: {rel_plugin}")
         popup_enabled = any(plugin["name"] == "GALV_MessageStyles" and plugin["status"]
                             for plugin in plugins)
         if popup_enabled != window.message_styles:
             raise ValueError("popup profile")
-    except (ValueError, TypeError, KeyError) as exc:
+    except (ValueError, TypeError, KeyError, RecursionError) as exc:
         _fail("window.plugins", f"Plugin window or profile mismatch: {exc}")
     return tuple(documents)
 

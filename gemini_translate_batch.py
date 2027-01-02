@@ -22921,6 +22921,7 @@ def _collect_mv_compatibility_summary_for_doctor(setup, *, config_file):
         inspect_mv_compatibility,
         summarize_mv_compatibility_for_doctor,
     )
+    severity_rank = {'verified': 0, 'unknown': 1, 'material_changed': 2, 'unsupported': 3}
     source = str(setup.get('source_root') or '').strip()
     target = str(setup.get('target_root') or '').strip()
     window = str(setup.get('support_window_file') or '').strip()
@@ -22933,9 +22934,16 @@ def _collect_mv_compatibility_summary_for_doctor(setup, *, config_file):
             approved_window_file=window or None,
             config_file=config_file,
         )
+        same_root = False
+        if inspect_root == source and target and os.path.isdir(target):
+            try:
+                same_root = Path(source).resolve() == Path(target).resolve()
+            except OSError:
+                same_root = False
         if (
             inspect_root == source
-            and report.get('compatibility_status') == 'verified'
+            and not same_root
+            and report.get('compatibility_status') != 'unsupported'
             and target
             and os.path.isdir(target)
         ):
@@ -22944,9 +22952,11 @@ def _collect_mv_compatibility_summary_for_doctor(setup, *, config_file):
                 approved_window_file=window or None,
                 config_file=config_file,
             )
-            if target_report.get('compatibility_status') != 'verified':
+            source_rank = severity_rank.get(str(report.get('compatibility_status') or 'unknown'), 1)
+            target_rank = severity_rank.get(str(target_report.get('compatibility_status') or 'unknown'), 1)
+            if target_rank > source_rank:
                 report = target_report
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return None
     return summarize_mv_compatibility_for_doctor(report)
 
@@ -22963,8 +22973,10 @@ def _run_mv_compatibility(args, config_file):
     from engine_adapters.project_setup import mv_project_setup_status
 
     explicit_root = str(getattr(args, 'game_root', '') or '').strip()
-    explicit_window = str(getattr(args, 'approved_window', '') or '').strip()
-    previous_report = str(getattr(args, 'previous_report', '') or '').strip()
+    raw_explicit_window = str(getattr(args, 'approved_window', '') or '').strip()
+    raw_previous_report = str(getattr(args, 'previous_report', '') or '').strip()
+    explicit_window = str(Path(raw_explicit_window).expanduser().resolve()) if raw_explicit_window else ''
+    previous_report = str(Path(raw_previous_report).expanduser().resolve()) if raw_previous_report else ''
     export_dir = str(getattr(args, 'export_dir', '') or '').strip()
     protected_paths = []
     if previous_report:
@@ -23008,7 +23020,7 @@ def _run_mv_compatibility(args, config_file):
             previous_report_file=previous_report or None,
             config_file=effective_config_file,
         )
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         raise cli_contract.MachineContractError(
             str(exc),
             code_name='MV_COMPATIBILITY_TARGET_INVALID',
@@ -23023,6 +23035,7 @@ def _run_mv_compatibility(args, config_file):
                 report,
                 export_dir,
                 protected_paths=protected_paths,
+                config_file=effective_config_file,
             )
         except (ValueError, OSError) as exc:
             raise cli_contract.MachineContractError(
@@ -23177,6 +23190,25 @@ def collect_mv_doctor_report():
         issues.append(_engine_status_issue('engine.mv.material_invalid', 'error', str(exc),
                                           suggested_action='configure_mv_project',
                                           details={'mv_compatibility': mv_compat} if mv_compat is not None else None))
+    if (
+        mv_compat
+        and mv_compat.get('compatibility_status') == 'unsupported'
+        and not any(item.get('code') == 'engine.mv.compatibility_unsupported' for item in issues)
+    ):
+        issues.append(
+            _engine_status_issue(
+                'engine.mv.compatibility_unsupported', 'error',
+                'MV static compatibility check found unsupported or blocking issues; inspect mv_compatibility findings.',
+                suggested_action='mv-compatibility --export-dir <OUTPUT_DIR> --output json',
+                details={
+                    'content_root': mv_compat.get('content_root'),
+                    'findings': [
+                        item for item in (mv_compat.get('findings') or [])
+                        if item.get('severity') == 'unsupported'
+                    ],
+                },
+            )
+        )
     routing = collect_doctor_model_routing_status()
     routing_warnings = [
         f"Model routing preflight [{issue['code']}] ({strategy}/{issue.get('stage') or 'profile'}): {issue['message']}"
@@ -30877,12 +30909,31 @@ def _collect_output_file_protected_paths(args):
         if patch is not None:
             add_path(os.fspath(patch))
     if command == 'mv-compatibility':
+        config_file_arg = getattr(args, 'config_file', None)
+        effective_cfg = (
+            str(config_file_arg.expanduser())
+            if config_file_arg is not None
+            else str(getattr(legacy, 'TRANSLATOR_CONFIG', '') or '')
+        )
+        if effective_cfg:
+            add_path(effective_cfg)
         approved_window = str(getattr(args, 'approved_window', '') or '').strip()
         if approved_window:
-            add_path(approved_window)
+            add_path(str(Path(approved_window).expanduser().resolve()))
         previous_report = str(getattr(args, 'previous_report', '') or '').strip()
         if previous_report:
-            add_path(previous_report)
+            add_path(str(Path(previous_report).expanduser().resolve()))
+        if effective_cfg and os.path.isfile(effective_cfg):
+            try:
+                from engine_adapters.project_config import read_project_configuration
+                from engine_adapters.project_setup import mv_project_setup_status
+                cfg_data = read_project_configuration(effective_cfg)
+                setup_data = mv_project_setup_status(cfg_data, effective_cfg)
+                cfg_window = str(setup_data.get('support_window_file') or '').strip()
+                if cfg_window:
+                    add_path(cfg_window)
+            except (OSError, ValueError, TypeError):
+                pass
         export_dir = str(getattr(args, 'export_dir', '') or '').strip()
         if export_dir:
             from engine_adapters.mv_compatibility import (
@@ -31004,15 +31055,72 @@ def _collect_output_file_protected_paths(args):
     return protected
 
 
+def _collect_mv_compatibility_protected_roots(args):
+    """Collect game/source/target directory trees that --output-file must never enter."""
+    from engine_adapters.mv_compatibility import locate_mv_content_root
+
+    roots = []
+    seen = set()
+
+    def add_root(raw_path, *, base_config=None):
+        text = str(raw_path or '').strip()
+        if not text:
+            return
+        try:
+            candidate = Path(text).expanduser()
+            if not candidate.is_absolute() and base_config is not None:
+                candidate = Path(base_config).resolve().parent / candidate
+            resolved = candidate.resolve()
+        except OSError:
+            return
+        if resolved not in seen and resolved.is_dir():
+            seen.add(resolved)
+            roots.append(resolved)
+            try:
+                loc = locate_mv_content_root(resolved)
+                content = Path(loc['content_root']).resolve()
+                if content not in seen and content.is_dir():
+                    seen.add(content)
+                    roots.append(content)
+            except (ValueError, OSError):
+                pass
+
+    add_root(getattr(args, 'game_root', ''))
+    config_file_arg = getattr(args, 'config_file', None)
+    effective_cfg = (
+        str(config_file_arg.expanduser())
+        if config_file_arg is not None
+        else str(getattr(legacy, 'TRANSLATOR_CONFIG', '') or '')
+    )
+    if effective_cfg and os.path.isfile(effective_cfg):
+        try:
+            from engine_adapters.project_config import read_project_configuration
+            from engine_adapters.project_setup import mv_project_setup_status
+            cfg_data = read_project_configuration(effective_cfg)
+            setup_data = mv_project_setup_status(cfg_data, effective_cfg)
+            add_root(setup_data.get('source_root'), base_config=effective_cfg)
+            add_root(setup_data.get('target_root'), base_config=effective_cfg)
+            add_root(cfg_data.get('game_root'), base_config=effective_cfg)
+        except (OSError, ValueError, TypeError):
+            pass
+    return roots
+
+
 def _find_output_file_path_conflict(args, output_target):
     """Return conflict details when --output-file collides with a task path."""
 
     output_key = _normalized_abs_path(output_target)
+    output_resolved = Path(output_target).expanduser().resolve()
     if getattr(args, 'command', '') == 'work-export' and getattr(args, 'output_dir', None):
         output_root = Path(args.output_dir).resolve()
-        if Path(output_target).resolve().is_relative_to(output_root):
-            return {'output_file': str(Path(output_target).resolve()), 'conflict_path': str(output_root),
+        if output_resolved.is_relative_to(output_root):
+            return {'output_file': str(output_resolved), 'conflict_path': str(output_root),
                     'command': args.command}
+    if getattr(args, 'command', '') == 'mv-compatibility':
+        for protected_root in _collect_mv_compatibility_protected_roots(args):
+            if output_resolved == protected_root or output_resolved.is_relative_to(protected_root):
+                return {'output_file': str(output_resolved), 'conflict_path': str(protected_root),
+                        'command': args.command}
     output_exists = os.path.exists(output_target)
     for protected in _collect_output_file_protected_paths(args):
         conflict = _normalized_abs_path(protected) == output_key

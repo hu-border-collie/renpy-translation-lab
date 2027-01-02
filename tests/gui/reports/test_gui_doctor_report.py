@@ -850,6 +850,43 @@ Recommendations:
         self.assertTrue(any("[冲突]" in line for line in narrative_summary.facts))
         self.assertTrue(any("js/plugins/Renamed.js" in line for line in (narrative_summary.detail_facts or [])))
 
+        # P2-4 & P0-2: unsupported compatibility status must block both modes with findings.
+        unsupported_compat = {
+            **compat,
+            "compatibility_status": "unsupported",
+            "findings": [
+                {
+                    "severity": "unsupported",
+                    "code": "engine.mv_mz_mixed",
+                    "file_rel_path": "js/rmmz_managers.js",
+                    "line": None,
+                    "message": "Detected MV/MZ mix",
+                }
+            ],
+        }
+        setup_blocked = summarize_doctor_report(
+            doctor_report_to_parsed({
+                **setup_report,
+                "mv_compatibility": unsupported_compat,
+                "engine_status": {
+                    "engine": "rpgmaker_mv",
+                    "status": "blocked",
+                    "issues": [{"code": "engine.mv.compatibility_unsupported", "message": "Unsupported MV material"}],
+                },
+            })
+        )
+        self.assertEqual(setup_blocked.status, "blocked")
+        self.assertIn("Detected MV/MZ mix", setup_blocked.findings)
+
+        narrative_blocked = summarize_doctor_report(
+            doctor_report_to_parsed({
+                **narrative_report,
+                "mv_compatibility": unsupported_compat,
+            })
+        )
+        self.assertEqual(narrative_blocked.status, "blocked")
+        self.assertIn("Detected MV/MZ mix", narrative_blocked.findings)
+
 
 if __name__ == "__main__":
     unittest.main()

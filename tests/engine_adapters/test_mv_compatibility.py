@@ -556,6 +556,248 @@ class MvCompatibilityCoreTests(unittest.TestCase):
             self.assertIsNone(case_report["draft"]["candidate_support_window"])
             self.assertEqual(snapshot_tree(case_root), case_before)
 
+    def test_static_js_parsing_rejects_commented_or_bypassed_declarations(self):
+        # P1-3: commented $plugins, leading code before $plugins, commented RPGMAKER_NAME,
+        # mz_header_comment, non-rpg_core engine declaration, and 3 @target MZ bypasses.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 1. Commented-out $plugins
+            c_plugins = base / "commented-plugins"
+            build_synthetic_mv_project(
+                c_plugins,
+                plugins_js_bytes=b'// var $plugins = [{"name":"Ghost","status":true}];\n',
+            )
+            r = inspect_mv_compatibility(c_plugins)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertFalse(r["plugins_registry"]["parse_ok"])
+            self.assertIn("plugins_registry.parse_error", _finding_codes(r))
+
+            # 2. Leading executable statement before var $plugins
+            lead_code = base / "leading-code"
+            build_synthetic_mv_project(
+                lead_code,
+                plugins_js_bytes=(
+                    b'PluginManager.loadScript("HiddenEvil");\n'
+                    b'var $plugins = [{"name":"GALV_MessageStyles","status":true,"parameters":{}}];\n'
+                ),
+            )
+            r = inspect_mv_compatibility(lead_code)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("plugins_registry.parse_error", _finding_codes(r))
+
+            # 3. Commented-out Utils.RPGMAKER_NAME
+            c_core = base / "commented-core"
+            build_synthetic_mv_project(c_core)
+            core_path = c_core / "js/rpg_core.js"
+            core_path.write_text(
+                "// rpg_core.js v1.6.1\n// Utils.RPGMAKER_NAME = 'MV';\nUtils.RPGMAKER_VERSION = '1.6.1';\n",
+                encoding="utf-8",
+            )
+            r = inspect_mv_compatibility(c_core)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("core.engine_declaration_missing", _finding_codes(r))
+
+            # 4. mz_header_comment in rpg_core.js
+            mz_hdr = base / "mz-header"
+            build_synthetic_mv_project(mz_hdr)
+            (mz_hdr / "js/rpg_core.js").write_text(
+                "// rmmz_core.js v1.8.0\nUtils.RPGMAKER_NAME = 'MV';\nUtils.RPGMAKER_VERSION = '1.6.1';\n",
+                encoding="utf-8",
+            )
+            r = inspect_mv_compatibility(mz_hdr)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertTrue(r["engine_assessment"]["mv_mz_mixed"])
+            self.assertIn("engine.mv_mz_mixed", _finding_codes(r))
+
+            # 5. Non-rpg_core.js declaring MZ
+            mgr_mz = base / "mgr-mz"
+            build_synthetic_mv_project(mgr_mz)
+            (mgr_mz / "js/rpg_managers.js").write_text(
+                "// rpg_managers.js v1.6.1\nUtils.RPGMAKER_NAME = 'MZ';\n",
+                encoding="utf-8",
+            )
+            r = inspect_mv_compatibility(mgr_mz)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertTrue(r["engine_assessment"]["mv_mz_mixed"])
+            self.assertIn("engine.mv_mz_mixed", _finding_codes(r))
+
+            # 6. Three @target MZ bypass shapes + negative control (@target MV MZ)
+            bypass_cases = {
+                "same_line_mv": b"/*: @target MZ @plugindesc Ported from MV */\n",
+                "semicolon": b"/*:\n * @target MZ;\n * @version 1.0\n */\n",
+                "line_205": (
+                    b"/*:\n" + b" * param filler\n" * 204 + b" * @target MZ\n */\n"
+                ),
+            }
+            for case_name, content in bypass_cases.items():
+                with self.subTest(bypass=case_name):
+                    d = base / f"mz-target-{case_name}"
+                    build_synthetic_mv_project(
+                        d,
+                        plugins=[{"name": "SneakyPlugin", "status": True, "parameters": {}}],
+                        plugin_files={"js/plugins/SneakyPlugin.js": content},
+                    )
+                    r = inspect_mv_compatibility(d)
+                    self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+                    self.assertTrue(r["engine_assessment"]["mv_mz_mixed"])
+                    self.assertIn("plugin.mz_target_unsupported", _finding_codes(r))
+
+            dual = base / "dual-target"
+            build_synthetic_mv_project(
+                dual,
+                plugins=[{"name": "DualPlugin", "status": True, "parameters": {}}],
+                plugin_files={"js/plugins/DualPlugin.js": b"/*: @target MV MZ @version 1.0 */\n"},
+            )
+            r = inspect_mv_compatibility(dual)
+            self.assertEqual(r["compatibility_status"], STATUS_UNKNOWN)
+            self.assertFalse(r["engine_assessment"]["mv_mz_mixed"])
+            self.assertNotIn("plugin.mz_target_unsupported", _finding_codes(r))
+
+    def test_data_baseline_and_plugins_dir_containment_and_no_rglob(self):
+        # P1-4 & P3-3: non-regular Map001.json dir, nested Map999.json ignored,
+        # symlinked Map001.json and escaping js/plugins symlink refused cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            outside = base / "outside"
+            outside.mkdir()
+            (outside / "PrivateLeak.js").write_bytes(b"// external secret marker\n")
+            (outside / "Map001.json").write_text('{"events":[null]}\n', encoding="utf-8")
+
+            # Directory named Map001.json must NOT count as valid map baseline.
+            dir_map = base / "dir-map"
+            build_synthetic_mv_project(dir_map)
+            (dir_map / "data/Map001.json").unlink()
+            (dir_map / "data/Map001.json").mkdir()
+            r = inspect_mv_compatibility(dir_map)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertEqual(r["data_baseline"]["map_count"], 0)
+            self.assertIn("data.path_invalid", _finding_codes(r))
+
+            # Nested data/sub/Map999.json must NOT be traversed or counted.
+            nested = base / "nested-map"
+            build_synthetic_mv_project(nested)
+            (nested / "data/Map001.json").unlink()
+            (nested / "data/sub").mkdir()
+            (nested / "data/sub/Map999.json").write_text('{"events":[null]}\n', encoding="utf-8")
+            r = inspect_mv_compatibility(nested)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertEqual(r["data_baseline"]["map_count"], 0)
+            self.assertIn("data.baseline_missing", _finding_codes(r))
+
+            # Symlink test (uses mock so it runs deterministically even without Windows symlink privilege).
+            sym_root = base / "sym-plugins"
+            build_synthetic_mv_project(sym_root)
+            orig_is_symlink = Path.is_symlink
+
+            def fake_symlink(self_path: Path) -> bool:
+                if (self_path.name == "plugins" and self_path.parent.name == "js") or (
+                    self_path.name == "Map001.json" and self_path.parent.name == "data"
+                ):
+                    return True
+                return orig_is_symlink(self_path)
+
+            with mock.patch.object(Path, "is_symlink", fake_symlink):
+                r = inspect_mv_compatibility(sym_root)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("plugins_dir.path_invalid", _finding_codes(r))
+            self.assertIn("data.path_invalid", _finding_codes(r))
+            self.assertEqual(r["data_baseline"]["map_count"], 0)
+            self.assertEqual(r["unregistered_plugin_files"], [])
+
+    def test_malformed_previous_report_and_deeply_nested_parameters_do_not_crash(self):
+        # P2-1 & P2-2
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            game = base / "game"
+            build_synthetic_mv_project(game)
+
+            for idx, payload in enumerate((
+                {"kind": "mv_compatibility_report", "plugins_registry": [], "plugins": []},
+                {"kind": "mv_compatibility_report", "plugins_registry": {}, "plugins": "bad"},
+                {"kind": "mv_compatibility_report", "plugins_registry": {}, "plugins": [123]},
+                {"kind": "mv_compatibility_report", "plugins_registry": {"enabled_order": [1]}, "plugins": []},
+            )):
+                bad_prev = base / f"bad_prev_{idx}.json"
+                bad_prev.write_text(json.dumps(payload), encoding="utf-8")
+                r = inspect_mv_compatibility(game, previous_report_file=bad_prev)
+                self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+                self.assertEqual(r["previous_report"]["status"], "invalid")
+                self.assertIn("previous_report.invalid", _finding_codes(r))
+
+            # Deeply nested parameters (depth 1200) must not raise RecursionError:
+            # either counted iteratively or rejected cleanly as plugins_registry.parse_error.
+            deep_game = base / "deep-game"
+            deep_json = (
+                'var $plugins = [{"name":"DeepPlugin","status":true,"parameters":'
+                + '{"a":' * 1200 + '"leaf"' + '}' * 1200
+                + '}];\n'
+            ).encode("utf-8")
+            build_synthetic_mv_project(
+                deep_game,
+                plugins=[{"name": "DeepPlugin", "status": True, "parameters": {}}],
+                plugins_js_bytes=deep_json,
+            )
+            r = inspect_mv_compatibility(deep_game)
+            if r["plugins_registry"]["parse_ok"]:
+                self.assertEqual(r["compatibility_status"], STATUS_UNKNOWN)
+                self.assertEqual(r["plugins"][0]["string_parameter_leaf_count"], 1)
+            else:
+                self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+                self.assertIn("plugins_registry.parse_error", _finding_codes(r))
+
+            # Explicit RecursionError from JSON parser is also caught cleanly as unsupported.
+            with mock.patch("engine_adapters.mv_compatibility.json.loads", side_effect=RecursionError("deep")):
+                r_rec = inspect_mv_compatibility(deep_game)
+            self.assertEqual(r_rec["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("plugins_registry.parse_error", _finding_codes(r_rec))
+
+    def test_plugin_help_and_engine_mentions_do_not_cause_false_version_conflict(self):
+        # P3-1
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "p3-1"
+            build_synthetic_mv_project(
+                root,
+                plugins=[{"name": "CleanHelpPlugin", "status": True, "parameters": {}}],
+                plugin_files={
+                    "js/plugins/CleanHelpPlugin.js": (
+                        b"/*:\n"
+                        b" * @plugindesc Synthetic plugin\n"
+                        b" * @version 1.2\n"
+                        b" * @target MV\n"
+                        b" * @help\n"
+                        b" * Requires RPG Maker MV v1.6.1\n"
+                        b" * v1.0 - initial release\n"
+                        b" */\n"
+                    )
+                },
+            )
+            r = inspect_mv_compatibility(root)
+            plugin = r["plugins"][0]
+            self.assertFalse(plugin["version_conflict"])
+            self.assertEqual(plugin["resolved_version"], "1.2")
+            self.assertEqual(plugin["distinct_versions"], ["1.2"])
+            self.assertNotIn("plugin.version_declaration_conflict", _finding_codes(r))
+
+    def test_plugin_disk_filename_case_mismatch_reported_without_duplicate_unregistered(self):
+        # P3-2: force actual lowercase filename on disk on both Windows and POSIX.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "p3-2"
+            build_synthetic_mv_project(
+                root,
+                plugins=[{"name": "Alpha", "status": True, "parameters": {}}],
+            )
+            exact = root / "js/plugins/Alpha.js"
+            if exact.exists():
+                exact.unlink()
+            (root / "js/plugins/alpha.js").write_bytes(b"/*: @version 1.0 @target MV */\n")
+            r = inspect_mv_compatibility(root)
+            self.assertEqual(r["compatibility_status"], STATUS_UNSUPPORTED)
+            self.assertIn("plugin.filename_case_mismatch", _finding_codes(r))
+            self.assertTrue(r["plugins"][0]["disk_filename_case_mismatch"])
+            self.assertEqual(r["plugins"][0]["actual_disk_filename"], "alpha.js")
+            self.assertEqual(r["unregistered_plugin_files"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

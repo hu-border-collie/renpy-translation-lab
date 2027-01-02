@@ -209,6 +209,7 @@ class MvProjectSetupDialog(QDialog):
                 report,
                 output_dir,
                 protected_paths=[item for item in protected if item],
+                config_file=self.config_file,
             )
         except (ValueError, OSError) as exc:
             self.error_label.setText(str(exc))

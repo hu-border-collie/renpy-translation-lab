@@ -81,9 +81,9 @@ python gemini_translate_batch.py mv-compatibility --game-root C:/Games/NewGame -
 
 待审阅导出与批准分离：
 
-- `--export-dir` 必须独立于游戏／源／目标目录，且拒绝覆盖既有同名文件或已批准支持窗口。输出三份制品：`compatibility_report.json`（机器可读调查报告）、`support_window_draft.json`（待审阅草稿，`approval_status: "pending_review"`、`approved: false`、`may_be_used_as_support_window: false`）与 `compatibility_review.md`（人工核对清单）。
+- `--export-dir` 必须独立于游戏／源／目标目录，且拒绝覆盖既有同名文件或已批准支持窗口。`--output-file` 同样拒绝写入游戏／源／目标目录树、配置文件（含默认 `translator_config.json`）与配置引用的 `support_window_file`。输出三份制品：`compatibility_report.json`（机器可读调查报告）、`support_window_draft.json`（待审阅草稿，`approval_status: "pending_review"`、`approved: false`、`may_be_used_as_support_window: false`）与 `compatibility_review.md`（人工核对清单）。
 - **`compatibility_report.json` 与 `support_window_draft.json` 严禁直接充当 `support_window_file`**；配置读取、`MvProjectSetupDialog` 保存与 `doctor` 均会明确拒绝。人工或独立审阅完成后，须另存仅含 `schema_version: 1`、`material_sha256`、`message_styles` 的独立批准文件，再沿用既有 `coverage-status` → `coverage-review-import` → `doctor` 流程校验覆盖范围与写回资格。
-- GUI「准备 MV 项目」对话框内置共用逻辑的「调查游戏兼容性（只读）」与「导出待审阅清单…」，不会把导出草稿自动填入批准文件输入框；`doctor` 也会在 `mv_setup_required` 和 `mv_narrative` 下附带 `mv_compatibility` 摘要与阻断定位。
+- GUI「准备 MV 项目」对话框内置共用逻辑的「调查游戏兼容性（只读）」与「导出待审阅清单…」，不会把导出草稿自动填入批准文件输入框；`doctor` 在 `mv_setup_required` 与 `mv_narrative` 下均附带 `mv_compatibility` 摘要（含源非 `verified` 时补查目标副本），发现 `unsupported` 时统一返回 `blocked` / `engine.mv.compatibility_unsupported`。
 
 ### 精确位置范围（可选）
 

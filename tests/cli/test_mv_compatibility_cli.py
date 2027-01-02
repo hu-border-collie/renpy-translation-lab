@@ -312,6 +312,195 @@ class MvCompatibilityCliTests(unittest.TestCase):
             {item["code"] for item in env["result"]["findings"]},
         )
 
+    def test_output_file_refuses_game_material_config_and_configured_window(self):
+        # P0-1: --output-file must NEVER overwrite game scripts, config file, or
+        # config-referenced approved support window even when --approved-window is omitted.
+        cfg_file, config, _ = make_mv_project(self.tmp / "p0-1")
+        source_plugin = Path(config["rpgmaker_mv"]["source_root"]) / "js/plugins.js"
+        approved_window = Path(config["rpgmaker_mv"]["support_window_file"])
+
+        for label, target_file in (
+            ("game_plugins_js", source_plugin),
+            ("translator_config_json", cfg_file),
+            ("configured_approved_window", approved_window),
+        ):
+            with self.subTest(target=label):
+                before_bytes = target_file.read_bytes()
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    code = batch.main([
+                        "mv-compatibility",
+                        "--config-file", str(cfg_file),
+                        "--output", "json",
+                        "--output-file", str(target_file),
+                        "--strict-exit-codes",
+                    ])
+                self.assertNotEqual(code, cli_contract.EXIT_OK)
+                env = json.loads(buf.getvalue())
+                self.assertEqual(env["error"]["code"], "OUTPUT_FILE_PATH_CONFLICT")
+                self.assertEqual(target_file.read_bytes(), before_bytes)
+
+        # Also test explicit --game-root protecting files inside --game-root tree.
+        target_inside_game = Path(config["game_root"]) / "js/plugins.js"
+        before_game = target_inside_game.read_bytes()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = batch.main([
+                "mv-compatibility",
+                "--game-root", config["game_root"],
+                "--output", "json",
+                "--output-file", str(target_inside_game),
+                "--strict-exit-codes",
+            ])
+        self.assertNotEqual(code, cli_contract.EXIT_OK)
+        self.assertEqual(json.loads(buf.getvalue())["error"]["code"], "OUTPUT_FILE_PATH_CONFLICT")
+        self.assertEqual(target_inside_game.read_bytes(), before_game)
+
+    def test_mv_narrative_doctor_and_preflight_block_all_five_unsupported_counterexamples(self):
+        # P0-2: verify doctor & translate-preflight block all 5 counterexamples with EXIT_BLOCKED.
+        import hashlib
+        from tests.support.mv_project import review_mv_project
+
+        counterexamples = [
+            "rmmz_managers",
+            "plugin_target_mz",
+            "case_collision",
+            "engine_name_conflict",
+            "duplicate_plugins_json_key",
+        ]
+        for case in counterexamples:
+            with self.subTest(case=case):
+                cfg_file, config, _ = make_mv_project(self.tmp / f"p0-2-{case}")
+                source = Path(config["rpgmaker_mv"]["source_root"])
+                target = Path(config["game_root"])
+                window_file = Path(config["rpgmaker_mv"]["support_window_file"])
+                window_data = json.loads(window_file.read_text(encoding="utf-8"))
+
+                if case == "rmmz_managers":
+                    for root in (source, target):
+                        (root / "js/rmmz_managers.js").write_bytes(b"// synthetic MZ managers\n")
+                elif case == "plugin_target_mz":
+                    plugin_bytes = b"/*: @target MZ @plugindesc Ported from MV */\n"
+                    for root in (source, target):
+                        (root / "js/plugins/GALV_MessageStyles.js").write_bytes(plugin_bytes)
+                    window_data["material_sha256"]["js/plugins/GALV_MessageStyles.js"] = hashlib.sha256(plugin_bytes).hexdigest()
+                    window_file.write_text(json.dumps(window_data), encoding="utf-8")
+                elif case == "case_collision":
+                    reg = (
+                        b'var $plugins = [{"name":"GALV_MessageStyles","status":true,"parameters":{}},'
+                        b'{"name":"galv_messagestyles","status":false,"parameters":{}}];\n'
+                    )
+                    for root in (source, target):
+                        (root / "js/plugins.js").write_bytes(reg)
+                    window_data["material_sha256"]["js/plugins.js"] = hashlib.sha256(reg).hexdigest()
+                    window_file.write_text(json.dumps(window_data), encoding="utf-8")
+                elif case == "engine_name_conflict":
+                    core_bytes = b"// core\nUtils.RPGMAKER_NAME = 'MV';\nUtils.RPGMAKER_NAME = 'MZ';\n"
+                    for root in (source, target):
+                        (root / "js/rpg_core.js").write_bytes(core_bytes)
+                    window_data["material_sha256"]["js/rpg_core.js"] = hashlib.sha256(core_bytes).hexdigest()
+                    window_file.write_text(json.dumps(window_data), encoding="utf-8")
+                elif case == "duplicate_plugins_json_key":
+                    reg = b'var $plugins = [{"name":"GALV_MessageStyles","name":"GALV_MessageStyles","status":true,"parameters":{}}];\n'
+                    for root in (source, target):
+                        (root / "js/plugins.js").write_bytes(reg)
+                    window_data["material_sha256"]["js/plugins.js"] = hashlib.sha256(reg).hexdigest()
+                    window_file.write_text(json.dumps(window_data), encoding="utf-8")
+
+                with mock.patch.object(runtime, "TRANSLATOR_CONFIG", str(cfg_file)), \
+                        runtime.runtime_config_scope(reload_translator_settings=True, persist_corrected_game_root=False):
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        doc_code = batch.main(["doctor", "--output", "json", "--strict-exit-codes"])
+                    self.assertEqual(doc_code, cli_contract.EXIT_BLOCKED, buf.getvalue())
+                    doc_env = json.loads(buf.getvalue())
+                    self.assertEqual(doc_env["status"], "blocked")
+                    self.assertEqual(doc_env["result"]["engine_status"]["status"], "blocked")
+                    self.assertEqual(doc_env["result"]["mv_compatibility"]["compatibility_status"], "unsupported")
+                    self.assertEqual(doc_env["result"]["workflow_state"], "")
+
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        pre_code = batch.main(["translate-preflight", "--strategy", "sync", "--output", "json", "--strict-exit-codes"])
+                    self.assertNotEqual(pre_code, cli_contract.EXIT_OK, buf.getvalue())
+
+    def test_doctor_scans_target_root_even_when_source_is_unknown(self):
+        # P1-2: mv_setup_required with clean MV source_root and MZ-mixed target_root.
+        source = self.tmp / "p1-2-src"
+        target = self.tmp / "p1-2-tgt"
+        build_synthetic_mv_project(source)
+        build_synthetic_mv_project(target, extra_files={"js/rmmz_core.js": b"// synthetic MZ\n"})
+        cfg_file = self.tmp / "p1-2-cfg.json"
+        cfg_file.write_text(
+            json.dumps({
+                "engine": "rpgmaker_mv",
+                "game_root": str(target),
+                "rpgmaker_mv": {"source_root": str(source)},
+            }),
+            encoding="utf-8",
+        )
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = batch.main(["doctor", "--config-file", str(cfg_file), "--output", "json", "--strict-exit-codes"])
+        self.assertEqual(code, cli_contract.EXIT_BLOCKED)
+        doc = json.loads(buf.getvalue())["result"]
+        self.assertEqual(doc["mode"], "mv_setup_required")
+        self.assertEqual(doc["mv_compatibility"]["compatibility_status"], "unsupported")
+        self.assertTrue(doc["mv_compatibility"]["mv_mz_mixed"])
+        self.assertIn("engine.mv.compatibility_unsupported", {item["code"] for item in doc["engine_status"]["issues"]})
+
+    def test_cli_previous_report_malformed_and_cwd_resolution(self):
+        # P2-1, P2-2, P2-3
+        import os
+
+        cfgdir = self.tmp / "p2-cfgdir"
+        cwddir = self.tmp / "p2-cwddir"
+        cfgdir.mkdir()
+        cwddir.mkdir()
+        game = cfgdir / "game"
+        build_synthetic_mv_project(game, write_approved_window=True, approved_window_path=cwddir / "win.json")
+        cfg_file = cfgdir / "translator_config.json"
+        cfg_file.write_text(
+            json.dumps({"engine": "rpgmaker_mv", "game_root": str(game), "rpgmaker_mv": {"source_root": str(game)}}),
+            encoding="utf-8",
+        )
+        bad_prev = cwddir / "bad_prev.json"
+        bad_prev.write_text(json.dumps({"kind": "mv_compatibility_report", "plugins_registry": [], "plugins": []}), encoding="utf-8")
+
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(cwddir)
+            # P2-3: win.json resolves against CWD even when --config-file is in cfgdir.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = batch.main([
+                    "mv-compatibility",
+                    "--config-file", str(cfg_file),
+                    "--approved-window", "win.json",
+                    "--output", "json",
+                    "--strict-exit-codes",
+                ])
+            self.assertEqual(code, cli_contract.EXIT_OK, buf.getvalue())
+            self.assertEqual(json.loads(buf.getvalue())["status"], "verified")
+
+            # P2-1: malformed previous-report returns EXIT_BLOCKED=4, not INTERNAL_ERROR.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = batch.main([
+                    "mv-compatibility",
+                    "--config-file", str(cfg_file),
+                    "--previous-report", "bad_prev.json",
+                    "--output", "json",
+                    "--strict-exit-codes",
+                ])
+            self.assertEqual(code, cli_contract.EXIT_BLOCKED, buf.getvalue())
+            env = json.loads(buf.getvalue())
+            self.assertTrue(env["ok"])
+            self.assertEqual(env["status"], "unsupported")
+            self.assertEqual(env["result"]["previous_report"]["status"], "invalid")
+        finally:
+            os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

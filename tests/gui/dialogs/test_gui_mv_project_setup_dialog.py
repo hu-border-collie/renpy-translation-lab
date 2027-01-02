@@ -96,3 +96,32 @@ class MvProjectSetupDialogTests(unittest.TestCase):
             self.assertIsNone(dialog.result_config())
             self.assertIn("cannot be used directly", dialog.error_label.text())
             self.assertEqual(Path(original_window).read_bytes(), window_bytes)
+
+    def test_relative_export_path_protection_ignores_different_cwd(self):
+        # P1-1: relative source/target paths resolve against config_file.parent, not CWD.
+        import os
+
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryDirectory() as other_cwd:
+            root = Path(temporary).resolve()
+            file, config, _ = make_mv_project(root)
+            rel_config = json.loads(json.dumps(config))
+            rel_config["game_root"] = "target"
+            rel_config["rpgmaker_mv"]["source_root"] = "source"
+            rel_config["rpgmaker_mv"]["support_window_file"] = "approved-window.json"
+            file.write_text(json.dumps(rel_config), encoding="utf-8")
+
+            target_export = root / "target" / "compat-leak"
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(other_cwd)
+                dialog = MvProjectSetupDialog(
+                    config=rel_config, config_file=file, target_root="target"
+                )
+                self.addCleanup(dialog.deleteLater)
+                result = dialog.export_compatibility_package(target_export)
+            finally:
+                os.chdir(old_cwd)
+
+            self.assertIsNone(result)
+            self.assertFalse(target_export.exists())
+            self.assertIn("independent", dialog.error_label.text())
